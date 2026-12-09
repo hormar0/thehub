@@ -103,7 +103,6 @@ const initialState: HubState = {
   sidebarCollapsed: false,
   modalOpen: false,
   riskModalOpen: false,
-  errorLogOpen: false,
 };
 
 type Action =
@@ -130,9 +129,7 @@ type Action =
   | { type: 'setRiskStatus'; id: string; status: RiskStatus }
   | { type: 'deleteRisk'; id: string }
   | { type: 'addTimeEntry'; entry: TimeEntry }
-  | { type: 'deleteTimeEntry'; id: string }
-  | { type: 'openErrorLog' }
-  | { type: 'closeErrorLog' };
+  | { type: 'deleteTimeEntry'; id: string };
 
 function updateInitiative(
   state: HubState,
@@ -221,10 +218,6 @@ function reducer(state: HubState, action: Action): HubState {
       return { ...state, timeEntries: [action.entry, ...state.timeEntries] };
     case 'deleteTimeEntry':
       return { ...state, timeEntries: state.timeEntries.filter((t) => t.id !== action.id) };
-    case 'openErrorLog':
-      return { ...state, errorLogOpen: true };
-    case 'closeErrorLog':
-      return { ...state, errorLogOpen: false };
     default:
       return state;
   }

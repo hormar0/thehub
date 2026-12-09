@@ -27,10 +27,17 @@ npm run build      # production build
 - **Detail drawer:** 540px slide-out with editable title, RAG/stage selectors, metadata fieldset, interactive milestone grid (toggle/add/delete) and a status update composer + activity feed.
 - **Filters:** global search (⌘K), portfolio/workstream/priority/owner dropdowns, saved views in the sidebar.
 - **Version handling:** `APP_VERSION` + build mode (dev/production) shown in the sidebar footer; persisted state carries a schema `version` with migration from the legacy v1 format (and a logged fallback if a newer schema is found).
-- **Error handling:** global `error` / `unhandledrejection` capture, a React error boundary with a recovery screen, and storage failures logged too. Everything lands in a persistent **Error Log** (last 100 entries with stack, component stack, app version, user agent).
+- **Error handling & server-side error log:** global `error` / `unhandledrejection` capture, a React error boundary with a recovery screen, and storage failures logged too. Every error is POSTed to the Vite dev/preview server, which appends it as a JSON line to **`logs/error-log.jsonl`** in the project root — a plain file you can read directly, no UI needed.
 
 ## Accessing the error log
 
-- Sidebar footer **bug icon** (live count badge), or press `Ctrl/Cmd+Shift+L` anywhere in the app.
-- If the app crashes, the recovery screen has an **Open error log** button.
-- Inside the log: expand any entry for its stack, then **Copy JSON** or **Download** — the `.json` file lands in the device's Downloads folder (on Android/Termux: `~/storage/downloads` after `termux-setup-storage`).
+The log is a file on disk, written by the dev/preview server:
+
+```bash
+# from Termux, while the app is being served:
+tail -f ~/thehub/logs/error-log.jsonl     # live stream
+cat ~/thehub/logs/error-log.jsonl          # full log
+jq . ~/thehub/logs/error-log.jsonl         # pretty-print (if jq installed)
+```
+
+Each line is one JSON entry with timestamp, source (`window` / `unhandledrejection` / `errorboundary` / `storage`), message, full stack, component stack, app version, dev/prod mode, user agent, and the server receive time. A localStorage ring buffer (last 100 entries) is kept as a fallback when the server endpoint is unreachable (e.g. static hosting).

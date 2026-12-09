@@ -1,9 +1,8 @@
-import React, { useEffect, useState } from 'react';
-import { Bug, CalendarDays, ChartColumn, ChevronRight, Clock3, Command, Hexagon, Layers, Milestone, PanelLeftClose, Settings, ShieldAlert, TriangleAlert, Users } from 'lucide-react';
+import React from 'react';
+import { CalendarDays, ChartColumn, ChevronRight, Clock3, Command, Hexagon, Layers, Milestone, PanelLeftClose, Settings, ShieldAlert, TriangleAlert, Users } from 'lucide-react';
 import { useHub } from '../store/HubContext';
 import type { SavedView, ViewType } from '../types';
 import { cn } from '../utils';
-import { getErrorLog, subscribeErrorLog } from '../lib/errorLog';
 import { APP_VERSION, BUILD_MODE } from '../version';
 
 function LogoMark({ size = 34 }: { size?: number }) {
@@ -35,9 +34,6 @@ const SAVED_VIEWS: Array<{ label: string; icon: React.ElementType; value: SavedV
 export default function Sidebar() {
   const { state, dispatch } = useHub();
   const collapsed = state.sidebarCollapsed;
-  const [errorCount, setErrorCount] = useState(() => getErrorLog().length);
-
-  useEffect(() => subscribeErrorLog(() => setErrorCount(getErrorLog().length)), []);
 
   return (
     <aside
@@ -144,21 +140,6 @@ export default function Sidebar() {
             )}
           >
             <Settings size={16} />
-          </button>
-          <button
-            onClick={() => dispatch({ type: 'openErrorLog' })}
-            title={`Error log (${errorCount} entries)`}
-            className={cn(
-              'relative flex items-center rounded-lg px-3 py-2 text-slate-300 transition-colors hover:bg-white/10 hover:text-white',
-              collapsed ? 'justify-center px-0' : '',
-            )}
-          >
-            <Bug size={16} />
-            {errorCount > 0 && (
-              <span className="tabular absolute -right-0.5 -top-0.5 flex h-4 min-w-4 items-center justify-center rounded-full bg-[#EF4444] px-1 text-[9px] font-bold text-white">
-                {errorCount > 99 ? '99+' : errorCount}
-              </span>
-            )}
           </button>
         </div>
         {!collapsed && (

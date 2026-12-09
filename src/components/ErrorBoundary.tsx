@@ -1,10 +1,9 @@
 import React from 'react';
-import { CircleAlert, RotateCcw, Bug } from 'lucide-react';
+import { CircleAlert, RotateCcw } from 'lucide-react';
 import { logError } from '../lib/errorLog';
 
 interface Props {
   children: React.ReactNode;
-  onOpenErrorLog?: () => void;
 }
 
 interface State {
@@ -33,7 +32,8 @@ export default class ErrorBoundary extends React.Component<Props, State> {
           </div>
           <h1 className="mt-4 text-lg font-bold text-navy">Something went wrong</h1>
           <p className="mt-1 max-w-md text-sm text-slate-500">
-            {this.state.error.message || 'An unexpected error occurred.'} The error has been captured in the error log.
+            {this.state.error.message || 'An unexpected error occurred.'} The error was written to the server-side
+            error log file (logs/error-log.jsonl).
           </p>
           <div className="mt-5 flex gap-2">
             <button
@@ -42,14 +42,6 @@ export default class ErrorBoundary extends React.Component<Props, State> {
             >
               <RotateCcw size={14} /> Reload app
             </button>
-            {this.props.onOpenErrorLog && (
-              <button
-                onClick={this.props.onOpenErrorLog}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-line bg-white px-4 py-2 text-[13px] font-semibold text-navy hover:bg-slate-50"
-              >
-                <Bug size={14} /> Open error log
-              </button>
-            )}
           </div>
           {this.state.error.stack && (
             <pre className="mt-6 max-h-48 w-full max-w-2xl overflow-auto rounded-lg border border-line bg-white p-3 text-left text-[10px] leading-relaxed text-slate-500">

@@ -94,5 +94,4 @@ export interface HubState {
   sidebarCollapsed: boolean;
   modalOpen: boolean;
   riskModalOpen: boolean;
-  errorLogOpen: boolean;
 }

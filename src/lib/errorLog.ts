@@ -14,10 +14,9 @@ export interface ErrorLogEntry {
   userAgent: string;
 }
 
-const KEY = 'the-hub-error-log-v1';
+const FALLBACK_KEY = 'the-hub-error-log-v1';
 const MAX_ENTRIES = 100;
-
-const listeners = new Set<() => void>();
+const ENDPOINT = '/__hub-error-log';
 
 function uid(): string {
   return `err-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`;
@@ -25,7 +24,7 @@ function uid(): string {
 
 export function getErrorLog(): ErrorLogEntry[] {
   try {
-    const raw = localStorage.getItem(KEY);
+    const raw = localStorage.getItem(FALLBACK_KEY);
     if (!raw) return [];
     const parsed = JSON.parse(raw);
     return Array.isArray(parsed) ? (parsed as ErrorLogEntry[]) : [];
@@ -46,28 +45,36 @@ export function logError(source: ErrorSource, message: string, stack?: string, c
     mode: BUILD_MODE,
     userAgent: typeof navigator !== 'undefined' ? navigator.userAgent : 'unknown',
   };
+
   try {
     const entries = [entry, ...getErrorLog()].slice(0, MAX_ENTRIES);
-    localStorage.setItem(KEY, JSON.stringify(entries));
+    localStorage.setItem(FALLBACK_KEY, JSON.stringify(entries));
   } catch {
-    /* storage full or unavailable — keep the in-memory entry only */
+    /* storage unavailable */
   }
-  listeners.forEach((cb) => cb());
+
+  try {
+    void fetch(ENDPOINT, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(entry),
+      keepalive: true,
+    }).catch(() => {
+      /* server endpoint unavailable (e.g. static hosting) — localStorage copy retained */
+    });
+  } catch {
+    /* fetch unavailable */
+  }
+
   return entry;
 }
 
 export function clearErrorLog(): void {
   try {
-    localStorage.removeItem(KEY);
+    localStorage.removeItem(FALLBACK_KEY);
   } catch {
     /* ignore */
   }
-  listeners.forEach((cb) => cb());
-}
-
-export function subscribeErrorLog(cb: () => void): () => void {
-  listeners.add(cb);
-  return () => listeners.delete(cb);
 }
 
 export function installGlobalErrorHandlers(): void {
