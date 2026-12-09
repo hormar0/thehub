@@ -1293,86 +1293,119 @@ async function expenseReport() {
 }
 
 async function renderTimeReport() {
-  const t = await api('/timereport');
-  const progs = await api('/program');
-  const setts = await api('/settings');
-  const budget = parseFloat((setts.program_settings || []).find(s => s.key === 'time_budget_monthly_hours')?.value || 0) || 0;
+  if (window._trReport) return renderReportDetail(window._trReport);
+  const [reps, t, progs, setts, users] = await Promise.all([api('/timereports'), api('/timereport'), api('/program'), api('/settings'), api('/users')]);
+  window._users = users;
   const owner = window._tsOwner || window._chatUser || 'A. Reinhart';
-  const monthPrefix = new Date().toISOString().slice(0, 7);
-  let monthMin = 0;
-  t.entries.forEach(e => { if ((e.day || e.week || '').startsWith(monthPrefix) && e.owner === owner) monthMin += e.hours * 60; });
-  const view = window._tsView || 'week';
+  const u = users.find(x => x.username === owner);
+  const budget = parseFloat((setts.program_settings || []).find(s => s.key === 'time_budget_monthly_hours')?.value || 0) || 0;
+  const periodLabel = ((setts.program_settings || []).find(s => s.key === 'time_period_label') || {}).value || 'week';
+  const myReps = reps.filter(r => r.owner === owner);
+  const hoursByReport = {};
+  t.entries.forEach(e => {
+    const rep = myReps.find(r => e.day && e.day >= r.period_start && e.day <= r.period_end);
+    if (rep) hoursByReport[rep.id] = (hoursByReport[rep.id] || 0) + e.hours;
+  });
+  const fmt = mins => { mins = Math.round(mins * 60); return Math.floor(mins / 60) + ':' + String(mins % 60).padStart(2, '0'); };
+  const draftCount = myReps.filter(r => r.status === 'draft').length;
+  app.innerHTML = `
+    <h2>Time Reports ${draftCount ? `<span class="badge">${draftCount}</span>` : ''}</h2>
+    <div style="display:flex;gap:8px;align-items:center;margin-bottom:12px;flex-wrap:wrap">
+      <input placeholder="Search by contract name or ID" style="width:260px">
+      <select style="width:auto"><option>Created: newest</option></select>
+      <select style="width:auto"><option>PayExpress</option></select>
+      <button class="btn ghost">All filters</button>
+      <span style="flex:1"></span>
+      <button class="btn" onclick="newReport()">+ New time report</button>
+    </div>
+    <div class="panel" style="overflow-x:auto">
+      <table style="min-width:1000px">
+        <tr class="muted small"><th>Period</th><th>Time Report ID</th><th>Worker</th><th>Contract Name / ID</th><th>Client / Hiring Manager</th><th>Reported Time</th><th>Remaining / Budget</th><th>Status</th></tr>
+        ${myReps.map(r => {
+          const hrs = hoursByReport[r.id] || 0;
+          const rem = budget ? Math.max(0, budget - hrs) : null;
+          return `<tr style="cursor:pointer" onclick="openReport('${r.id}')">
+            <td class="small">${r.period_start.slice(0, 7)}</td>
+            <td class="small">${esc(r.id)}</td>
+            <td>${esc(u ? u.name : r.owner)} <span class="muted small">(${esc(r.owner)})</span></td>
+            <td class="small">${esc(r.project_name || r.project_id)}</td>
+            <td class="small muted">—</td>
+            <td><b>${fmt(hrs * 60)}</b></td>
+            <td class="small">${rem !== null ? fmt(rem * 60) : '—'}</td>
+            <td>${r.status === 'approved'
+              ? '<span class="pill" style="background:rgba(94,227,138,.18);color:#5ee38a;border:1px solid rgba(94,227,138,.5)">Approved</span>'
+              : '<span class="pill" style="background:rgba(255,255,255,.08);color:#c9d4ea;border:1px solid #e8a33d;cursor:pointer">Draft</span>'}</td>
+          </tr>`;}).join('') || '<tr><td colspan="8" class="muted">No reports yet — create one.</td></tr>'}
+      </table>
+    </div>`;
+}
+async function newReport() {
+  const progs = await api('/program');
   const now = new Date();
-  const monday = new Date(now); monday.setDate(now.getDate() - ((now.getDay() + 6) % 7) + (window._tsWeekOff || 0) * 7);
+  const ps = new Date(now.getFullYear(), now.getMonth(), 1).toISOString().slice(0, 10);
+  const pe = new Date(now.getFullYear(), now.getMonth() + 1, 0).toISOString().slice(0, 10);
+  document.getElementById('modal').innerHTML = `
+    <h3>New time report</h3>
+    <label>Project / contract</label><select id="nrProj" style="width:100%">${progs.projects.map(p => `<option value="${p.id}">${esc(p.name)} (${p.id})</option>`).join('')}</select>
+    <label style="margin-top:8px">Period start</label><input type="date" id="nrStart" value="${ps}" style="width:100%">
+    <label style="margin-top:8px">Period end</label><input type="date" id="nrEnd" value="${pe}" style="width:100%">
+    <div class="row" style="margin-top:10px"><button class="btn ghost" onclick="closeModal()">Cancel</button><button class="btn" onclick="newReportGo()">Create</button></div>`;
+  document.getElementById('modalBg').classList.add('open');
+}
+async function newReportGo() {
+  const res = await api('/timereports/add', 'POST', {
+    owner: window._tsOwner || window._chatUser || 'A. Reinhart',
+    project_id: document.getElementById('nrProj').value,
+    period_start: document.getElementById('nrStart').value,
+    period_end: document.getElementById('nrEnd').value
+  });
+  if (res.ok) { closeModal(); openReport(res.id); } else toast(res.error || 'Error', 'err');
+}
+function openReport(id) { window._trReport = id; render(); }
+async function renderReportDetail(rid) {
+  const [reps, t, progs, users] = await Promise.all([api('/timereports'), api('/timereport'), api('/program'), api('/users')]);
+  const r = reps.find(x => x.id === rid);
+  if (!r) { window._trReport = null; return render(); }
+  const p = progs.projects.find(x => x.id === r.project_id);
+  const owner = r.owner;
+  // week navigation within the report month
+  if (!window._trWeekDate) window._trWeekDate = r.period_start;
+  const monday = new Date(window._trWeekDate);
   const days = []; for (let d = 0; d < 7; d++) { const x = new Date(monday); x.setDate(monday.getDate() + d); days.push(x); }
   const dayISO = x => x.toISOString().slice(0, 10);
-  const weekStart = dayISO(days[0]);
-  const fmt = mins => { mins = Math.round(mins * 60); return Math.floor(mins / 60) + ':' + String(mins % 60).padStart(2, '0'); };
-  const myEntries = t.entries.filter(e => e.owner === owner && (e.week === weekStart || (e.day && dayISO(days[0]) <= e.day && e.day <= dayISO(days[6]))));
-  const rows = {};
-  if (window._tsNewRow) rows[window._tsNewRow] = {};
-  myEntries.forEach(e => { const k = e.project_id || '(none)'; rows[k] = rows[k] || {}; });
-  const projects = progs.projects;
+  const fmt = mins => { mins = Math.round(mins * 60); const hh = Math.floor(mins / 60), mm = mins % 60; return `${hh}h${mm ? ' ' + mm + 'm' : ''}`; };
+  const inMonth = e => e.owner === owner && e.day && e.day >= r.period_start && e.day <= r.period_end;
+  const myEntries = t.entries.filter(inMonth);
   const cellMin = {};
-  myEntries.forEach(e => { if (e.day) cellMin[e.project_id + '|' + e.day] = (cellMin[e.project_id + '|' + e.day] || 0) + e.hours * 60; });
+  myEntries.forEach(e => { cellMin[e.project_id + '|' + e.day] = (cellMin[e.project_id + '|' + e.day] || 0) + e.hours * 60; });
   const rowTot = {}, dayTot = {}, grand = 0;
-  myEntries.forEach(e => { if (e.day) { rowTot[e.project_id] = (rowTot[e.project_id] || 0) + e.hours * 60; dayTot[e.day] = (dayTot[e.day] || 0) + e.hours * 60; grand += e.hours * 60; } });
-  const wstatus = (t.week_status || []).find(w => w.owner === owner && w.week === weekStart);
-  const status = wstatus ? wstatus.status : 'draft';
-  const pending = (t.week_status || []).filter(w => w.status === 'submitted').length;
-  const periodLabel = ((setts.program_settings || []).find(s => s.key === 'time_period_label') || {}).value || 'week';
+  myEntries.forEach(e => { rowTot[e.project_id] = (rowTot[e.project_id] || 0) + e.hours * 60; dayTot[e.day] = (dayTot[e.day] || 0) + e.hours * 60; grand += e.hours * 60; });
+  const rows = {}; myEntries.forEach(e => { rows[e.project_id] = rows[e.project_id] || {}; });
   app.innerHTML = `
-    <h2>Time</h2>
-    <div class="grid cards" style="grid-template-columns:repeat(auto-fit,minmax(150px,1fr));margin-bottom:14px">
-      <div class="card"><div class="kpi">${fmt(grand)}</div><div class="lbl">This week (${esc(owner)})</div></div>
-      <div class="card"><div class="kpi">${fmt(Object.values(t.by_owner).reduce((s, o) => s + o.hours * 60, 0))}</div><div class="lbl">All time — all users</div></div>
-      <div class="card"><div class="kpi">${Object.keys(t.by_project).length}</div><div class="lbl">Projects with hours</div></div>
-      <div class="card"><div class="kpi">${budget ? budget + ' h' : '—'}</div><div class="lbl">Monthly budget (Settings → Time reporting)</div></div>
-      ${budget ? `<div class="card"><div class="kpi">${fmt(monthMin)} / ${budget} h</div><div class="lbl">Budget usage this month</div></div>` : ''}
-    </div>
-    <div style="display:flex;gap:6px;margin-bottom:10px;flex-wrap:wrap;align-items:center">
-      ${['Timesheet', 'Pending approval', 'Unsubmitted', 'Approved'].map((s, i) => `<button class="btn ${i === 0 ? '' : 'ghost'}">${s}${s === 'Pending approval' ? ` (${pending})` : ''}</button>`).join('')}
+    <h2><a href="#" onclick="window._trReport=null;window._trWeekDate=null;render();return false" style="color:#8ab8ff">← Back to Time Reports</a></h2>
+    <div class="sub">Draft report · ${esc(r.period_start)} → ${esc(r.period_end)} · ${esc(r.id)} · ${esc(p ? p.name : r.project_id)}</div>
+    <div style="display:flex;gap:6px;align-items:center;margin:12px 0;flex-wrap:wrap">
+      <button class="btn ghost" onclick="window._trWeekDate='${r.period_start}';render()">Today</button>
+      <button class="btn ghost" onclick="trShift(-7)">←</button>
+      <span class="small">${dayISO(days[0])} – ${dayISO(days[6])}</span>
+      <button class="btn ghost" onclick="trShift(7)">→</button>
       <span style="flex:1"></span>
-      <button class="btn ghost" onclick="window._tsWeekOff=(${(window._tsWeekOff || 0)} - 1);render()">←</button>
-      <span class="small">${periodLabel === 'date'
-        ? `This week: ${days[0].toLocaleDateString('en-GB', { day: '2-digit' })} – ${days[6].toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' })}`
-        : `Week ${isoWeek(days[0])} (${days[0].toLocaleDateString('en-GB', { day: '2-digit', month: 'short' })} – ${days[6].toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' })})`}</span>
-      <button class="btn ghost" onclick="window._tsWeekOff=(${(window._tsWeekOff || 0)} + 1);render()">→</button>
-      <select onchange="window._tsView=this.value;render()">
-        <option value="day" ${view === 'day' ? 'selected' : ''}>Day</option>
-        <option value="week" ${view === 'week' ? 'selected' : ''}>Week</option>
-        <option value="calendar" ${view === 'calendar' ? 'selected' : ''}>Calendar</option>
-      </select>
-      <span class="small muted">as</span><input id="tsOwner" value="${esc(owner)}" style="width:140px" onchange="window._tsOwner=this.value;render()">
+      <button class="btn ghost">💬 Comment</button>
+      <button class="btn" style="background:#e8b93d;color:#201a05;font-weight:700" onclick="saveAndOverview('${r.id}')">Save and go to overview</button>
     </div>
     <div class="panel" style="overflow-x:auto">
       <table style="min-width:900px">
+        <tr><th>Project / Category</th>${days.map(d => `<th style="${dayISO(d) === new Date().toISOString().slice(0,10) ? 'color:#8ab8ff' : ''}">${d.toLocaleDateString('en-GB', { weekday: 'short' })} ${d.toLocaleDateString('en-GB', { day: '2-digit' })}</th>`).join('')}<th>Total</th></tr>
+        ${Object.keys(rows).map(pid => `
         <tr>
-          <th>Project / Task</th><th></th>
-          ${days.map(d => `<th style="${dayISO(d) === dayISO(now) ? 'color:#8ab8ff' : ''}">${d.toLocaleDateString('en-GB', { weekday: 'short' })} ${d.toLocaleDateString('en-GB', { day: '2-digit', month: 'short' })}</th>`).join('')}
-          <th>Total</th><th></th>
-        </tr>
-        ${Object.keys(rows).map(pid => {
-          const p = projects.find(x => x.id === pid);
-          return `<tr>
-            <td><b>${esc(p ? p.name : pid)}</b><div class="small muted">${esc(p ? p.project_type : '')}</div></td>
-            <td><button class="kb-del" title="Notes">🗒</button></td>
-            ${days.map(d => `<td style="text-align:center;min-width:64px" data-pid="${pid}" data-day="${dayISO(d)}"><input class="tsinp" data-pid="${pid}" data-day="${dayISO(d)}" inputmode="decimal" placeholder="·" value="" style="width:52px;text-align:center;padding:2px 4px;background:transparent;border:none;color:var(--text)"></td>`).join('')}
-            <td style="text-align:right"><b>${fmt(rowTot[pid] || 0)}</b></td>
-            <td><button class="kb-del" title="Delete row" onclick="tsDelRow('${pid}')">✕</button></td>
-          </tr>`;}).join('') || '<tr><td colspan="10" class="muted">No rows yet — use + Add row.</td></tr>'}
-        <tr style="border-top:2px solid var(--glass-border)">
-          <td><b>Total</b></td><td></td>
+          <td><b>${esc((progs.projects.find(x => x.id === pid) || {}).name || pid)}</b><div class="small muted">Normal Hours</div></td>
+          ${days.map(d => `<td style="text-align:center;min-width:64px"><input class="tsinp" data-pid="${pid}" data-day="${dayISO(d)}" inputmode="decimal" placeholder="0h 0m" value="" style="width:56px;text-align:center;padding:2px 4px;background:transparent;border:none;color:var(--text)"></td>`).join('')}
+          <td style="text-align:right"><b>${fmt(rowTot[pid] || 0)}</b></td>
+        </tr>`).join('') || '<tr><td colspan="9" class="muted">No rows — log time in a cell.</td></tr>'}
+        <tr style="border-top:2px solid var(--glass-border)"><td><b>Summary</b></td>
           ${days.map(d => `<td style="text-align:center"><b>${fmt(dayTot[dayISO(d)] || 0)}</b></td>`).join('')}
-          <td style="text-align:right"><b>${fmt(grand)}</b></td><td></td>
-        </tr>
+          <td style="text-align:right"><b>${fmt(grand)}</b></td></tr>
       </table>
-    </div>
-    <div style="display:flex;gap:8px;margin-top:12px;align-items:center">
-      <button class="btn ghost" onclick="tsAddRow()">+ Add row</button>
-      <button class="btn ghost" onclick="tsSave('draft')">Save</button>
-      <button class="btn" onclick="tsSave('submitted')">Submit week for approval</button>
-      <span class="small muted">Status: <b>${esc(status)}</b></span>
     </div>`;
   document.querySelectorAll('.tsinp').forEach(inp => {
     const v = cellMin[inp.dataset.pid + '|' + inp.dataset.day];
@@ -1381,6 +1414,14 @@ async function renderTimeReport() {
     inp.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); tsSaveCell(inp); } });
     inp.addEventListener('change', () => tsSaveCell(inp));
   });
+}
+function trShift(days) {
+  const d = new Date(window._trWeekDate); d.setDate(d.getDate() + days);
+  window._trWeekDate = d.toISOString().slice(0, 10); render();
+}
+async function saveAndOverview(rid) {
+  await api('/timereports/status', 'POST', { id: rid, status: 'draft', comment: '' });
+  toast('Saved'); window._trReport = null; window._trWeekDate = null; render();
 }
 function isoWeek(d) {
   const x = new Date(Date.UTC(d.getFullYear(), d.getMonth(), d.getDate()));

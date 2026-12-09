@@ -53,6 +53,7 @@ def init_db():
     pcols3 = [r[1] for r in db.execute("PRAGMA table_info(projects)")]
     if "trend" not in pcols3:
         db.execute("ALTER TABLE projects ADD COLUMN trend TEXT NOT NULL DEFAULT 'stable'")
+    db.execute("CREATE TABLE IF NOT EXISTS time_reports (id TEXT PRIMARY KEY, owner TEXT NOT NULL, project_id TEXT NOT NULL DEFAULT '', period_start TEXT NOT NULL, period_end TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'draft', comment TEXT NOT NULL DEFAULT '')")
     db.execute("CREATE TABLE IF NOT EXISTS app_settings (key TEXT PRIMARY KEY, value TEXT NOT NULL DEFAULT '')")
     db.execute("CREATE TABLE IF NOT EXISTS week_status (owner TEXT NOT NULL, week TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'draft', PRIMARY KEY (owner, week))")
     # per-day time entries: add day column on existing DBs before seeding
@@ -694,6 +695,9 @@ class Handler(BaseHTTPRequestHandler):
                 dels = rows(db.execute("SELECT id, title, owner, gate_id, state, due_date, dependency_ids, priority, tags, planned_hours, project_id, dtype FROM deliverables ORDER BY due_date"))
                 gates = rows(db.execute("SELECT id, name, scheduled_date, status FROM gates ORDER BY scheduled_date"))
                 return self._send(200, {"deliverables": dels, "gates": gates})
+            if path == "/api/timereports":
+                reps = rows(db.execute("SELECT r.*, p.name AS project_name FROM time_reports r LEFT JOIN projects p ON p.id = r.project_id ORDER BY r.period_start DESC"))
+                return self._send(200, reps)
             if path == "/api/settings":
                 return self._send(200, {"program_settings": [dict(r) for r in db.execute("SELECT key, value FROM app_settings")]})
             if path == "/api/program":
@@ -872,6 +876,16 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(200, {"ok": True, "id": eid})
             if path == "/api/expenses/delete":
                 db.execute("DELETE FROM expenses WHERE id=?", (body.get("id"),))
+                db.commit()
+                return self._send(200, {"ok": True})
+            if path == "/api/timereports/add":
+                rid = "TR-" + uuid.uuid4().hex[:6].upper()
+                db.execute("INSERT INTO time_reports VALUES (?,?,?,?,?,?,?)",
+                           (rid, body.get("owner"), body.get("project_id", ""), body.get("period_start"), body.get("period_end"), body.get("status", "draft"), body.get("comment", "")))
+                db.commit()
+                return self._send(200, {"ok": True, "id": rid})
+            if path == "/api/timereports/status":
+                db.execute("UPDATE time_reports SET status=?, comment=? WHERE id=?", (body.get("status"), body.get("comment", ""), body.get("id")))
                 db.commit()
                 return self._send(200, {"ok": True})
             if path == "/api/timereport/delete":
