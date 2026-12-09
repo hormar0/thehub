@@ -1221,6 +1221,17 @@ class Handler(BaseHTTPRequestHandler):
             pass
 
     def _serve_static(self, path):
+        # serve the React redesign build (ui/dist) if present, else the classic SPA
+        dist = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "ui", "dist")
+        if os.path.isdir(dist):
+            fpath = os.path.normpath(os.path.join(dist, path.lstrip("/") or "index.html"))
+            if fpath.startswith(os.path.abspath(dist)) and os.path.isfile(fpath):
+                ctype = {"html": "text/html", "js": "text/javascript", "css": "text/css", "svg": "image/svg+xml", "png": "image/png", "json": "application/json"}.get(fpath.rsplit(".", 1)[-1], "application/octet-stream")
+                with open(fpath, "rb") as f:
+                    return self._send(200, f.read(), ctype)
+            if not path.startswith("api/"):
+                with open(os.path.join(dist, "index.html"), "rb") as f:
+                    return self._send(200, f.read(), "text/html")
         if path == "/" or path == "":
             path = "/index.html"
         if path.startswith("/report/"):

@@ -1,0 +1,12 @@
+<<<<<<< HEAD
+app/milestonehub.db
+app/server.log
+__pycache__/
+*.pyc
+=======
+node_modules/
+dist/
+logs/
+*.local
+.DS_Store
+>>>>>>> vibe__redesign
