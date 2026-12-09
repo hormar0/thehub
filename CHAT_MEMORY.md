@@ -3,6 +3,8 @@
 Read this together with PROJECT_CONTEXT.md. New chats: "use repo hormar0/thehub, branch vibe/milestone-hub-c4557a, PR #1, read PROJECT_CONTEXT.md and CHAT_MEMORY.md".
 
 ## Session rules (user preferences)
+- VERSIONING: every meaningful shipped change gets a git tag `v0.1`, `v0.2`, … pushed to origin. Current: v0.1.
+- UPDATE COMMAND: the tablet command is just `update` (a `~/bin/update` wrapper installed by update.sh, PATH via .bashrc). Never tell the user to write `bash ~/thehub/update.sh` — but if a reply mentions the update command, put it in its own fenced block: `update`.
 - The update command is ALWAYS in its own fenced code block: `bash ~/thehub/update.sh`
 - This chat cannot receive images — screenshots never arrive. To locate UI bugs, ask the user for element `outerHTML`, a DOM dump, or a precise position description (another assistant with image access can help identify elements; paste its findings here).
 - Server must serve index.html with Cache-Control: no-store (tablet caches aggressively).

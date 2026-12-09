@@ -14,6 +14,15 @@ echo "==> Switching to $BRANCH and pulling"
 git checkout "$BRANCH"
 git pull origin "$BRANCH"
 
+echo "==> Ensuring 'update' command"
+mkdir -p "$HOME/bin"
+cat > "$HOME/bin/update" <<'EOS'
+#!/data/data/com.termux/files/usr/bin/bash
+bash "$HOME/thehub/update.sh"
+EOS
+chmod +x "$HOME/bin/update"
+grep -q '$HOME/bin' "$HOME/.bashrc" 2>/dev/null || echo 'export PATH="$HOME/bin:$PATH"' >> "$HOME/.bashrc"
+
 echo "==> Restarting Milestone Hub"
 pkill -f "python3 server.py" 2>/dev/null || true
 sleep 1

@@ -14,7 +14,7 @@ Tell the assistant: **"use repo hormar0/thehub, branch vibe/milestone-hub-c4557a
 
 ## Run / update on the tablet (Termux)
 ```bash
-bash ~/thehub/update.sh     # one-command pull + restart
+update     # one-command pull + restart (installed wrapper; tags v0.1, v0.2… mark versions)
 ```
 Install on a new device: `install-pack.sh` (see app/README.md). Server: `python3 app/server.py` → http://127.0.0.1:8080
 
