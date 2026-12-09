@@ -698,6 +698,13 @@ class Handler(BaseHTTPRequestHandler):
             if path == "/api/timereports":
                 reps = rows(db.execute("SELECT r.*, p.name AS project_name FROM time_reports r LEFT JOIN projects p ON p.id = r.project_id ORDER BY r.period_start DESC"))
                 return self._send(200, reps)
+            if path == "/api/version":
+                import subprocess
+                try:
+                    v = subprocess.run(["git", "describe", "--tags", "--always"], cwd=os.path.dirname(os.path.abspath(__file__)) + "/..", capture_output=True, text=True).stdout.strip()
+                except Exception:
+                    v = "dev"
+                return self._send(200, {"version": v})
             if path == "/api/settings":
                 return self._send(200, {"program_settings": [dict(r) for r in db.execute("SELECT key, value FROM app_settings")]})
             if path == "/api/program":
