@@ -1,0 +1,23 @@
+# Chat memory — The Hub working session (PR #1, branch vibe/milestone-hub-c4557a)
+
+Read this together with PROJECT_CONTEXT.md. New chats: "use repo hormar0/thehub, branch vibe/milestone-hub-c4557a, PR #1, read PROJECT_CONTEXT.md and CHAT_MEMORY.md".
+
+## Session rules (user preferences)
+- The update command is ALWAYS in its own fenced code block: `bash ~/thehub/update.sh`
+- This chat cannot receive images — screenshots never arrive. To locate UI bugs, ask the user for element `outerHTML`, a DOM dump, or a precise position description (another assistant with image access can help identify elements; paste its findings here).
+- Server must serve index.html with Cache-Control: no-store (tablet caches aggressively).
+
+## What was built/fixed this session
+- Timesheet rebuilt to spec: status tabs, ←/→ period pager, Day/Week/Calendar selector, week grid rows=projects × day columns, h:mm cells with inline input boxes visible upfront (type plain hours like `7`, Enter/blur saves, editing overwrites cell), row/day/grand totals, + Add row modal with project + stream dropdowns, Save draft / Submit week for approval, week_status table.
+- Fixed backend bugs found by live testing: `_send` NameError on no-cache header, timereport/add binding count (note column), missing `import uuid`, TDZ crash in renderTimeReport (owner used before declaration), .tsinp binding accidentally inside HTML template literal.
+- Roadmap: one movable bar per SAP Activate phase per project (project_sap_phases, 7 phases incl. Closed; Closed bar grey), colors: completed dark blue #1e3a6e, current gradient, future light blue; month-ruler timeline header (no dates); swimlane lane per project restored; big `.panel` wrapper box removed from timeline; SAP bars fill the 120px lanes (top/bottom 12px, centered wrapping labels); project name on roadmap clickable → project detail.
+- Main page + Projects tab: same swimlane table per project — description, completion % bar (verified deliverables), RAG, Time, Quality, Cost, Trend (▲/▶/▼), start/end, PM. Charter page edits all fields; PM is a user dropdown; Save button; Teams link; hours KPI removed from detail page.
+- Org chart on project detail: Visio-style — PM top-center, staff left/right, streams bottom row, right-angle elbow SVG connectors, touch-draggable boxes with saved x/y, role (pm/staff/stream).
+- Time summary KPIs: week hours, all-time, projects count, monthly budget + usage. Settings → Time reporting: monthly budget (hours), period label = ISO week number or date range.
+- Expenses module (☰ → Work → Expenses): entries with date/project/category/amount/currency/description, category KPIs, "Expense report (invoice appendix)" printable grouped by project.
+- Docs: PROJECT_CONTEXT.md (repo/branch/PR/how to continue/URLs/commands), LAUREL_TIMEREPORTING.md (benchmark + mapping).
+
+## Known gotchas
+- Another session also pushes to the same branch — always `git fetch` + rebase before pushing.
+- When editing index.html, never put executable JS inside the backtick template literal — it renders as text.
+- Always verify: `node --check` on extracted script, ast.parse on Python, boot server and hit endpoints.

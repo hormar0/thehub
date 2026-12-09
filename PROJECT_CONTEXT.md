@@ -18,6 +18,9 @@ bash ~/thehub/update.sh     # one-command pull + restart
 ```
 Install on a new device: `install-pack.sh` (see app/README.md). Server: `python3 app/server.py` → http://127.0.0.1:8080
 
+## Session memory
+- **CHAT_MEMORY.md** in the repo root holds the full working-session memory (rules, fixes, gotchas). New chats should read it too.
+
 ## What the app is
 Zero-dependency Python+SQLite program control center ("The Hub"): gates with evidence contracts + MRF computed readiness, deliverables register/kanban/calendar/draggable Gantt, roadmap (program phases Formulation→Organization→Deployment→Appraisal→Dissolution; projects with SAP Activate segmented bars, draggable on touch), decisions/conditions ledger, RAID, time reporting (week × project grid), WBS, project detail pages with charter scope + draggable org chart, AI agents registry (+ Mistral connection, export for Le Chat), task-app sends (Google Tasks/To Do/Todoist), share links, Excel import, error log with optional Google Drive sync, app-store module toggles, user-customizable main tabs (localStorage `hub_tabs`).
 
