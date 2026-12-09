@@ -1,4 +1,4 @@
-import type { Initiative, Milestone, MilestoneStatus, Priority, RagStatus, Stage } from './types';
+import type { Initiative, Milestone, MilestoneStatus, Priority, RagStatus, RiskStatus, Stage } from './types';
 
 const DAY_MS = 86400000;
 
@@ -98,6 +98,22 @@ export const STAGE_META: Record<Stage, { label: string }> = {
 };
 
 export const STAGE_ORDER: Stage[] = ['planning', 'in_execution', 'gate_review', 'completed'];
+
+export const RISK_STATUS_META: Record<RiskStatus, { label: string; text: string; bg: string; dot: string }> = {
+  open: { label: 'Open', text: '#991B1B', bg: '#FEE2E2', dot: '#EF4444' },
+  mitigating: { label: 'Mitigating', text: '#92400E', bg: '#FEF3C7', dot: '#F59E0B' },
+  accepted: { label: 'Accepted', text: '#1E40AF', bg: '#DBEAFE', dot: '#3B82F6' },
+  closed: { label: 'Closed', text: '#065F46', bg: '#D1FAE5', dot: '#10B981' },
+};
+
+export const RISK_STATUS_ORDER: RiskStatus[] = ['open', 'mitigating', 'accepted', 'closed'];
+
+export function weekStartISO(iso: string): string {
+  const d = parseISODate(iso);
+  const day = (d.getDay() + 6) % 7; // Monday = 0
+  const monday = new Date(d.getFullYear(), d.getMonth(), d.getDate() - day);
+  return toISODate(monday);
+}
 
 export const MILESTONE_STATUS_META: Record<MilestoneStatus, { label: string; text: string; bg: string }> = {
   done: { label: 'Done', text: '#1E40AF', bg: '#DBEAFE' },

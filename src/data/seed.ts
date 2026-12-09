@@ -1,4 +1,4 @@
-import type { Initiative, StatusUpdate } from '../types';
+import type { Initiative, Risk, StatusUpdate, TimeEntry } from '../types';
 import { daysFromNow, uid } from '../utils';
 
 function ts(daysAgo: number, hour: number): string {
@@ -229,4 +229,139 @@ export function buildSeed(): Initiative[] {
       ),
     },
   ];
+}
+
+export function buildSeedRisks(): Risk[] {
+  return [
+    {
+      id: 'risk-1',
+      title: 'ERP vendor resource attrition',
+      description: 'Two senior vendor engineers may roll off during the supply chain module build, threatening the recovery plan.',
+      initiativeId: 'init-102',
+      severity: 'critical',
+      status: 'mitigating',
+      owner: 'Marcus Chen',
+      mitigation: 'Knowledge transfer sessions twice weekly; backup engineers identified; retention bonus approved.',
+      identifiedDate: daysFromNow(-20),
+      reviewDate: daysFromNow(5),
+    },
+    {
+      id: 'risk-2',
+      title: 'Warehouse retrofit cost overrun',
+      description: 'Conveyor retrofit is trending 17% over budget; further slippage would delay go-live wave 1.',
+      initiativeId: 'init-106',
+      severity: 'high',
+      status: 'open',
+      owner: 'Liam Walsh',
+      mitigation: 'Weekly steering review; renegotiating installation labor rates; contingency reserve of $300K identified.',
+      identifiedDate: daysFromNow(-9),
+      reviewDate: daysFromNow(3),
+    },
+    {
+      id: 'risk-3',
+      title: 'DR failover drill failure',
+      description: 'If the DR drill fails, Wave 3 cutover cannot proceed and cloud migration timeline slips a full quarter.',
+      initiativeId: 'init-103',
+      severity: 'high',
+      status: 'mitigating',
+      owner: 'Daniel Okafor',
+      mitigation: 'Runbook pre-review with security; fallback drill date held; rollback script tested in staging.',
+      identifiedDate: daysFromNow(-12),
+      reviewDate: daysFromNow(3),
+    },
+    {
+      id: 'risk-4',
+      title: 'Customer data residency compliance',
+      description: 'Unified customer profile API stores EU data in a US region; legal review flagged a potential GDPR gap.',
+      initiativeId: 'init-101',
+      severity: 'high',
+      status: 'open',
+      owner: 'Ava Reynolds',
+      mitigation: 'Regional data partitioning designed; legal sign-off scheduled before pilot gate.',
+      identifiedDate: daysFromNow(-6),
+      reviewDate: daysFromNow(6),
+    },
+    {
+      id: 'risk-5',
+      title: 'Streaming layer scope creep',
+      description: 'Real-time streaming requirements keep expanding, putting the governance catalog milestone at risk.',
+      initiativeId: 'init-105',
+      severity: 'medium',
+      status: 'accepted',
+      owner: 'Sofia Marino',
+      mitigation: 'Scope frozen for v1; new requests moved to v2 backlog with CDO approval.',
+      identifiedDate: daysFromNow(-15),
+      reviewDate: daysFromNow(30),
+    },
+    {
+      id: 'risk-6',
+      title: 'Supplier data migration quality',
+      description: 'Migrating 400 suppliers from spreadsheets risks duplicate/invalid records breaking PO automation.',
+      initiativeId: 'init-107',
+      severity: 'medium',
+      status: 'open',
+      owner: 'Ava Reynolds',
+      mitigation: 'Deduplication script + 10% manual sampling validation before cutover.',
+      identifiedDate: daysFromNow(-4),
+      reviewDate: daysFromNow(25),
+    },
+    {
+      id: 'risk-7',
+      title: 'Zero-trust enforcement breaking legacy apps',
+      description: 'Org-wide enforcement could break two legacy apps that don\'t support the new identity flow.',
+      initiativeId: 'init-104',
+      severity: 'medium',
+      status: 'mitigating',
+      owner: 'Daniel Okafor',
+      mitigation: 'Legacy apps isolated in a bypass segment until patched; exit criteria defined for Q+1.',
+      identifiedDate: daysFromNow(-10),
+      reviewDate: daysFromNow(20),
+    },
+    {
+      id: 'risk-8',
+      title: 'Mobile v4 crash rate regression',
+      description: 'Post-launch monitoring showed crash-free rate dip below 99.5% on one OEM skin.',
+      initiativeId: 'init-108',
+      severity: 'low',
+      status: 'closed',
+      owner: 'Marcus Chen',
+      mitigation: 'Hotfix 4.0.1 shipped; crash-free rate back to 99.8%. Risk closed.',
+      identifiedDate: daysFromNow(-17),
+      reviewDate: daysFromNow(-16),
+    },
+  ];
+}
+
+export function buildSeedTimeEntries(): TimeEntry[] {
+  const entries: Array<[string, string | null, string, number, number, string]> = [
+    ['init-101', 'm101-4', 'Ava Reynolds', -1, 6.5, 'Routing engine hardening and bug fixes'],
+    ['init-101', 'm101-5', 'Ava Reynolds', -2, 4.0, 'Pilot region readiness review'],
+    ['init-101', 'm101-3', 'Priya Nair', -3, 7.5, 'Profile API performance tuning'],
+    ['init-102', 'm102-3', 'Marcus Chen', -1, 8.0, 'Supply chain module recovery planning'],
+    ['init-102', 'm102-4', 'Priya Nair', -2, 5.5, 'Integration test triage with vendor'],
+    ['init-102', 'm102-4', 'Marcus Chen', -4, 6.0, 'Test cycle 1 execution'],
+    ['init-103', 'm103-4', 'Daniel Okafor', -1, 5.0, 'DR runbook finalization'],
+    ['init-103', 'm103-5', 'Priya Nair', -3, 7.0, 'Wave 3 cutover checklist'],
+    ['init-104', 'm104-3', 'Daniel Okafor', -2, 6.5, 'Micro-segmentation design'],
+    ['init-105', 'm105-2', 'Sofia Marino', -1, 4.5, 'Batch pipeline build'],
+    ['init-106', 'm106-4', 'Priya Nair', -1, 8.0, 'WMS integration firefighting'],
+    ['init-106', 'm106-3', 'Liam Walsh', -3, 7.5, 'Retrofit site coordination'],
+    ['init-107', 'm107-2', 'Ava Reynolds', -5, 5.0, 'Onboarding flow prototyping'],
+    ['init-107', null, 'Sofia Marino', -8, 6.0, 'Supplier data cleansing'],
+    ['init-101', 'm101-5', 'Ava Reynolds', -9, 3.5, 'Pilot scope definition'],
+    ['init-103', 'm103-3', 'Priya Nair', -10, 6.5, 'Wave 2 migration closeout'],
+    ['init-104', 'm104-2', 'Sofia Marino', -12, 5.5, 'Device posture pilot analysis'],
+    ['init-102', 'm102-2', 'Sofia Marino', -15, 4.0, 'Finance core config review'],
+    ['init-106', 'm106-2', 'Liam Walsh', -21, 7.0, 'AMR procurement negotiations'],
+    ['init-105', 'm105-1', 'Sofia Marino', -25, 6.0, 'Vendor evaluation and contracting'],
+  ];
+  return entries.map(([initiativeId, milestoneId, user, daysAgo, hours, note]) => ({
+    id: uid('t'),
+    initiativeId,
+    milestoneId,
+    user,
+    date: daysFromNow(daysAgo),
+    hours,
+    note,
+  }));
 }

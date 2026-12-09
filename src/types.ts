@@ -4,7 +4,7 @@ export type Priority = 'critical' | 'high' | 'medium' | 'low';
 
 export type Stage = 'planning' | 'in_execution' | 'gate_review' | 'completed';
 
-export type ViewType = 'list' | 'timeline' | 'board' | 'dashboard';
+export type ViewType = 'list' | 'timeline' | 'board' | 'dashboard' | 'risks' | 'time';
 
 export type SavedView = 'all' | 'attention' | 'thisMonth' | 'mine';
 
@@ -48,6 +48,31 @@ export interface Initiative {
   updates: StatusUpdate[];
 }
 
+export type RiskStatus = 'open' | 'mitigating' | 'accepted' | 'closed';
+
+export interface Risk {
+  id: string;
+  title: string;
+  description: string;
+  initiativeId: string | null;
+  severity: Priority;
+  status: RiskStatus;
+  owner: string;
+  mitigation: string;
+  identifiedDate: string;
+  reviewDate: string;
+}
+
+export interface TimeEntry {
+  id: string;
+  initiativeId: string;
+  milestoneId: string | null;
+  user: string;
+  date: string;
+  hours: number;
+  note: string;
+}
+
 export interface Filters {
   search: string;
   portfolio: string;
@@ -59,6 +84,8 @@ export interface Filters {
 
 export interface HubState {
   initiatives: Initiative[];
+  risks: Risk[];
+  timeEntries: TimeEntry[];
   selectedId: string | null;
   view: ViewType;
   savedView: SavedView;
@@ -66,4 +93,6 @@ export interface HubState {
   sort: SortKey;
   sidebarCollapsed: boolean;
   modalOpen: boolean;
+  riskModalOpen: boolean;
+  errorLogOpen: boolean;
 }

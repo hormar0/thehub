@@ -6,16 +6,22 @@ import type {
   Milestone,
   Priority,
   RagStatus,
+  Risk,
+  RiskStatus,
   SavedView,
   SortKey,
   Stage,
   StatusUpdate,
+  TimeEntry,
   ViewType,
 } from '../types';
-import { buildSeed } from '../data/seed';
+import { buildSeed, buildSeedRisks, buildSeedTimeEntries } from '../data/seed';
 import { CURRENT_USER, initiativeProgress, nextMilestone, PRIORITY_ORDER, RAG_ORDER } from '../utils';
+import { logError } from '../lib/errorLog';
 
-const STORAGE_KEY = 'the-hub-state-v1';
+const STORAGE_KEY = 'the-hub-state-v2';
+const LEGACY_KEY = 'the-hub-state-v1';
+const STORAGE_VERSION = 2;
 
 const defaultFilters: Filters = {
   search: '',
@@ -26,8 +32,69 @@ const defaultFilters: Filters = {
   kpi: 'all',
 };
 
+interface PersistedState {
+  version: number;
+  initiatives: Initiative[];
+  risks: Risk[];
+  timeEntries: TimeEntry[];
+}
+
+function freshState(): Omit<PersistedState, 'version'> {
+  return { initiatives: buildSeed(), risks: buildSeedRisks(), timeEntries: buildSeedTimeEntries() };
+}
+
+function migrate(raw: unknown, source: string): PersistedState | null {
+  if (Array.isArray(raw)) {
+    if (raw.length === 0) return null;
+    return { version: STORAGE_VERSION, initiatives: raw as Initiative[], ...freshStateOnlyRisksTime() };
+  }
+  if (raw && typeof raw === 'object') {
+    const p = raw as Partial<PersistedState> & { version?: number };
+    if (!Array.isArray(p.initiatives) || p.initiatives.length === 0) return null;
+    const v = typeof p.version === 'number' ? p.version : 1;
+    if (v > STORAGE_VERSION) {
+      logError('storage', `Stored state version ${v} is newer than supported ${STORAGE_VERSION} (from ${source}); falling back to seed data.`);
+      return null;
+    }
+    return {
+      version: STORAGE_VERSION,
+      initiatives: p.initiatives,
+      risks: Array.isArray(p.risks) ? p.risks : buildSeedRisks(),
+      timeEntries: Array.isArray(p.timeEntries) ? p.timeEntries : buildSeedTimeEntries(),
+    };
+  }
+  return null;
+}
+
+function freshStateOnlyRisksTime(): Pick<PersistedState, 'risks' | 'timeEntries'> {
+  return { risks: buildSeedRisks(), timeEntries: buildSeedTimeEntries() };
+}
+
+function loadPersisted(): PersistedState {
+  const fallback: PersistedState = { version: STORAGE_VERSION, ...freshState() };
+  try {
+    const raw = localStorage.getItem(STORAGE_KEY);
+    if (raw) {
+      const migrated = migrate(JSON.parse(raw), STORAGE_KEY);
+      if (migrated) return migrated;
+    }
+    const legacy = localStorage.getItem(LEGACY_KEY);
+    if (legacy) {
+      const migrated = migrate(JSON.parse(legacy), LEGACY_KEY);
+      if (migrated) return migrated;
+    }
+  } catch (err) {
+    logError('storage', `Failed to read persisted state: ${err instanceof Error ? err.message : String(err)}`, err instanceof Error ? err.stack : undefined);
+  }
+  return fallback;
+}
+
+const persisted = loadPersisted();
+
 const initialState: HubState = {
-  initiatives: loadInitiatives(),
+  initiatives: persisted.initiatives,
+  risks: persisted.risks,
+  timeEntries: persisted.timeEntries,
   selectedId: null,
   view: 'list',
   savedView: 'all',
@@ -35,20 +102,9 @@ const initialState: HubState = {
   sort: 'health',
   sidebarCollapsed: false,
   modalOpen: false,
+  riskModalOpen: false,
+  errorLogOpen: false,
 };
-
-function loadInitiatives(): Initiative[] {
-  try {
-    const raw = localStorage.getItem(STORAGE_KEY);
-    if (raw) {
-      const parsed = JSON.parse(raw) as Initiative[];
-      if (Array.isArray(parsed) && parsed.length > 0) return parsed;
-    }
-  } catch {
-    /* fall through to seed */
-  }
-  return buildSeed();
-}
 
 type Action =
   | { type: 'setView'; view: ViewType }
@@ -67,7 +123,16 @@ type Action =
   | { type: 'postUpdate'; initId: string; update: StatusUpdate }
   | { type: 'toggleSidebar' }
   | { type: 'openModal' }
-  | { type: 'closeModal' };
+  | { type: 'closeModal' }
+  | { type: 'openRiskModal' }
+  | { type: 'closeRiskModal' }
+  | { type: 'addRisk'; risk: Risk }
+  | { type: 'setRiskStatus'; id: string; status: RiskStatus }
+  | { type: 'deleteRisk'; id: string }
+  | { type: 'addTimeEntry'; entry: TimeEntry }
+  | { type: 'deleteTimeEntry'; id: string }
+  | { type: 'openErrorLog' }
+  | { type: 'closeErrorLog' };
 
 function updateInitiative(
   state: HubState,
@@ -139,6 +204,27 @@ function reducer(state: HubState, action: Action): HubState {
       return { ...state, modalOpen: true };
     case 'closeModal':
       return { ...state, modalOpen: false };
+    case 'openRiskModal':
+      return { ...state, riskModalOpen: true };
+    case 'closeRiskModal':
+      return { ...state, riskModalOpen: false };
+    case 'addRisk':
+      return { ...state, risks: [...state.risks, action.risk] };
+    case 'setRiskStatus':
+      return {
+        ...state,
+        risks: state.risks.map((r) => (r.id === action.id ? { ...r, status: action.status } : r)),
+      };
+    case 'deleteRisk':
+      return { ...state, risks: state.risks.filter((r) => r.id !== action.id) };
+    case 'addTimeEntry':
+      return { ...state, timeEntries: [action.entry, ...state.timeEntries] };
+    case 'deleteTimeEntry':
+      return { ...state, timeEntries: state.timeEntries.filter((t) => t.id !== action.id) };
+    case 'openErrorLog':
+      return { ...state, errorLogOpen: true };
+    case 'closeErrorLog':
+      return { ...state, errorLogOpen: false };
     default:
       return state;
   }
@@ -147,6 +233,7 @@ function reducer(state: HubState, action: Action): HubState {
 interface HubContextValue {
   state: HubState;
   dispatch: React.Dispatch<Action>;
+  initiativeById: (id: string | null) => Initiative | null;
   filtered: Initiative[];
   selected: Initiative | null;
   lobbyCounts: {
@@ -236,11 +323,17 @@ export function HubProvider({ children }: { children: React.ReactNode }) {
 
   useEffect(() => {
     try {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(state.initiatives));
-    } catch {
-      /* storage unavailable */
+      const persisted: PersistedState = {
+        version: STORAGE_VERSION,
+        initiatives: state.initiatives,
+        risks: state.risks,
+        timeEntries: state.timeEntries,
+      };
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(persisted));
+    } catch (err) {
+      logError('storage', `Failed to persist state: ${err instanceof Error ? err.message : String(err)}`, err instanceof Error ? err.stack : undefined);
     }
-  }, [state.initiatives]);
+  }, [state.initiatives, state.risks, state.timeEntries]);
 
   const value = useMemo<HubContextValue>(() => {
     const lobbyBase = applyFilters(state.initiatives, state.savedView, {
@@ -274,6 +367,7 @@ export function HubProvider({ children }: { children: React.ReactNode }) {
     return {
       state,
       dispatch,
+      initiativeById: (id) => state.initiatives.find((i) => i.id === id) ?? null,
       filtered,
       selected: state.initiatives.find((i) => i.id === state.selectedId) ?? null,
       lobbyCounts: {
