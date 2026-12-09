@@ -27,5 +27,6 @@ echo "==> Version: $(git describe --tags --always)"
 
 echo "==> Restarting Milestone Hub"
 pkill -f "python3 server.py" 2>/dev/null || true
+pkill -f "vite" 2>/dev/null || true   # stop stale redesign dev server on 4173
 sleep 1
 bash install.sh
