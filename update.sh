@@ -8,7 +8,7 @@ cd "$(dirname "$0")"
 BRANCH="${1:-vibe/milestone-hub-c4557a}"
 
 echo "==> Fetching latest from GitHub"
-git fetch origin
+git fetch origin --tags
 
 echo "==> Switching to $BRANCH and pulling"
 git checkout "$BRANCH"
