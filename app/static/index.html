@@ -237,6 +237,12 @@ let currentView = 'dashboard';
 let subView = 'register';
 let moduleMap = {};
 let settingsTab = 'store';
+function deviceInfo() {
+  const ua = navigator.userAgent;
+  const m = ua.match(/Android.*?; ([^;)]+) Build/);
+  return (m ? m[1] : (navigator.platform || '')) + ' · ' + (navigator.userAgentData?.platform || '') + ' · ' + screen.width + 'x' + screen.height;
+}
+window._device = deviceInfo();
 async function api(path, method = 'GET', body = null) {
   const res = await fetch('/api' + path, { method, headers: body ? { 'Content-Type': 'application/json' } : {}, body: body ? JSON.stringify(body) : null });
   return res.json();

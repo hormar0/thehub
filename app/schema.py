@@ -251,7 +251,8 @@ CREATE TABLE IF NOT EXISTS error_log (
     source TEXT NOT NULL,
     message TEXT NOT NULL,
     detail TEXT NOT NULL DEFAULT '',
-    synced INTEGER NOT NULL DEFAULT 0
+    synced INTEGER NOT NULL DEFAULT 0,
+    device TEXT NOT NULL DEFAULT ''
 );
 
 CREATE TABLE IF NOT EXISTS users (

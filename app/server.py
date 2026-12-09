@@ -22,9 +22,9 @@ DB_PATH = os.path.join(BASE_DIR, "milestonehub.db")
 STATIC_DIR = os.path.join(BASE_DIR, "static")
 
 
-def log_error(db, level, source, message, detail=""):
-    db.execute("INSERT INTO error_log (ts, level, source, message, detail) VALUES (?,?,?,?,?)",
-               (date.today().isoformat(), level, source, str(message)[:500], str(detail)[:4000]))
+def log_error(db, level, source, message, detail="", device=""):
+    db.execute("INSERT INTO error_log (ts, level, source, message, detail, device) VALUES (?,?,?,?,?,?)",
+               (date.today().isoformat(), level, source, str(message)[:500], str(detail)[:4000], str(device)[:200]))
     db.commit()
 
 
@@ -54,6 +54,10 @@ def init_db():
     if "trend" not in pcols3:
         db.execute("ALTER TABLE projects ADD COLUMN trend TEXT NOT NULL DEFAULT 'stable'")
     db.execute("CREATE TABLE IF NOT EXISTS time_reports (id TEXT PRIMARY KEY, owner TEXT NOT NULL, project_id TEXT NOT NULL DEFAULT '', period_start TEXT NOT NULL, period_end TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'draft', comment TEXT NOT NULL DEFAULT '')")
+    if db.execute("SELECT name FROM sqlite_master WHERE type='table' AND name='error_log'").fetchone():
+        ecols = [r[1] for r in db.execute("PRAGMA table_info(error_log)")]
+        if "device" not in ecols:
+            db.execute("ALTER TABLE error_log ADD COLUMN device TEXT NOT NULL DEFAULT ''")
     db.execute("CREATE TABLE IF NOT EXISTS app_settings (key TEXT PRIMARY KEY, value TEXT NOT NULL DEFAULT '')")
     db.execute("CREATE TABLE IF NOT EXISTS week_status (owner TEXT NOT NULL, week TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'draft', PRIMARY KEY (owner, week))")
     # per-day time entries: add day column on existing DBs before seeding
@@ -1023,7 +1027,7 @@ class Handler(BaseHTTPRequestHandler):
                 db.commit()
                 return self._send(200, {"ok": True, "id": did})
             if path == "/api/errors/log":
-                log_error(db, body.get("level", "ERROR"), body.get("source", "client"), body.get("message", ""), body.get("detail", ""))
+                log_error(db, body.get("level", "ERROR"), body.get("source", "client"), body.get("message", ""), body.get("detail", ""), body.get("device") or (self.headers.get("User-Agent") or "")[:200])
                 return self._send(200, {"ok": True})
             if path == "/api/errors/sync":
                 token = body.get("token", "")
