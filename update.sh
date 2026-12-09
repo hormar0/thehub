@@ -23,6 +23,8 @@ EOS
 chmod +x "$HOME/bin/update"
 grep -q '$HOME/bin' "$HOME/.bashrc" 2>/dev/null || echo 'export PATH="$HOME/bin:$PATH"' >> "$HOME/.bashrc"
 
+echo "==> Version: $(git describe --tags --always)"
+
 echo "==> Restarting Milestone Hub"
 pkill -f "python3 server.py" 2>/dev/null || true
 sleep 1

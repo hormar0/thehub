@@ -10,7 +10,7 @@ if ! command -v python3 >/dev/null 2>&1; then
   pkg update -y && pkg install -y python
 fi
 
-echo "Starting Milestone Hub on http://127.0.0.1:${PORT:-8080}"
+echo "Starting Milestone Hub v$(git describe --tags --always 2>/dev/null || echo dev) on http://127.0.0.1:${PORT:-8080}"
 cd app
 python3 server.py &
 SERVER_PID=$!
