@@ -12,5 +12,4 @@ logs/
 >>>>>>> vibe__redesign
 app/milestonehub.db
 app/server.log
-ui/dist/
 ui/node_modules/
