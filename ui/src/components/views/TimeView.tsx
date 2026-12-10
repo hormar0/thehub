@@ -91,9 +91,13 @@ function NewPeriodModal({ existing, onClose, onCreated }: { existing: any[]; onC
   const [month, setMonth] = useState(now.getMonth() + 1);
   const [projectId, setProjectId] = useState('');
   const [owner, setOwner] = useState('A. Reinhart');
+  const [users, setUsers] = useState<any[]>([]);
   const [projects, setProjects] = useState<any[]>([]);
   const [err, setErr] = useState('');
-  useEffect(() => { api<any>('/program').then(d => setProjects(d.projects || [])).catch(() => {}); }, []);
+  useEffect(() => {
+    api<any>('/program').then(d => setProjects(d.projects || [])).catch(() => {});
+    api<any[]>('/users').then(u => { setUsers(u || []); if (u?.length && !owner) setOwner(u[0].username); }).catch(() => {});
+  }, []);
   const daysInMonth = new Date(year, month, 0).getDate();
   const ps = `${year}-${String(month).padStart(2, '0')}-01`;
   const pe = `${year}-${String(month).padStart(2, '0')}-${daysInMonth}`;
@@ -128,7 +132,11 @@ function NewPeriodModal({ existing, onClose, onCreated }: { existing: any[]; onC
           {projects.map(p => <option key={p.id} value={p.id}>{p.name} ({p.id})</option>)}
         </select>
         <label className="text-[11px] font-semibold text-slate-500">Worker</label>
-        <input value={owner} onChange={(e) => setOwner(e.target.value)} className={cn(inputCls, 'mb-2 w-full py-1.5 text-xs')} />
+        <select value={owner} onChange={(e) => setOwner(e.target.value)} className={cn(inputCls, 'mb-2 w-full py-1.5 text-xs')}>
+          {(users.length ? users : [{ username: owner, name: owner }]).map(u => (
+            <option key={u.username} value={u.username}>{u.name} ({u.username})</option>
+          ))}
+        </select>
         {dup && <div className="mb-2 text-[11px] font-semibold text-amber-600">A report already exists for this month and contract.</div>}
         {err && <div className="mb-2 text-[11px] font-semibold text-rose-600">{err}</div>}
         <div className="flex justify-end gap-2">
