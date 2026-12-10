@@ -82,6 +82,8 @@ function ReportDetail({ rid, onBack }: { rid: string; onBack: () => void }) {
   const [rep, setRep] = useState<any>(null);
   const [entries, setEntries] = useState<any[]>([]);
   const [projects, setProjects] = useState<any[]>([]);
+  const [programs, setPrograms] = useState<any[]>([]);
+  const [newRow, setNewRow] = useState('');
   const [weekDate, setWeekDate] = useState<string>('');
   const [msg, setMsg] = useState('');
   const load = () => api<any>('/timereport').then(d => setEntries(d.entries || [])).catch(() => {});
@@ -92,6 +94,7 @@ function ReportDetail({ rid, onBack }: { rid: string; onBack: () => void }) {
       setWeekDate(prev => prev || r.period_start);
     }).catch(() => {});
     api<any>('/program').then(d => setProjects(d.projects || [])).catch(() => {});
+    api<any[]>('/programs').then(setPrograms).catch(() => {});
     load();
   }, [rid]);
   if (!rep) return <div className="text-sm text-slate-400">Loading report…</div>;
@@ -101,7 +104,7 @@ function ReportDetail({ rid, onBack }: { rid: string; onBack: () => void }) {
   const todayISO = new Date().toISOString().slice(0, 10);
   const inRep = entries.filter(e => e.owner === rep.owner && e.day && e.day >= rep.period_start && e.day <= rep.period_end);
   const cell = (pid: string, day: string) => inRep.filter(e => e.project_id === pid && e.day === day).reduce((s, e) => s + e.hours, 0);
-  const rowIds = Array.from(new Set(inRep.map(e => e.project_id)));
+  const rowIds = Array.from(new Set([...inRep.map(e => e.project_id), ...(newRow ? [newRow] : [])]));
   const dayTot = days.map(d => inRep.filter(e => e.day === d).reduce((s, e) => s + e.hours, 0));
   const grand = dayTot.reduce((s, h) => s + h, 0);
   const saveCell = async (pid: string, day: string, raw: string) => {
@@ -131,6 +134,16 @@ function ReportDetail({ rid, onBack }: { rid: string; onBack: () => void }) {
         <button onClick={() => shift(-7)} className="rounded-md border border-slate-200 px-2 py-1 text-xs">←</button>
         <span className="text-xs font-semibold tabular text-navy">{days[0]} - {days[6]}</span>
         <button onClick={() => shift(7)} className="rounded-md border border-slate-200 px-2 py-1 text-xs">→</button>
+        <select value={newRow} onChange={(e) => setNewRow(e.target.value)} className={cn(inputCls, 'w-auto py-1 text-xs')}>
+          <option value="">+ Add project row…</option>
+          {(programs.length ? programs : [{ id: 'PRG-01', name: 'Program' }]).map((pg: any) => (
+            <optgroup key={pg.id} label={pg.name}>
+              {projects.filter((p: any) => !p.program_id || p.program_id === pg.id).map((p: any) => (
+                <option key={p.id} value={p.id}>{p.id} · {p.name}</option>
+              ))}
+            </optgroup>
+          ))}
+        </select>
         <button className="rounded-md border border-slate-200 px-2.5 py-1 text-xs font-semibold text-slate-600">💬 Comment</button>
         <span className="text-[11px] font-semibold text-emerald-600">{msg}</span>
         <button
