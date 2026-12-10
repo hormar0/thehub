@@ -135,6 +135,7 @@ const initialState: HubState = {
 };
 
 type Action =
+  | { type: 'hydrate'; initiatives: Initiative[] }
   | { type: 'setView'; view: ViewType }
   | { type: 'setSavedView'; value: SavedView }
   | { type: 'setFilter'; key: keyof Filters; value: string }
@@ -174,7 +175,7 @@ function updateInitiative(
 function reducer(state: HubState, action: Action): HubState {
   switch (action.type) {
     case 'hydrate':
-      return { ...state, initiatives: (action.payload as any).initiatives ?? state.initiatives };
+      return { ...state, initiatives: action.initiatives };
     case 'setView':
       return { ...state, view: action.view };
     case 'setSavedView':
@@ -344,6 +345,11 @@ export function sortInitiatives(list: Initiative[], sort: SortKey): Initiative[]
 
 export function HubProvider({ children }: { children: React.ReactNode }) {
   const [state, dispatch] = useReducer(reducer, initialState);
+  useEffect(() => {
+    hydrateFromBackend().then(hyd => {
+      if (hyd?.initiatives?.length) dispatch({ type: 'hydrate', initiatives: hyd.initiatives });
+    }).catch(() => {});
+  }, []);
 
   useEffect(() => {
     try {
