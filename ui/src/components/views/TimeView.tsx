@@ -1,216 +1,199 @@
 import { useEffect, useState } from 'react';
-import { useHub } from '../../store/HubContext';
 import { api } from '../../lib/api';
-import type { TimeEntry } from '../../types';
 import { Card, inputCls } from '../ui';
 import { cn } from '../../utils';
 
 
 
 
-function WeekGrid() {
-  const { state } = useHub();
-  const [entries, setEntries] = useState<TimeEntry[]>([]);
-  const [projects, setProjects] = useState<any[]>([]);
-  const [programName, setProgramName] = useState('Program');
-  const [programs, setPrograms] = useState<any[]>([]);
-  const [weekOff, setWeekOff] = useState(0);
-  const load = () => api<any>('/timereport').then(d => setEntries((d.entries || []).map((e: any) => ({ id: e.id, initiativeId: e.project_id, milestoneId: null, user: e.owner, date: e.day || e.week, hours: e.hours, note: e.note || '' })))).catch(() => {});
+function fmtHm(h: number) {
+  const m = Math.round(h * 60);
+  const hh = Math.floor(m / 60), mm = m % 60;
+  return `${hh}h${mm ? ' ' + mm + 'm' : ' 0m'}`;
+}
+
+function ReportsOverview({ onOpen }: { onOpen: (id: string) => void }) {
+  const [reps, setReps] = useState<any[] | null>(null);
+  const [t, setT] = useState<any>(null);
+  const [budget, setBudget] = useState(0);
   useEffect(() => {
-    load();
-    api<any>('/program').then(d => setProjects(d.projects || [])).catch(() => {});
-    api<any>('/dashboard').then(d => { const n = d?.program?.name || d?.name; if (n) setProgramName(n); }).catch(() => {});
-    api<any[]>('/programs').then(ps => { setPrograms(ps || []); if (ps?.length) setProgramName(ps[0].name); }).catch(() => {});
-  }, [weekOff]);
-  const [newRow, setNewRow] = useState('');
-  const [saveMsg, setSaveMsg] = useState('');
-  const now = new Date();
-  const monday = new Date(now); monday.setDate(now.getDate() - ((now.getDay() + 6) % 7) + weekOff * 7);
-  const days: string[] = [];
-  for (let d = 0; d < 7; d++) { const x = new Date(monday); x.setDate(monday.getDate() + d); days.push(x.toISOString().slice(0, 10)); }
-  const todayISO = now.toISOString().slice(0, 10);
-  const fmt = (h: number) => { const m = Math.round(h * 60); return `${Math.floor(m / 60)}:${String(m % 60).padStart(2, '0')}`; };
-  const cellHours = (pid: string, day: string) =>
-    entries.filter((e) => e.initiativeId === pid && (e.date === day || (!e.date && days[0] === day))).reduce((s, e) => s + e.hours, 0);
-  const rowIds = Array.from(new Set([...entries.filter((e) => days.includes(e.date) || e.date === days[0]).map((e) => e.initiativeId), ...(newRow ? [newRow] : [])]));
-  const dayTot = days.map((d) => entries.filter((e) => e.date === d || (!e.date && days[0] === d)).reduce((s, e) => s + e.hours, 0));
-  const grand = dayTot.reduce((s, h) => s + h, 0);
-  const save = async (pid: string, day: string, raw: string) => {
-    const v = parseFloat(raw.replace(',', '.'));
-    for (const e of entries.filter((e) => e.initiativeId === pid && e.date === day)) {
-      await api('/timereport/delete', 'POST', { id: e.id }).catch((err) => setSaveMsg('Delete failed: ' + err));
-    }
-    if (raw.trim() && !Number.isNaN(v) && v > 0) {
-      const monday = days[0];
-      await api('/timereport/add', 'POST', { deliverable_id: '', owner: 'A. Reinhart', hours: v, week: monday, project_id: pid, day, note: '' }).then(() => setSaveMsg('Logged ' + v + 'h ✓')).catch((err) => setSaveMsg('Save failed: ' + err));
-    }
-    const d = await api<any>('/timereport').catch((e) => { setSaveMsg('Entry failed: ' + e); return null; });
-    if (d) setEntries((d.entries || []).map((e: any) => ({ id: e.id, initiativeId: e.project_id, milestoneId: null, user: e.owner, date: e.day || e.week, hours: e.hours, note: e.note || '' })));
-  };
+    api<any[]>('/timereports').then(setReps).catch(() => {});
+    api<any>('/timereport').then(setT).catch(() => {});
+    api<any>('/settings').then(s => {
+      const b = (s.program_settings || []).find((x: any) => x.key === 'time_budget_monthly_hours');
+      setBudget(parseFloat(b?.value || '0') || 0);
+    }).catch(() => {});
+  }, []);
+  if (!reps) return <div className="text-sm text-slate-400">Loading…</div>;
+  const drafts = reps.filter(r => r.status === 'draft').length;
+  const hoursByRep: Record<string, number> = {};
+  (t?.entries || []).forEach((e: any) => {
+    const rep = reps.find(r => e.day && e.day >= r.period_start && e.day <= r.period_end);
+    if (rep) hoursByRep[rep.id] = (hoursByRep[rep.id] || 0) + e.hours;
+  });
   return (
-    <Card className="overflow-x-auto p-0">
-      <div className="flex items-center gap-2 border-b border-slate-200 px-4 py-2 flex-wrap">
-        {['Timesheet', 'Pending approval', 'Unsubmitted', 'Approved'].map((s, i) => (
-          <span key={s} className={cn('rounded-full px-2.5 py-1 text-[11px] font-semibold', i === 0 ? 'bg-navy text-white' : 'border border-slate-200 text-slate-500')}>{s}</span>
-        ))}
-        <span className="flex-1" />
-        <span className="text-[11px] font-semibold text-emerald-400">{saveMsg}</span>
-        <button className="rounded-md border border-slate-200 px-2.5 py-1 text-xs font-semibold text-slate-600" onClick={async () => { try { await api('/timereport/weekstatus', 'POST', { owner: 'A. Reinhart', week: days[0], status: 'draft' }); setSaveMsg('Saved ✓'); } catch (e) { setSaveMsg('Save failed: ' + e); } }}>Save</button>
-        <button className="rounded-md bg-navy px-2.5 py-1 text-xs font-semibold text-white" onClick={async () => { try { await api('/timereport/weekstatus', 'POST', { owner: 'A. Reinhart', week: days[0], status: 'submitted' }); setSaveMsg('Submitted for approval ✓'); } catch (e) { setSaveMsg('Submit failed: ' + e); } }}>Submit week for approval</button>
-        <button className="rounded-md border border-slate-200 px-2 py-1 text-xs" onClick={() => setWeekOff(weekOff - 1)}>←</button>
-        <span className="text-xs font-semibold text-navy tabular">
-          {days[0]} – {days[6]}
-        </span>
-        <button className="rounded-md border border-slate-200 px-2 py-1 text-xs" onClick={() => setWeekOff(weekOff + 1)}>→</button>
-        <span className="flex-1" />
-        <select value={newRow} onChange={(e) => { setNewRow(e.target.value); }} className={cn(inputCls, 'py-1 text-xs w-auto')}>
-          <option value="">+ Add project row…</option>
-          {(programs.length ? programs : [{ id: 'PRG-01', name: programName }]).map((pg: any) => (
-            <optgroup key={pg.id} label={pg.name}>
-              {projects.filter((p: any) => !p.program_id || p.program_id === pg.id).map((i: any) => (
-                <option key={i.id} value={i.id}>{i.id} · {i.name}</option>
-              ))}
-            </optgroup>
-          ))}
-        </select>
+    <div>
+      <h2 className="mb-2 text-lg font-bold text-navy">
+        Time Reports {drafts > 0 && <span className="ml-1 rounded-full bg-amber-100 px-1.5 py-0.5 align-middle text-[10px] font-bold text-amber-800">{drafts}</span>}
+      </h2>
+      <div className="mb-3 flex flex-wrap items-center gap-2">
+        <input placeholder="Search by contract name or ID" className={cn(inputCls, 'w-64 py-1.5 text-xs')} />
+        <select className={cn(inputCls, 'w-auto py-1.5 text-xs')}><option>Created: newest</option></select>
+        <select className={cn(inputCls, 'w-auto py-1.5 text-xs')}><option>PayExpress</option></select>
+        <button className="rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs font-semibold text-slate-600">All filters</button>
       </div>
-      <table className="w-full min-w-[860px] border-collapse text-xs">
-        <thead>
-          <tr className="border-b border-slate-200 text-left text-[10px] uppercase tracking-wide text-slate-400">
-            <th className="px-4 py-2">Project</th>
-            {days.map((d) => (
-              <th key={d} className={cn('px-2 py-2 text-center tabular', d === todayISO && 'text-navy font-bold')}>
-                {new Date(d + 'T12:00').toLocaleDateString('en-GB', { weekday: 'short' })} {d.slice(8)}
-              </th>
-            ))}
-            <th className="px-4 py-2 text-right">Total</th><th className="px-2 py-2"></th>
-          </tr>
-        </thead>
-        <tbody>
-          <tr className="bg-slate-100/70">
-            <td colSpan={10} className="px-4 py-1.5 text-[11px] font-extrabold uppercase tracking-wider text-navy">◆ {programName}</td>
-          </tr>
-          {rowIds.map((pid) => {
-            const init = projects.find((i) => i.id === pid) || state.initiatives.find((i) => i.id === pid);
-            return (
-              <tr key={pid} className="border-b border-slate-100">
-                <td className="px-4 py-2">
-                  <div className="font-bold text-navy">{init?.name ?? pid}</div>
-                  <div className="text-[10px] text-slate-400">{init?.id ?? init?.code}</div>
-                </td>
-                {days.map((d) => (
-                  <td key={d} className="px-1 py-1 text-center">
-                    <input
-                      defaultValue={cellHours(pid, d) ? fmt(cellHours(pid, d)) : ''}
-                      key={pid + d + cellHours(pid, d)}
-                      inputMode="decimal"
-                      placeholder="·"
-                      onChange={(e) => save(pid, d, e.target.value)}
-                      onKeyDown={(e) => { if (e.key === 'Enter') (e.target as HTMLInputElement).blur(); }}
-                      className="w-12 rounded border border-transparent bg-transparent text-center tabular hover:border-slate-300 focus:border-champagne focus:bg-white outline-none"
-                    />
+      <Card className="overflow-x-auto p-0">
+        <table className="w-full min-w-[1000px] text-xs">
+          <thead>
+            <tr className="border-b border-slate-200 text-left text-[10px] uppercase tracking-wide text-slate-400">
+              {['Period', 'Time Report ID', 'Worker', 'Contract Name / ID', 'Client / Hiring Manager', 'Reported Time', 'Remaining Time / Budget', 'Status'].map(h => <th key={h} className="px-3 py-2">{h}</th>)}
+            </tr>
+          </thead>
+          <tbody>
+            {reps.map(r => {
+              const hrs = hoursByRep[r.id] || 0;
+              const rem = budget ? Math.max(0, budget - hrs) : null;
+              return (
+                <tr key={r.id} onClick={() => onOpen(r.id)} className="cursor-pointer border-b border-slate-100 hover:bg-slate-50">
+                  <td className="px-3 py-2 tabular">{r.period_start?.slice(0, 7)}</td>
+                  <td className="px-3 py-2">{r.id}</td>
+                  <td className="px-3 py-2">{r.owner}</td>
+                  <td className="px-3 py-2">{r.project_name || r.project_id}</td>
+                  <td className="px-3 py-2 text-slate-400">—</td>
+                  <td className="px-3 py-2 font-bold tabular">{fmtHm(hrs)}</td>
+                  <td className="px-3 py-2 tabular text-slate-500">{rem !== null ? fmtHm(rem) : '—'}</td>
+                  <td className="px-3 py-2">
+                    {r.status === 'approved'
+                      ? <span className="rounded-full bg-emerald-100 px-2 py-0.5 text-[10px] font-semibold text-emerald-700">Approved</span>
+                      : <span className="cursor-pointer rounded-full border-2 border-amber-400 bg-slate-100 px-2 py-0.5 text-[10px] font-semibold text-slate-600">Draft</span>}
                   </td>
-                ))}
-                <td className="px-4 py-2 text-right font-bold text-navy tabular">
-                  {fmt(days.reduce((s, d) => s + cellHours(pid, d), 0))}
-                </td>
-                <td className="px-2 py-2 text-right">
-                  <button title="Delete row" className="rounded border border-slate-200 px-1.5 py-0.5 text-[10px] text-slate-400 hover:border-rose-400 hover:text-rose-500"
-                    onClick={async () => {
-                      try {
-                        const targets = entries.filter((e) => e.initiativeId === pid && (days.includes(e.date) || e.date === days[0]));
-                        for (const e of targets) {
-                          await api('/timereport/delete', 'POST', { id: e.id });
-                        }
-                        setSaveMsg(`Deleted ${targets.length} entr${targets.length === 1 ? 'y' : 'ies'} ✓`);
-                      } catch (e) { setSaveMsg('Delete failed: ' + e); }
-                      const d2 = await api<any>('/timereport').catch(() => null);
-                      if (d2) setEntries((d2.entries || []).map((e: any) => ({ id: e.id, initiativeId: e.project_id, milestoneId: null, user: e.owner, date: e.day || e.week, hours: e.hours, note: e.note || '' })));
-                      setSaveMsg('Row deleted ✓');
-                    }}>✕</button>
-                </td>
-              </tr>
-            );
-          })}
-          <tr className="bg-slate-50 font-bold text-navy">
-            <td className="px-4 py-2">Total</td>
-            {dayTot.map((h, i) => <td key={i} className="px-1 py-2 text-center tabular">{fmt(h)}</td>)}
-            <td className="px-4 py-2 text-right tabular">{fmt(grand)}</td><td />
-          </tr>
-        </tbody>
-      </table>
-    </Card>
+                </tr>
+              );
+            })}
+            {reps.length === 0 && <tr><td colSpan={8} className="px-3 py-4 text-center text-slate-400">No reports yet.</td></tr>}
+          </tbody>
+        </table>
+      </Card>
+    </div>
   );
 }
 
-function ReportsOverview() {
-  const [reps, setReps] = useState<any[] | null>(null);
-  useEffect(() => { api<any[]>('/timereports').then(setReps).catch(() => {}); }, []);
-  if (!reps) return null;
+function ReportDetail({ rid, onBack }: { rid: string; onBack: () => void }) {
+  const [rep, setRep] = useState<any>(null);
+  const [entries, setEntries] = useState<any[]>([]);
+  const [projects, setProjects] = useState<any[]>([]);
+  const [weekDate, setWeekDate] = useState<string>('');
+  const [msg, setMsg] = useState('');
+  const load = () => api<any>('/timereport').then(d => setEntries(d.entries || [])).catch(() => {});
+  useEffect(() => {
+    api<any[]>('/timereports').then(rs => {
+      const r = rs.find(x => x.id === rid);
+      setRep(r);
+      setWeekDate(prev => prev || r.period_start);
+    }).catch(() => {});
+    api<any>('/program').then(d => setProjects(d.projects || [])).catch(() => {});
+    load();
+  }, [rid]);
+  if (!rep) return <div className="text-sm text-slate-400">Loading report…</div>;
+  const monday = new Date(weekDate + 'T12:00');
+  const days: string[] = [];
+  for (let d = 0; d < 7; d++) { const x = new Date(monday); x.setDate(monday.getDate() + d); days.push(x.toISOString().slice(0, 10)); }
+  const todayISO = new Date().toISOString().slice(0, 10);
+  const inRep = entries.filter(e => e.owner === rep.owner && e.day && e.day >= rep.period_start && e.day <= rep.period_end);
+  const cell = (pid: string, day: string) => inRep.filter(e => e.project_id === pid && e.day === day).reduce((s, e) => s + e.hours, 0);
+  const rowIds = Array.from(new Set(inRep.map(e => e.project_id)));
+  const dayTot = days.map(d => inRep.filter(e => e.day === d).reduce((s, e) => s + e.hours, 0));
+  const grand = dayTot.reduce((s, h) => s + h, 0);
+  const saveCell = async (pid: string, day: string, raw: string) => {
+    const v = parseFloat(raw.replace(',', '.'));
+    for (const e of inRep.filter(e => e.project_id === pid && e.day === day)) {
+      await api('/timereport/delete', 'POST', { id: e.id }).catch(() => {});
+    }
+    if (raw.trim() && !Number.isNaN(v) && v > 0) {
+      await api('/timereport/add', 'POST', { deliverable_id: '', owner: rep.owner, hours: v, week: days[0], project_id: pid, day, note: '' })
+        .then(() => setMsg('Logged ' + v + 'h ✓')).catch(e => setMsg('Save failed: ' + e));
+    }
+    load();
+  };
+  const shift = (d: number) => { const x = new Date(weekDate + 'T12:00'); x.setDate(x.getDate() + d); setWeekDate(x.toISOString().slice(0, 10)); };
   return (
-    <Card className="mb-4 overflow-x-auto p-0">
-      <div className="border-b border-slate-200 px-4 py-2 text-sm font-bold text-navy">Time Reports {reps.filter(r => r.status === 'draft').length > 0 && <span className="ml-1 rounded-full bg-amber-100 px-1.5 text-[10px] text-amber-800">{reps.filter(r => r.status === 'draft').length}</span>}</div>
-      <table className="w-full min-w-[700px] text-xs">
-        <thead><tr className="border-b border-slate-200 text-left text-[10px] uppercase text-slate-400">
-          <th className="px-3 py-2">Period</th><th className="px-3 py-2">ID</th><th className="px-3 py-2">Worker</th><th className="px-3 py-2">Contract</th><th className="px-3 py-2">Status</th>
-        </tr></thead>
-        <tbody>{reps.map(r => (
-          <tr key={r.id} className="border-b border-slate-100">
-            <td className="px-3 py-2 tabular">{r.period_start?.slice(0, 7)}</td>
-            <td className="px-3 py-2">{r.id}</td><td className="px-3 py-2">{r.owner}</td><td className="px-3 py-2">{r.project_name}</td>
-            <td className="px-3 py-2">{r.status === 'approved'
-              ? <span className="rounded-full bg-emerald-100 px-2 py-0.5 text-[10px] font-semibold text-emerald-700">Approved</span>
-              : <span className="rounded-full border border-amber-400 bg-slate-100 px-2 py-0.5 text-[10px] font-semibold text-slate-600">Draft</span>}</td>
-          </tr>))}</tbody>
-      </table>
-    </Card>
+    <div>
+      <h2 className="mb-1 text-lg font-bold text-navy">
+        <button onClick={onBack} className="mr-2 text-sm font-semibold text-blue-600 hover:underline">← Back to Time Reports</button>
+      </h2>
+      <div className="mb-2 text-xs text-slate-500">Draft report · {rep.period_start} → {rep.period_end} · {rep.id} · {rep.project_name}</div>
+      <div className="mb-3 flex flex-wrap items-center gap-2">
+        {['Overview', 'Time Entries', 'History', 'VMS Migration'].map((t2, i) => (
+          <span key={t2} className={cn('rounded-t-lg border border-b-0 px-3 py-1.5 text-xs font-semibold', i === 1 ? 'border-slate-300 bg-white text-navy' : 'border-transparent text-slate-400')}>{t2}</span>
+        ))}
+        <span className="flex-1" />
+        <button onClick={() => setWeekDate(rep.period_start)} className="rounded-md border border-slate-200 px-2.5 py-1 text-xs font-semibold text-slate-600">Today</button>
+        <button onClick={() => shift(-7)} className="rounded-md border border-slate-200 px-2 py-1 text-xs">←</button>
+        <span className="text-xs font-semibold tabular text-navy">{days[0]} - {days[6]}</span>
+        <button onClick={() => shift(7)} className="rounded-md border border-slate-200 px-2 py-1 text-xs">→</button>
+        <button className="rounded-md border border-slate-200 px-2.5 py-1 text-xs font-semibold text-slate-600">💬 Comment</button>
+        <span className="text-[11px] font-semibold text-emerald-600">{msg}</span>
+        <button
+          onClick={async () => { await api('/timereports/status', 'POST', { id: rep.id, status: 'draft' }).catch(() => {}); onBack(); }}
+          className="rounded-md bg-amber-400 px-3 py-1.5 text-xs font-bold text-amber-950 hover:bg-amber-300"
+        >Save and go to overview</button>
+      </div>
+      <Card className="overflow-x-auto p-0">
+        <table className="w-full min-w-[900px] border-collapse text-xs">
+          <thead>
+            <tr className="border-b border-slate-200 text-left text-[10px] uppercase tracking-wide text-slate-400">
+              <th className="px-4 py-2">Project / Category</th>
+              {days.map(d => (
+                <th key={d} className={cn('px-2 py-2 text-center tabular', d === todayISO && 'font-bold text-navy')}>
+                  {new Date(d + 'T12:00').toLocaleDateString('en-GB', { weekday: 'short' })} {d.slice(8).padStart(2, '0')}
+                </th>
+              ))}
+              <th className="px-4 py-2 text-right">Total</th>
+            </tr>
+          </thead>
+          <tbody>
+            {rowIds.map(pid => {
+              const p = projects.find(x => x.id === pid);
+              return (
+                <tr key={pid} className="border-b border-slate-100">
+                  <td className="px-4 py-2">
+                    <div className="font-bold text-navy">{p ? `${p.name} · ${p.id}` : pid}</div>
+                    <div className="text-[10px] text-slate-400">Normal Hours</div>
+                  </td>
+                  {days.map(d => {
+                    const h = cell(pid, d);
+                    return (
+                      <td key={d} className={cn('px-1 py-1 text-center', d === todayISO && 'bg-emerald-50')}>
+                        <input
+                          key={pid + d + h}
+                          defaultValue={h ? fmtHm(h) : ''}
+                          inputMode="decimal"
+                          placeholder="0h 0m"
+                          onChange={(e) => saveCell(pid, d, e.target.value)}
+                          onKeyDown={(e) => { if (e.key === 'Enter') (e.target as HTMLInputElement).blur(); }}
+                          className="w-14 rounded border border-transparent bg-transparent text-center tabular outline-none hover:border-slate-300 focus:border-amber-400 focus:bg-amber-50"
+                        />
+                      </td>
+                    );
+                  })}
+                  <td className="px-4 py-2 text-right font-bold tabular text-navy">{fmtHm(days.reduce((s, d) => s + cell(pid, d), 0))}</td>
+                </tr>
+              );
+            })}
+            <tr className="bg-slate-50 font-bold text-navy">
+              <td className="px-4 py-2">Summary</td>
+              {dayTot.map((h, i) => <td key={i} className="px-1 py-2 text-center tabular">{h ? fmtHm(h) : '0h 0m'}</td>)}
+              <td className="px-4 py-2 text-right tabular">{fmtHm(grand)}</td>
+            </tr>
+          </tbody>
+        </table>
+      </Card>
+    </div>
   );
 }
 
 export default function TimeView() {
-
-
-  const [be, setBe] = useState<any>(null);
-  useEffect(() => { api<any>('/timereport').then(setBe).catch(() => {}); }, []);
-  const beEntries = be?.entries || [];
-  const beTotal = beEntries.reduce((s: number, e: any) => s + e.hours, 0);
-  const monday = new Date(); monday.setDate(monday.getDate() - ((monday.getDay() + 6) % 7));
-  const beWeek = beEntries.filter((e: any) => (e.day || e.week) >= monday.toISOString().slice(0, 10)).reduce((s: number, e: any) => s + e.hours, 0);
-  const beMonth = beEntries.filter((e: any) => (e.day || e.week || '').startsWith(new Date().toISOString().slice(0, 7))).reduce((s: number, e: any) => s + e.hours, 0);
-  const kpis = [
-    { label: 'Total Hours Logged', value: `${beTotal.toFixed(1)}h` },
-    { label: 'This Week', value: `${beWeek.toFixed(1)}h` },
-    { label: 'This Month', value: `${beMonth.toFixed(1)}h` },
-    { label: 'Backend Entries', value: String(beEntries.length) },
-  ];
-
-  return (
-    <div className="mt-5">
-      <div className="mb-4">
-        <h1 className="text-lg font-bold text-navy">Time Reporting</h1>
-        <p className="text-xs text-slate-400">Hours logged against initiatives and milestones · use the search bar to filter</p>
-      </div>
-
-      <div className="grid grid-cols-2 gap-3 xl:grid-cols-4">
-        {kpis.map((k) => (
-          <Card key={k.label} className="p-4">
-            <div className="text-[11px] font-bold uppercase tracking-wider text-slate-400">{k.label}</div>
-            <div className="tabular mt-1 text-[26px] font-extrabold leading-none text-navy">{k.value}</div>
-          </Card>
-        ))}
-      </div>
-
-      <div className="mt-4 grid grid-cols-1 gap-4">
-        
-        
-      </div>
-
-      <div className="mt-4">
-        <ReportsOverview />
-      <WeekGrid />
-      </div>
-
-      
-    </div>
-  );
+  const [reportId, setReportId] = useState<string | null>(null);
+  if (reportId) return <ReportDetail rid={reportId} onBack={() => setReportId(null)} />;
+  return <ReportsOverview onOpen={setReportId} />;
 }
