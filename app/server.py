@@ -901,6 +901,9 @@ class Handler(BaseHTTPRequestHandler):
                 db.commit()
                 return self._send(200, {"ok": True})
             if path == "/api/timereports/add":
+                dup = db.execute("SELECT id FROM time_reports WHERE owner=? AND project_id=? AND period_start=?", (body.get("owner"), body.get("project_id", ""), body.get("period_start"))).fetchone()
+                if dup:
+                    return self._send(400, {"error": "A time report already exists for this month and contract", "id": dup["id"]})
                 rid = "TR-" + uuid.uuid4().hex[:6].upper()
                 db.execute("INSERT INTO time_reports VALUES (?,?,?,?,?,?,?)",
                            (rid, body.get("owner"), body.get("project_id", ""), body.get("period_start"), body.get("period_end"), body.get("status", "draft"), body.get("comment", "")))

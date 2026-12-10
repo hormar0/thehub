@@ -13,11 +13,13 @@ function fmtHm(h: number) {
 }
 
 function ReportsOverview({ onOpen }: { onOpen: (id: string) => void }) {
+  const [showNew, setShowNew] = useState(false);
   const [reps, setReps] = useState<any[] | null>(null);
   const [t, setT] = useState<any>(null);
   const [budget, setBudget] = useState(0);
+  const load = () => api<any[]>('/timereports').then(setReps).catch(() => {});
   useEffect(() => {
-    api<any[]>('/timereports').then(setReps).catch(() => {});
+    load();
     api<any>('/timereport').then(setT).catch(() => {});
     api<any>('/settings').then(s => {
       const b = (s.program_settings || []).find((x: any) => x.key === 'time_budget_monthly_hours');
@@ -33,9 +35,14 @@ function ReportsOverview({ onOpen }: { onOpen: (id: string) => void }) {
   });
   return (
     <div>
-      <h2 className="mb-2 text-lg font-bold text-navy">
-        Time Reports {drafts > 0 && <span className="ml-1 rounded-full bg-amber-100 px-1.5 py-0.5 align-middle text-[10px] font-bold text-amber-800">{drafts}</span>}
-      </h2>
+      <div className="mb-2 flex items-center">
+        <h2 className="text-lg font-bold text-navy">
+          Time Reports {drafts > 0 && <span className="ml-1 rounded-full bg-amber-100 px-1.5 py-0.5 align-middle text-[10px] font-bold text-amber-800">{drafts}</span>}
+        </h2>
+        <span className="flex-1" />
+        <button onClick={() => setShowNew(true)} className="rounded-lg bg-navy px-3 py-1.5 text-xs font-semibold text-white hover:bg-navy-deep">+ New Period</button>
+      </div>
+      {showNew && <NewPeriodModal existing={reps} onClose={() => setShowNew(false)} onCreated={(id) => { setShowNew(false); load(); onOpen(id); }} />}
       <div className="mb-3 flex flex-wrap items-center gap-2">
         <input placeholder="Search by contract name or ID" className={cn(inputCls, 'w-64 py-1.5 text-xs')} />
         <select className={cn(inputCls, 'w-auto py-1.5 text-xs')}><option>Created: newest</option></select>
@@ -74,6 +81,61 @@ function ReportsOverview({ onOpen }: { onOpen: (id: string) => void }) {
           </tbody>
         </table>
       </Card>
+    </div>
+  );
+}
+
+function NewPeriodModal({ existing, onClose, onCreated }: { existing: any[]; onClose: () => void; onCreated: (id: string) => void }) {
+  const now = new Date();
+  const [year, setYear] = useState(now.getFullYear());
+  const [month, setMonth] = useState(now.getMonth() + 1);
+  const [projectId, setProjectId] = useState('');
+  const [owner, setOwner] = useState('A. Reinhart');
+  const [projects, setProjects] = useState<any[]>([]);
+  const [err, setErr] = useState('');
+  useEffect(() => { api<any>('/program').then(d => setProjects(d.projects || [])).catch(() => {}); }, []);
+  const daysInMonth = new Date(year, month, 0).getDate();
+  const ps = `${year}-${String(month).padStart(2, '0')}-01`;
+  const pe = `${year}-${String(month).padStart(2, '0')}-${daysInMonth}`;
+  const dup = existing.find(r => r.project_id === projectId && r.period_start === ps);
+  const submit = async () => {
+    if (!projectId || dup) return;
+    try {
+      const r = await api<any>('/timereports/add', 'POST', { owner, project_id: projectId, period_start: ps, period_end: pe });
+      onCreated(r.id);
+    } catch (e: any) {
+      let msg = String(e);
+      try { msg = JSON.parse(String(e).replace(/^Error: /, '')).error || msg; } catch {}
+      setErr(msg);
+    }
+  };
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4" onClick={onClose}>
+      <div className="w-full max-w-md rounded-2xl border border-slate-200 bg-white p-5 shadow-xl" onClick={(e) => e.stopPropagation()}>
+        <div className="mb-3 text-sm font-bold text-navy">+ New Period</div>
+        <label className="text-[11px] font-semibold text-slate-500">Month</label>
+        <select value={month} onChange={(e) => setMonth(+e.target.value)} className={cn(inputCls, 'mb-2 w-full py-1.5 text-xs')}>
+          {Array.from({ length: 12 }, (_, i) => <option key={i + 1} value={i + 1}>{new Date(2000, i).toLocaleDateString('en-GB', { month: 'long' })}</option>)}
+        </select>
+        <label className="text-[11px] font-semibold text-slate-500">Year</label>
+        <select value={year} onChange={(e) => setYear(+e.target.value)} className={cn(inputCls, 'mb-2 w-full py-1.5 text-xs')}>
+          {[now.getFullYear() - 1, now.getFullYear(), now.getFullYear() + 1].map(y => <option key={y}>{y}</option>)}
+        </select>
+        <div className="mb-2 rounded bg-slate-50 px-2 py-1 text-[11px] tabular text-slate-500">Period: {ps} → {pe} ({daysInMonth} days)</div>
+        <label className="text-[11px] font-semibold text-slate-500">Contract / Project</label>
+        <select value={projectId} onChange={(e) => setProjectId(e.target.value)} className={cn(inputCls, 'mb-2 w-full py-1.5 text-xs')}>
+          <option value="">— choose —</option>
+          {projects.map(p => <option key={p.id} value={p.id}>{p.name} ({p.id})</option>)}
+        </select>
+        <label className="text-[11px] font-semibold text-slate-500">Worker</label>
+        <input value={owner} onChange={(e) => setOwner(e.target.value)} className={cn(inputCls, 'mb-2 w-full py-1.5 text-xs')} />
+        {dup && <div className="mb-2 text-[11px] font-semibold text-amber-600">A report already exists for this month and contract.</div>}
+        {err && <div className="mb-2 text-[11px] font-semibold text-rose-600">{err}</div>}
+        <div className="flex justify-end gap-2">
+          <button onClick={onClose} className="rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-semibold text-slate-600">Cancel</button>
+          <button onClick={submit} disabled={!projectId || !!dup} className="rounded-lg bg-navy px-3 py-1.5 text-xs font-semibold text-white disabled:opacity-40">Create period</button>
+        </div>
+      </div>
     </div>
   );
 }
