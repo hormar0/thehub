@@ -230,8 +230,6 @@ export default function TimeView() {
       (milestone?.title.toLowerCase().includes(q) ?? false)
     );
   });
-  const sorted = [...entries].sort((a, b) => b.date.localeCompare(a.date));
-  const total = entries.reduce((s, e) => s + e.hours, 0);
   const thisWeek = hoursThisWeek(entries);
   const thisMonth = entries
     .filter((e) => e.date.slice(0, 7) === toISODate(todayMidnight()).slice(0, 7))
