@@ -3,7 +3,7 @@ import { useHub } from '../../store/HubContext';
 import { api } from '../../lib/api';
 import type { TimeEntry } from '../../types';
 import { Card, inputCls } from '../ui';
-import { cn, formatDate, todayMidnight, weekStartISO, toISODate } from '../../utils';
+import { cn, formatDate, weekStartISO } from '../../utils';
 
 
 function HoursByWeek({ entries }: { entries: TimeEntry[] }) {
