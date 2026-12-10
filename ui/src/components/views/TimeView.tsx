@@ -158,18 +158,8 @@ function ReportsOverview() {
 export default function TimeView() {
   const { state, initiativeById } = useHub();
   const q = state.filters.search.trim().toLowerCase();
-  const entries = state.timeEntries.filter((e) => {
-    if (!q) return true;
-    const init = initiativeById(e.initiativeId);
-    const milestone = init?.milestones.find((m) => m.id === e.milestoneId);
-    return (
-      init?.name.toLowerCase().includes(q) ||
-      init?.code.toLowerCase().includes(q) ||
-      e.user.toLowerCase().includes(q) ||
-      e.note.toLowerCase().includes(q) ||
-      (milestone?.title.toLowerCase().includes(q) ?? false)
-    );
-  });
+  const entries: TimeEntry[] = [];
+
 
   const [be, setBe] = useState<any>(null);
   useEffect(() => { api<any>('/timereport').then(setBe).catch(() => {}); }, []);
