@@ -1116,7 +1116,7 @@ class Handler(BaseHTTPRequestHandler):
                 db.commit()
                 return self._send(200, {"ok": True, "name": name, "enabled": enabled})
             if path == "/api/timereport/add":
-                tid = f"TE-{db.execute('SELECT COUNT(*) c FROM time_entries').fetchone()['c'] + 1:02d}"
+                tid = 'TE-' + uuid.uuid4().hex[:8].upper()
                 day = body.get("day") or ""
                 week = body.get("week") or ""
                 if day and not week:
