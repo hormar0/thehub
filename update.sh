@@ -25,6 +25,11 @@ grep -q '$HOME/bin' "$HOME/.bashrc" 2>/dev/null || echo 'export PATH="$HOME/bin:
 
 echo "==> Version: $(git describe --tags --always)"
 
+echo "==> Building UI (if node available)"
+if command -v npm >/dev/null 2>&1 && [ -d ui ] && [ ! -d ui/dist ]; then
+  (cd ui && npm install --silent && npm run build) || echo "(UI build skipped; classic UI will be served)"
+fi
+
 echo "==> Restarting Milestone Hub"
 pkill -f "python3 server.py" 2>/dev/null || true
 pkill -f "vite" 2>/dev/null || true   # stop stale redesign dev server on 4173

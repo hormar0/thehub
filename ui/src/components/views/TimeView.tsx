@@ -1,9 +1,9 @@
 import { useMemo, useState } from 'react';
-import { Clock3, Plus, Trash2 } from 'lucide-react';
+import { Clock3, Trash2 } from 'lucide-react';
 import { useHub } from '../../store/HubContext';
 import type { TimeEntry } from '../../types';
-import { Avatar, Card, Field, inputCls } from '../ui';
-import { cn, daysFromNow, formatDate, todayMidnight, uid, weekStartISO, toISODate } from '../../utils';
+import { Avatar, Card, inputCls } from '../ui';
+import { cn, formatDate, todayMidnight, uid, weekStartISO, toISODate } from '../../utils';
 
 function hoursThisWeek(entries: TimeEntry[]): number {
   const monday = weekStartISO(toISODate(todayMidnight()));
@@ -71,98 +71,96 @@ function HoursByInitiative({ entries }: { entries: TimeEntry[] }) {
   );
 }
 
-function LogTimeForm() {
+function WeekGrid() {
   const { state, dispatch } = useHub();
-  const [initiativeId, setInitiativeId] = useState(state.initiatives[0]?.id ?? '');
-  const [milestoneId, setMilestoneId] = useState<string>('none');
-  const [user, setUser] = useState('Ava Reynolds');
-  const [date, setDate] = useState(daysFromNow(0));
-  const [hours, setHours] = useState('4');
-  const [note, setNote] = useState('');
-
-  const initiative = state.initiatives.find((i) => i.id === initiativeId);
-
-  const submit = () => {
-    const h = parseFloat(hours);
-    if (!initiative || !date || Number.isNaN(h) || h <= 0 || h > 24) return;
-    dispatch({
-      type: 'addTimeEntry',
-      entry: {
-        id: uid('t'),
-        initiativeId,
-        milestoneId: milestoneId === 'none' ? null : milestoneId,
-        user,
-        date,
-        hours: h,
-        note: note.trim(),
-      },
-    });
-    setNote('');
-    setHours('4');
+  const [weekOff, setWeekOff] = useState(0);
+  const [newRow, setNewRow] = useState('');
+  const now = new Date();
+  const monday = new Date(now); monday.setDate(now.getDate() - ((now.getDay() + 6) % 7) + weekOff * 7);
+  const days: string[] = [];
+  for (let d = 0; d < 7; d++) { const x = new Date(monday); x.setDate(monday.getDate() + d); days.push(x.toISOString().slice(0, 10)); }
+  const todayISO = now.toISOString().slice(0, 10);
+  const fmt = (h: number) => { const m = Math.round(h * 60); return `${Math.floor(m / 60)}:${String(m % 60).padStart(2, '0')}`; };
+  const cellHours = (pid: string, day: string) =>
+    state.timeEntries.filter((e) => e.initiativeId === pid && e.date === day).reduce((s, e) => s + e.hours, 0);
+  const rowIds = Array.from(new Set([...state.timeEntries.map((e) => e.initiativeId), ...(newRow ? [newRow] : [])]));
+  const dayTot = days.map((d) => state.timeEntries.filter((e) => e.date === d).reduce((s, e) => s + e.hours, 0));
+  const grand = dayTot.reduce((s, h) => s + h, 0);
+  const save = (pid: string, day: string, raw: string) => {
+    const v = parseFloat(raw.replace(',', '.'));
+    for (const e of state.timeEntries.filter((e) => e.initiativeId === pid && e.date === day)) {
+      dispatch({ type: 'deleteTimeEntry', id: e.id });
+    }
+    if (raw.trim() && !Number.isNaN(v) && v > 0) {
+      dispatch({
+        type: 'addTimeEntry',
+        entry: { id: uid('t'), initiativeId: pid, milestoneId: null, user: 'Me', date: day, hours: v, note: '' },
+      });
+    }
   };
-
   return (
-    <Card className="p-4">
-      <div className="mb-3 text-sm font-bold text-navy">Log Time</div>
-      <div className="grid grid-cols-2 gap-2.5 lg:grid-cols-6">
-        <div className="col-span-2">
-          <Field label="Initiative">
-            <select value={initiativeId} onChange={(e) => { setInitiativeId(e.target.value); setMilestoneId('none'); }} className={cn(inputCls, 'py-1.5 text-xs')}>
-              {state.initiatives.map((i) => (
-                <option key={i.id} value={i.id}>
-                  {i.code} · {i.name}
-                </option>
-              ))}
-            </select>
-          </Field>
-        </div>
-        <div>
-          <Field label="Milestone (optional)">
-            <select value={milestoneId} onChange={(e) => setMilestoneId(e.target.value)} className={cn(inputCls, 'py-1.5 text-xs')}>
-              <option value="none">— None —</option>
-              {(initiative?.milestones ?? []).map((m) => (
-                <option key={m.id} value={m.id}>
-                  {m.title}
-                </option>
-              ))}
-            </select>
-          </Field>
-        </div>
-        <div>
-          <Field label="User">
-            <select value={user} onChange={(e) => setUser(e.target.value)} className={cn(inputCls, 'py-1.5 text-xs')}>
-              {Array.from(new Set(state.initiatives.map((i) => i.owner))).map((o) => (
-                <option key={o}>{o}</option>
-              ))}
-            </select>
-          </Field>
-        </div>
-        <div>
-          <Field label="Date">
-            <input type="date" value={date} onChange={(e) => setDate(e.target.value)} className={cn(inputCls, 'tabular py-1.5 text-xs')} />
-          </Field>
-        </div>
-        <div>
-          <Field label="Hours">
-            <input type="number" min="0.25" max="24" step="0.25" value={hours} onChange={(e) => setHours(e.target.value)} className={cn(inputCls, 'tabular py-1.5 text-xs')} />
-          </Field>
-        </div>
+    <Card className="overflow-x-auto p-0">
+      <div className="flex items-center gap-2 border-b border-slate-200 px-4 py-2">
+        <button className="rounded-md border border-slate-200 px-2 py-1 text-xs" onClick={() => setWeekOff(weekOff - 1)}>←</button>
+        <span className="text-xs font-semibold text-navy tabular">
+          {days[0]} – {days[6]}
+        </span>
+        <button className="rounded-md border border-slate-200 px-2 py-1 text-xs" onClick={() => setWeekOff(weekOff + 1)}>→</button>
+        <span className="flex-1" />
+        <select value={newRow} onChange={(e) => setNewRow(e.target.value)} className={cn(inputCls, 'py-1 text-xs w-auto')}>
+          <option value="">+ Add project row…</option>
+          {state.initiatives.filter((i) => !rowIds.includes(i.id)).map((i) => (
+            <option key={i.id} value={i.id}>{i.code} · {i.name}</option>
+          ))}
+        </select>
       </div>
-      <div className="mt-2.5 flex items-center gap-2">
-        <input
-          value={note}
-          onChange={(e) => setNote(e.target.value)}
-          onKeyDown={(e) => e.key === 'Enter' && submit()}
-          placeholder="What was done?…"
-          className={cn(inputCls, 'py-1.5 text-xs')}
-        />
-        <button
-          onClick={submit}
-          className="inline-flex shrink-0 items-center gap-1 rounded-lg bg-navy px-3 py-1.5 text-xs font-semibold text-white hover:bg-navy-deep"
-        >
-          <Plus size={13} strokeWidth={2.5} /> Log
-        </button>
-      </div>
+      <table className="w-full min-w-[860px] border-collapse text-xs">
+        <thead>
+          <tr className="border-b border-slate-200 text-left text-[10px] uppercase tracking-wide text-slate-400">
+            <th className="px-4 py-2">Project</th>
+            {days.map((d) => (
+              <th key={d} className={cn('px-2 py-2 text-center tabular', d === todayISO && 'text-navy font-bold')}>
+                {new Date(d + 'T12:00').toLocaleDateString('en-GB', { weekday: 'short' })} {d.slice(8)}
+              </th>
+            ))}
+            <th className="px-4 py-2 text-right">Total</th>
+          </tr>
+        </thead>
+        <tbody>
+          {rowIds.map((pid) => {
+            const init = state.initiatives.find((i) => i.id === pid);
+            return (
+              <tr key={pid} className="border-b border-slate-100">
+                <td className="px-4 py-2">
+                  <div className="font-bold text-navy">{init?.name ?? pid}</div>
+                  <div className="text-[10px] text-slate-400">{init?.code}</div>
+                </td>
+                {days.map((d) => (
+                  <td key={d} className="px-1 py-1 text-center">
+                    <input
+                      defaultValue={cellHours(pid, d) ? fmt(cellHours(pid, d)) : ''}
+                      key={pid + d + cellHours(pid, d)}
+                      inputMode="decimal"
+                      placeholder="·"
+                      onBlur={(e) => save(pid, d, e.target.value)}
+                      onKeyDown={(e) => { if (e.key === 'Enter') (e.target as HTMLInputElement).blur(); }}
+                      className="w-12 rounded border border-transparent bg-transparent text-center tabular hover:border-slate-300 focus:border-champagne focus:bg-white outline-none"
+                    />
+                  </td>
+                ))}
+                <td className="px-4 py-2 text-right font-bold text-navy tabular">
+                  {fmt(rowIds ? days.reduce((s, d) => s + cellHours(pid, d), 0) : 0)}
+                </td>
+              </tr>
+            );
+          })}
+          <tr className="bg-slate-50 font-bold text-navy">
+            <td className="px-4 py-2">Total</td>
+            {dayTot.map((h, i) => <td key={i} className="px-1 py-2 text-center tabular">{fmt(h)}</td>)}
+            <td className="px-4 py-2 text-right tabular">{fmt(grand)}</td>
+          </tr>
+        </tbody>
+      </table>
     </Card>
   );
 }
@@ -230,7 +228,7 @@ export default function TimeView() {
       </div>
 
       <div className="mt-4">
-        <LogTimeForm />
+        <WeekGrid />
       </div>
 
       <Card className="mt-4 overflow-hidden">
