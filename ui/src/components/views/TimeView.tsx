@@ -58,10 +58,10 @@ function WeekGrid() {
         </span>
         <button className="rounded-md border border-slate-200 px-2 py-1 text-xs" onClick={() => setWeekOff(weekOff + 1)}>→</button>
         <span className="flex-1" />
-        <select value={newRow} onChange={(e) => setNewRow(e.target.value)} className={cn(inputCls, 'py-1 text-xs w-auto')}>
+        <select value={newRow} onChange={(e) => { setNewRow(e.target.value); }} className={cn(inputCls, 'py-1 text-xs w-auto')}>
           <option value="">+ Add project row…</option>
-          {projects.map((i) => (
-            <option key={i.id} value={i.id}>{i.id} · {i.name}</option>
+          {[...projects, ...state.initiatives.filter((i) => !projects.find((p) => p.id === i.id))].map((i: any) => (
+            <option key={i.id} value={i.id}>{i.id ?? i.code} · {i.name}</option>
           ))}
         </select>
       </div>
