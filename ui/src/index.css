@@ -36,3 +36,38 @@ input[type='date']::-webkit-calendar-picker-indicator {
   cursor: pointer;
   opacity: 0.55;
 }
+
+/* ===== PR1 look & feel: dark liquid-glass theme (overrides PR2 light theme) ===== */
+body {
+  background: radial-gradient(1200px 800px at 80% -10%, #1b2a4a 0%, transparent 60%),
+    radial-gradient(1000px 700px at -10% 110%, #241a3d 0%, transparent 55%),
+    #070b14 !important;
+  color: #e8eefc !important;
+}
+.bg-canvas { background: transparent !important; }
+.text-slate-800, .text-slate-700 { color: #e8eefc !important; }
+.text-slate-600, .text-slate-500 { color: #aab8d8 !important; }
+.text-slate-400 { color: #7f8fb3 !important; }
+.bg-white, .bg-card { background: rgba(255, 255, 255, 0.06) !important; backdrop-filter: blur(18px); -webkit-backdrop-filter: blur(18px); }
+.border-slate-200, .border-line { border-color: rgba(255, 255, 255, 0.12) !important; }
+.border-slate-100 { border-color: rgba(255, 255, 255, 0.07) !important; }
+.bg-slate-50 { background: rgba(255, 255, 255, 0.04) !important; }
+.bg-navy { background: linear-gradient(165deg, rgba(38, 50, 82, .95), rgba(16, 22, 42, .97)) !important; }
+.text-navy { color: #dfe9ff !important; }
+.bg-blue-50 { background: rgba(110, 168, 255, .12) !important; }
+.text-blue-900 { color: #bcd4ff !important; }
+.border-blue-200 { border-color: rgba(110, 168, 255, .35) !important; }
+.hover\\:bg-slate-50:hover { background: rgba(255, 255, 255, .08) !important; }
+input, select, textarea {
+  background: rgba(255, 255, 255, .07) !important;
+  border-color: rgba(255, 255, 255, .14) !important;
+  color: #e8eefc !important;
+}
+input::placeholder, textarea::placeholder { color: #7f8fb3 !important; }
+.bg-emerald-100 { background: rgba(94, 227, 138, .15) !important; }
+.text-emerald-700 { color: #5ee38a !important; }
+.bg-amber-100 { background: rgba(245, 158, 11, .18) !important; }
+.text-amber-800 { color: #fbbf24 !important; }
+.bg-rose-50 { background: rgba(239, 68, 68, .12) !important; }
+.text-rose-700 { color: #fca5a5 !important; }
+::-webkit-scrollbar-thumb { background: rgba(255, 255, 255, .18) !important; border-color: #070b14 !important; }
