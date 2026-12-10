@@ -12,9 +12,11 @@ function WeekGrid() {
   const { state } = useHub();
   const [entries, setEntries] = useState<TimeEntry[]>([]);
   const [projects, setProjects] = useState<any[]>([]);
+  const [programName, setProgramName] = useState('Program');
   useEffect(() => {
     api<any>('/timereport').then(d => setEntries((d.entries || []).map((e: any) => ({ id: e.id, initiativeId: e.project_id, milestoneId: null, user: e.owner, date: e.day || e.week, hours: e.hours, note: e.note || '' })))).catch(() => {});
     api<any>('/program').then(d => setProjects(d.projects || [])).catch(() => {});
+    api<any>('/dashboard').then(d => { const n = d?.program?.name || d?.name; if (n) setProgramName(n); }).catch(() => {});
   }, []);
   const [weekOff, setWeekOff] = useState(0);
   const [newRow, setNewRow] = useState('');
@@ -78,6 +80,9 @@ function WeekGrid() {
           </tr>
         </thead>
         <tbody>
+          <tr className="bg-slate-100/70">
+            <td colSpan={10} className="px-4 py-1.5 text-[11px] font-extrabold uppercase tracking-wider text-navy">◆ {programName}</td>
+          </tr>
           {rowIds.map((pid) => {
             const init = projects.find((i) => i.id === pid) || state.initiatives.find((i) => i.id === pid);
             return (

@@ -40,7 +40,12 @@ export default function Sidebar() {
         collapsed ? 'w-[68px]' : 'w-60',
       )}
     >
-      <div className={cn('flex items-center gap-2.5 border-b border-white/10 px-4', collapsed ? 'justify-center py-4' : 'py-4')}>
+      <div
+        className={cn('flex items-center gap-2.5 border-b border-white/10 px-4', collapsed ? 'justify-center py-4' : 'py-4')}
+        onClick={() => collapsed && dispatch({ type: 'toggleSidebar' })}
+        title={collapsed ? 'Expand menu' : undefined}
+        style={{ cursor: collapsed ? 'pointer' : undefined }}
+      >
         <span className="flex h-[34px] w-[34px] items-center justify-center rounded-full border border-[#C5A059]/60 bg-[#C5A059]/20 text-[17px] font-bold text-[#C5A059]">H</span>
         {!collapsed && (
           <div className="min-w-0">
