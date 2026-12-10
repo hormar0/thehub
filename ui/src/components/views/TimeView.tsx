@@ -93,9 +93,11 @@ function NewPeriodModal({ existing, onClose, onCreated }: { existing: any[]; onC
   const [owner, setOwner] = useState('A. Reinhart');
   const [users, setUsers] = useState<any[]>([]);
   const [projects, setProjects] = useState<any[]>([]);
+  const [programs, setPrograms] = useState<any[]>([]);
   const [err, setErr] = useState('');
   useEffect(() => {
     api<any>('/program').then(d => setProjects(d.projects || [])).catch(() => {});
+    api<any[]>('/programs').then(setPrograms).catch(() => {});
     api<any[]>('/users').then(u => { setUsers(u || []); if (u?.length && !owner) setOwner(u[0].username); }).catch(() => {});
   }, []);
   const daysInMonth = new Date(year, month, 0).getDate();
@@ -129,7 +131,13 @@ function NewPeriodModal({ existing, onClose, onCreated }: { existing: any[]; onC
         <label className="text-[11px] font-semibold text-slate-500">Contract / Project</label>
         <select value={projectId} onChange={(e) => setProjectId(e.target.value)} className={cn(inputCls, 'mb-2 w-full py-1.5 text-xs')}>
           <option value="">— choose —</option>
-          {projects.map(p => <option key={p.id} value={p.id}>{p.name} ({p.id})</option>)}
+          {(programs.length ? programs : [{ id: 'PRG-01', name: 'Program' }]).map((pg: any) => (
+            <optgroup key={pg.id} label={pg.name}>
+              {projects.filter((p: any) => !p.program_id || p.program_id === pg.id).map((p: any) => (
+                <option key={p.id} value={p.id}>{p.name} ({p.id})</option>
+              ))}
+            </optgroup>
+          ))}
         </select>
         <label className="text-[11px] font-semibold text-slate-500">Worker</label>
         <select value={owner} onChange={(e) => setOwner(e.target.value)} className={cn(inputCls, 'mb-2 w-full py-1.5 text-xs')}>
