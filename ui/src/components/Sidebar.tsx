@@ -22,13 +22,6 @@ const NAV: Array<{ label: string; icon: React.ElementType; view: ViewType }> = [
   { label: 'Risk Board', icon: ShieldAlert, view: 'risks' },
   { label: 'Time Reporting', icon: Clock3, view: 'time' },
   { label: 'Executive Dashboard', icon: ChartColumn, view: 'dashboard' },
-  { label: 'Program Roadmap', icon: CalendarDays, view: 'roadmap' },
-  { label: 'Gates', icon: Milestone, view: 'gates' },
-  { label: 'Work Register', icon: Layers, view: 'register' },
-  { label: 'Decisions & RAID', icon: ShieldAlert, view: 'ledger' },
-  { label: 'Projects', icon: Hexagon, view: 'projects' },
-  { label: 'Expenses', icon: Clock3, view: 'expenses' },
-  { label: 'Settings', icon: Settings, view: 'settings' },
 ];
 
 const SAVED_VIEWS: Array<{ label: string; icon: React.ElementType; value: SavedView }> = [

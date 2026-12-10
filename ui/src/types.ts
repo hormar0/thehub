@@ -4,7 +4,7 @@ export type Priority = 'critical' | 'high' | 'medium' | 'low';
 
 export type Stage = 'planning' | 'in_execution' | 'gate_review' | 'completed';
 
-export type ViewType = 'list' | 'timeline' | 'board' | 'dashboard' | 'risks' | 'time' | 'roadmap' | 'gates' | 'register' | 'ledger' | 'expenses' | 'projects' | 'settings';
+export type ViewType = 'list' | 'timeline' | 'board' | 'dashboard' | 'risks' | 'time';
 
 export type SavedView = 'all' | 'attention' | 'thisMonth' | 'mine';
 

@@ -92,7 +92,7 @@ export default function TopBar() {
           New Milestone / Initiative
         </button>
       </div>
-    <a href="/classic" className="ml-2 rounded-lg border border-slate-200 px-2 py-1 text-[11px] font-semibold text-slate-500 hover:bg-slate-50">Classic UI</a>
+    
 </header>
   );
 }
