@@ -82,6 +82,7 @@ function WeekGrid() {
   }, []);
   const [weekOff, setWeekOff] = useState(0);
   const [newRow, setNewRow] = useState('');
+  const [saveMsg, setSaveMsg] = useState('');
   const now = new Date();
   const monday = new Date(now); monday.setDate(now.getDate() - ((now.getDay() + 6) % 7) + weekOff * 7);
   const days: string[] = [];
@@ -91,7 +92,7 @@ function WeekGrid() {
   const cellHours = (pid: string, day: string) =>
     entries.filter((e) => e.initiativeId === pid && e.date === day).reduce((s, e) => s + e.hours, 0);
   const rowIds = Array.from(new Set([...entries.map((e) => e.initiativeId), ...(newRow ? [newRow] : [])]));
-  const dayTot = days.map((d) => entries.filter((e) => e.date === d).reduce((s, e) => s + e.hours, 0));
+  const dayTot = days.map((d) => entries.filter((e) => e.date === d || (!e.date && e.date !== d && false)).reduce((s, e) => s + e.hours, 0));
   const grand = dayTot.reduce((s, h) => s + h, 0);
   const save = async (pid: string, day: string, raw: string) => {
     const v = parseFloat(raw.replace(',', '.'));
@@ -102,7 +103,7 @@ function WeekGrid() {
       const monday = days[0];
       await api('/timereport/add', 'POST', { deliverable_id: '', owner: 'A. Reinhart', hours: v, week: monday, project_id: pid, day, note: '' }).catch(() => {});
     }
-    const d = await api<any>('/timereport').catch(() => null);
+    const d = await api<any>('/timereport').catch((e) => { setSaveMsg('Entry failed: ' + e); return null; });
     if (d) setEntries((d.entries || []).map((e: any) => ({ id: e.id, initiativeId: e.project_id, milestoneId: null, user: e.owner, date: e.day || e.week, hours: e.hours, note: e.note || '' })));
   };
   return (
@@ -112,8 +113,9 @@ function WeekGrid() {
           <span key={s} className={cn('rounded-full px-2.5 py-1 text-[11px] font-semibold', i === 0 ? 'bg-navy text-white' : 'border border-slate-200 text-slate-500')}>{s}</span>
         ))}
         <span className="flex-1" />
-        <button className="rounded-md border border-slate-200 px-2.5 py-1 text-xs font-semibold text-slate-600" onClick={async () => { await api('/timereport/weekstatus', 'POST', { owner: 'A. Reinhart', week: days[0], status: 'draft' }); }}>Save</button>
-        <button className="rounded-md bg-navy px-2.5 py-1 text-xs font-semibold text-white" onClick={async () => { await api('/timereport/weekstatus', 'POST', { owner: 'A. Reinhart', week: days[0], status: 'submitted' }); }}>Submit week for approval</button>
+        <span className="text-[11px] font-semibold text-emerald-400">{saveMsg}</span>
+        <button className="rounded-md border border-slate-200 px-2.5 py-1 text-xs font-semibold text-slate-600" onClick={async () => { try { await api('/timereport/weekstatus', 'POST', { owner: 'A. Reinhart', week: days[0], status: 'draft' }); setSaveMsg('Saved ✓'); } catch (e) { setSaveMsg('Save failed: ' + e); } }}>Save</button>
+        <button className="rounded-md bg-navy px-2.5 py-1 text-xs font-semibold text-white" onClick={async () => { try { await api('/timereport/weekstatus', 'POST', { owner: 'A. Reinhart', week: days[0], status: 'submitted' }); setSaveMsg('Submitted for approval ✓'); } catch (e) { setSaveMsg('Submit failed: ' + e); } }}>Submit week for approval</button>
         <button className="rounded-md border border-slate-200 px-2 py-1 text-xs" onClick={() => setWeekOff(weekOff - 1)}>←</button>
         <span className="text-xs font-semibold text-navy tabular">
           {days[0]} – {days[6]}
@@ -136,7 +138,7 @@ function WeekGrid() {
                 {new Date(d + 'T12:00').toLocaleDateString('en-GB', { weekday: 'short' })} {d.slice(8)}
               </th>
             ))}
-            <th className="px-4 py-2 text-right">Total</th>
+            <th className="px-4 py-2 text-right">Total</th><th className="px-2 py-2"></th>
           </tr>
         </thead>
         <tbody>
@@ -162,7 +164,18 @@ function WeekGrid() {
                   </td>
                 ))}
                 <td className="px-4 py-2 text-right font-bold text-navy tabular">
-                  {fmt(rowIds ? days.reduce((s, d) => s + cellHours(pid, d), 0) : 0)}
+                  {fmt(days.reduce((s, d) => s + cellHours(pid, d), 0))}
+                </td>
+                <td className="px-2 py-2 text-right">
+                  <button title="Delete row" className="rounded border border-slate-200 px-1.5 py-0.5 text-[10px] text-slate-400 hover:border-rose-400 hover:text-rose-500"
+                    onClick={async () => {
+                      for (const e of entries.filter((e) => e.initiativeId === pid && days.includes(e.date))) {
+                        await api('/timereport/delete', 'POST', { id: e.id }).catch(() => {});
+                      }
+                      const d2 = await api<any>('/timereport').catch(() => null);
+                      if (d2) setEntries((d2.entries || []).map((e: any) => ({ id: e.id, initiativeId: e.project_id, milestoneId: null, user: e.owner, date: e.day || e.week, hours: e.hours, note: e.note || '' })));
+                      setSaveMsg('Row deleted ✓');
+                    }}>✕</button>
                 </td>
               </tr>
             );
@@ -170,7 +183,7 @@ function WeekGrid() {
           <tr className="bg-slate-50 font-bold text-navy">
             <td className="px-4 py-2">Total</td>
             {dayTot.map((h, i) => <td key={i} className="px-1 py-2 text-center tabular">{fmt(h)}</td>)}
-            <td className="px-4 py-2 text-right tabular">{fmt(grand)}</td>
+            <td className="px-4 py-2 text-right tabular">{fmt(grand)}</td><td />
           </tr>
         </tbody>
       </table>
