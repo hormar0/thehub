@@ -85,9 +85,9 @@ function WeekGrid() {
   const todayISO = now.toISOString().slice(0, 10);
   const fmt = (h: number) => { const m = Math.round(h * 60); return `${Math.floor(m / 60)}:${String(m % 60).padStart(2, '0')}`; };
   const cellHours = (pid: string, day: string) =>
-    entries.filter((e) => e.initiativeId === pid && e.date === day).reduce((s, e) => s + e.hours, 0);
+    entries.filter((e) => e.initiativeId === pid && (e.date === day || (!e.date && days[0] === day))).reduce((s, e) => s + e.hours, 0);
   const rowIds = Array.from(new Set([...entries.map((e) => e.initiativeId), ...(newRow ? [newRow] : [])]));
-  const dayTot = days.map((d) => entries.filter((e) => e.date === d).reduce((s, e) => s + e.hours, 0));
+  const dayTot = days.map((d) => entries.filter((e) => e.date === d || (!e.date && days[0] === d)).reduce((s, e) => s + e.hours, 0));
   const grand = dayTot.reduce((s, h) => s + h, 0);
   const save = async (pid: string, day: string, raw: string) => {
     const v = parseFloat(raw.replace(',', '.'));
@@ -164,9 +164,13 @@ function WeekGrid() {
                 <td className="px-2 py-2 text-right">
                   <button title="Delete row" className="rounded border border-slate-200 px-1.5 py-0.5 text-[10px] text-slate-400 hover:border-rose-400 hover:text-rose-500"
                     onClick={async () => {
-                      for (const e of entries.filter((e) => e.initiativeId === pid && (days.includes(e.date) || e.date === days[0]))) {
-                        await api('/timereport/delete', 'POST', { id: e.id }).catch(() => {});
-                      }
+                      try {
+                        const targets = entries.filter((e) => e.initiativeId === pid && (days.includes(e.date) || e.date === days[0]));
+                        for (const e of targets) {
+                          await api('/timereport/delete', 'POST', { id: e.id });
+                        }
+                        setSaveMsg(`Deleted ${targets.length} entr${targets.length === 1 ? 'y' : 'ies'} ✓`);
+                      } catch (e) { setSaveMsg('Delete failed: ' + e); }
                       const d2 = await api<any>('/timereport').catch(() => null);
                       if (d2) setEntries((d2.entries || []).map((e: any) => ({ id: e.id, initiativeId: e.project_id, milestoneId: null, user: e.owner, date: e.day || e.week, hours: e.hours, note: e.note || '' })));
                       setSaveMsg('Row deleted ✓');
@@ -256,7 +260,7 @@ export default function TimeView() {
         ))}
       </div>
 
-      <div className="mt-4 grid grid-cols-1 gap-4 lg:grid-cols-2">
+      <div className="mt-4 grid grid-cols-1 gap-4">
         <Card className="p-5">
           <div className="text-sm font-bold text-navy">Hours by Week</div>
           <div className="mt-0.5 text-xs text-slate-400">Last 8 weeks</div>
@@ -264,13 +268,7 @@ export default function TimeView() {
             <HoursByWeek entries={entries} />
           </div>
         </Card>
-        <Card className="p-5">
-          <div className="text-sm font-bold text-navy">Hours by Initiative</div>
-          <div className="mt-0.5 text-xs text-slate-400">Where effort is concentrated</div>
-          <div className="mt-4">
-            <HoursByInitiative entries={entries} />
-          </div>
-        </Card>
+        
       </div>
 
       <div className="mt-4">
