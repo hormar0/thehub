@@ -172,6 +172,30 @@ function WeekGrid() {
   );
 }
 
+function ReportsOverview() {
+  const [reps, setReps] = useState<any[] | null>(null);
+  useEffect(() => { api<any[]>('/timereports').then(setReps).catch(() => {}); }, []);
+  if (!reps) return null;
+  return (
+    <Card className="mb-4 overflow-x-auto p-0">
+      <div className="border-b border-slate-200 px-4 py-2 text-sm font-bold text-navy">Time Reports {reps.filter(r => r.status === 'draft').length > 0 && <span className="ml-1 rounded-full bg-amber-100 px-1.5 text-[10px] text-amber-800">{reps.filter(r => r.status === 'draft').length}</span>}</div>
+      <table className="w-full min-w-[700px] text-xs">
+        <thead><tr className="border-b border-slate-200 text-left text-[10px] uppercase text-slate-400">
+          <th className="px-3 py-2">Period</th><th className="px-3 py-2">ID</th><th className="px-3 py-2">Worker</th><th className="px-3 py-2">Contract</th><th className="px-3 py-2">Status</th>
+        </tr></thead>
+        <tbody>{reps.map(r => (
+          <tr key={r.id} className="border-b border-slate-100">
+            <td className="px-3 py-2 tabular">{r.period_start?.slice(0, 7)}</td>
+            <td className="px-3 py-2">{r.id}</td><td className="px-3 py-2">{r.owner}</td><td className="px-3 py-2">{r.project_name}</td>
+            <td className="px-3 py-2">{r.status === 'approved'
+              ? <span className="rounded-full bg-emerald-100 px-2 py-0.5 text-[10px] font-semibold text-emerald-700">Approved</span>
+              : <span className="rounded-full border border-amber-400 bg-slate-100 px-2 py-0.5 text-[10px] font-semibold text-slate-600">Draft</span>}</td>
+          </tr>))}</tbody>
+      </table>
+    </Card>
+  );
+}
+
 export default function TimeView() {
   const { state, dispatch, initiativeById } = useHub();
   const q = state.filters.search.trim().toLowerCase();
@@ -235,7 +259,8 @@ export default function TimeView() {
       </div>
 
       <div className="mt-4">
-        <WeekGrid />
+        <ReportsOverview />
+      <WeekGrid />
       </div>
 
       <Card className="mt-4 overflow-hidden">
