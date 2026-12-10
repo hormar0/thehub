@@ -129,7 +129,7 @@ const initialState: HubState = {
   savedView: 'all',
   filters: defaultFilters,
   sort: 'health',
-  sidebarCollapsed: false,
+  sidebarCollapsed: true,  // minimized by default: icons only
   modalOpen: false,
   riskModalOpen: false,
 };
