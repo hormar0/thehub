@@ -9,6 +9,7 @@ import BoardView from './components/views/BoardView';
 import DashboardView from './components/views/DashboardView';
 import RisksView from './components/views/RisksView';
 import ModuleView from './components/ModuleView';
+import RoadmapView from './components/views/RoadmapView';
 import TimeView from './components/views/TimeView';
 import InitiativeDrawer from './components/InitiativeDrawer';
 import NewInitiativeModal from './components/NewInitiativeModal';
@@ -40,7 +41,7 @@ export default function App() {
             {state.view === 'risks' && <RisksView />}
             {state.view === 'time' && <TimeView />}
             {state.view === 'home' && <ModuleView endpoint="/dashboard" title="The Hub — program overview" columns={[{key:'counts',label:'KPIs'}]} />}
-            {state.view === 'program' && <ModuleView endpoint="/roadmap" title="Program roadmap" columns={[{key:'projects',label:'Projects'}]} />}
+            {state.view === 'program' && <RoadmapView />}
             {state.view === 'projects' && <ModuleView endpoint="/program" title="Projects" columns={[{key:'id',label:'ID'},{key:'name',label:'Name'},{key:'status',label:'Status'},{key:'light',label:'RAG'},{key:'start_date',label:'Start'},{key:'end_date',label:'End'}]} />}
             {state.view === 'work' && <ModuleView endpoint="/deliverables" title="Work register" columns={[{key:'id',label:'ID'},{key:'title',label:'Title'},{key:'state',label:'State'},{key:'owner',label:'Owner'},{key:'due_date',label:'Due'}]} />}
             {state.view === 'gates' && <ModuleView endpoint="/gates" title="Gates" columns={[{key:'id',label:'Gate'},{key:'name',label:'Name'},{key:'scheduled_date',label:'Date'},{key:'status',label:'Status'},{key:'chair',label:'Chair'}]} />}

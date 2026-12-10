@@ -1,9 +1,10 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { Clock3, Trash2 } from 'lucide-react';
 import { useHub } from '../../store/HubContext';
+import { api } from '../../lib/api';
 import type { TimeEntry } from '../../types';
 import { Avatar, Card, inputCls } from '../ui';
-import { cn, formatDate, todayMidnight, uid, weekStartISO, toISODate } from '../../utils';
+import { cn, formatDate, todayMidnight, weekStartISO, toISODate } from '../../utils';
 
 function hoursThisWeek(entries: TimeEntry[]): number {
   const monday = weekStartISO(toISODate(todayMidnight()));
@@ -72,7 +73,13 @@ function HoursByInitiative({ entries }: { entries: TimeEntry[] }) {
 }
 
 function WeekGrid() {
-  const { state, dispatch } = useHub();
+  const { state } = useHub();
+  const [entries, setEntries] = useState<TimeEntry[]>([]);
+  const [projects, setProjects] = useState<any[]>([]);
+  useEffect(() => {
+    api<any>('/timereport').then(d => setEntries((d.entries || []).map((e: any) => ({ id: e.id, initiativeId: e.project_id, milestoneId: null, user: e.owner, date: e.day || e.week, hours: e.hours, note: e.note || '' })))).catch(() => {});
+    api<any>('/program').then(d => setProjects(d.projects || [])).catch(() => {});
+  }, []);
   const [weekOff, setWeekOff] = useState(0);
   const [newRow, setNewRow] = useState('');
   const now = new Date();
@@ -82,21 +89,21 @@ function WeekGrid() {
   const todayISO = now.toISOString().slice(0, 10);
   const fmt = (h: number) => { const m = Math.round(h * 60); return `${Math.floor(m / 60)}:${String(m % 60).padStart(2, '0')}`; };
   const cellHours = (pid: string, day: string) =>
-    state.timeEntries.filter((e) => e.initiativeId === pid && e.date === day).reduce((s, e) => s + e.hours, 0);
-  const rowIds = Array.from(new Set([...state.timeEntries.map((e) => e.initiativeId), ...(newRow ? [newRow] : [])]));
-  const dayTot = days.map((d) => state.timeEntries.filter((e) => e.date === d).reduce((s, e) => s + e.hours, 0));
+    entries.filter((e) => e.initiativeId === pid && e.date === day).reduce((s, e) => s + e.hours, 0);
+  const rowIds = Array.from(new Set([...entries.map((e) => e.initiativeId), ...(newRow ? [newRow] : [])]));
+  const dayTot = days.map((d) => entries.filter((e) => e.date === d).reduce((s, e) => s + e.hours, 0));
   const grand = dayTot.reduce((s, h) => s + h, 0);
-  const save = (pid: string, day: string, raw: string) => {
+  const save = async (pid: string, day: string, raw: string) => {
     const v = parseFloat(raw.replace(',', '.'));
-    for (const e of state.timeEntries.filter((e) => e.initiativeId === pid && e.date === day)) {
-      dispatch({ type: 'deleteTimeEntry', id: e.id });
+    for (const e of entries.filter((e) => e.initiativeId === pid && e.date === day)) {
+      await api('/timereport/delete', 'POST', { id: e.id }).catch(() => {});
     }
     if (raw.trim() && !Number.isNaN(v) && v > 0) {
-      dispatch({
-        type: 'addTimeEntry',
-        entry: { id: uid('t'), initiativeId: pid, milestoneId: null, user: 'Me', date: day, hours: v, note: '' },
-      });
+      const monday = days[0];
+      await api('/timereport/add', 'POST', { deliverable_id: '', owner: 'A. Reinhart', hours: v, week: monday, project_id: pid, day, note: '' }).catch(() => {});
     }
+    const d = await api<any>('/timereport').catch(() => null);
+    if (d) setEntries((d.entries || []).map((e: any) => ({ id: e.id, initiativeId: e.project_id, milestoneId: null, user: e.owner, date: e.day || e.week, hours: e.hours, note: e.note || '' })));
   };
   return (
     <Card className="overflow-x-auto p-0">
@@ -109,8 +116,8 @@ function WeekGrid() {
         <span className="flex-1" />
         <select value={newRow} onChange={(e) => setNewRow(e.target.value)} className={cn(inputCls, 'py-1 text-xs w-auto')}>
           <option value="">+ Add project row…</option>
-          {state.initiatives.filter((i) => !rowIds.includes(i.id)).map((i) => (
-            <option key={i.id} value={i.id}>{i.code} · {i.name}</option>
+          {projects.map((i) => (
+            <option key={i.id} value={i.id}>{i.id} · {i.name}</option>
           ))}
         </select>
       </div>
@@ -128,12 +135,12 @@ function WeekGrid() {
         </thead>
         <tbody>
           {rowIds.map((pid) => {
-            const init = state.initiatives.find((i) => i.id === pid);
+            const init = projects.find((i) => i.id === pid) || state.initiatives.find((i) => i.id === pid);
             return (
               <tr key={pid} className="border-b border-slate-100">
                 <td className="px-4 py-2">
                   <div className="font-bold text-navy">{init?.name ?? pid}</div>
-                  <div className="text-[10px] text-slate-400">{init?.code}</div>
+                  <div className="text-[10px] text-slate-400">{init?.id ?? init?.code}</div>
                 </td>
                 {days.map((d) => (
                   <td key={d} className="px-1 py-1 text-center">
