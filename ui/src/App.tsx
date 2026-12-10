@@ -26,7 +26,7 @@ export default function App() {
     <div className="flex h-full overflow-hidden bg-canvas font-sans text-slate-800">
       <Sidebar />
       <div className="flex min-w-0 flex-1 flex-col">
-        <TopBar />
+        {isPortfolioView && <TopBar />}
         <main className="flex-1 overflow-y-auto px-5 py-5 lg:px-7">
           <div className="mx-auto max-w-[1400px]">
             {isPortfolioView && (
