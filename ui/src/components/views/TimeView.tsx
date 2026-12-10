@@ -36,36 +36,6 @@ function HoursByWeek({ entries }: { entries: TimeEntry[] }) {
   );
 }
 
-function HoursByInitiative({ entries }: { entries: TimeEntry[] }) {
-  const { initiativeById } = useHub();
-  const rows = useMemo(() => {
-    const map = new Map<string, number>();
-    for (const e of entries) map.set(e.initiativeId, (map.get(e.initiativeId) ?? 0) + e.hours);
-    return Array.from(map.entries())
-      .map(([id, hours]) => ({ initiative: initiativeById(id), hours }))
-      .filter((r) => r.initiative)
-      .sort((a, b) => b.hours - a.hours);
-  }, [entries, initiativeById]);
-  const max = Math.max(1, ...rows.map((r) => r.hours));
-  return (
-    <div className="space-y-2.5">
-      {rows.map((r) => (
-        <div key={r.initiative!.id}>
-          <div className="mb-1 flex items-center justify-between text-xs">
-            <span className="truncate font-semibold text-slate-600">
-              <span className="tabular mr-1.5 text-[10px] font-bold text-slate-400">{r.initiative!.code}</span>
-              {r.initiative!.name}
-            </span>
-            <span className="tabular font-bold text-navy">{r.hours}h</span>
-          </div>
-          <div className="h-2 w-full overflow-hidden rounded-full bg-slate-100">
-            <div className="h-full rounded-full bg-champagne" style={{ width: `${(r.hours / max) * 100}%` }} />
-          </div>
-        </div>
-      ))}
-    </div>
-  );
-}
 
 function WeekGrid() {
   const { state } = useHub();
