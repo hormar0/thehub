@@ -87,7 +87,7 @@ function WeekGrid() {
   const cellHours = (pid: string, day: string) =>
     entries.filter((e) => e.initiativeId === pid && e.date === day).reduce((s, e) => s + e.hours, 0);
   const rowIds = Array.from(new Set([...entries.map((e) => e.initiativeId), ...(newRow ? [newRow] : [])]));
-  const dayTot = days.map((d) => entries.filter((e) => e.date === d || (!e.date && e.date !== d && false)).reduce((s, e) => s + e.hours, 0));
+  const dayTot = days.map((d) => entries.filter((e) => e.date === d).reduce((s, e) => s + e.hours, 0));
   const grand = dayTot.reduce((s, h) => s + h, 0);
   const save = async (pid: string, day: string, raw: string) => {
     const v = parseFloat(raw.replace(',', '.'));
@@ -164,7 +164,7 @@ function WeekGrid() {
                 <td className="px-2 py-2 text-right">
                   <button title="Delete row" className="rounded border border-slate-200 px-1.5 py-0.5 text-[10px] text-slate-400 hover:border-rose-400 hover:text-rose-500"
                     onClick={async () => {
-                      for (const e of entries.filter((e) => e.initiativeId === pid && days.includes(e.date))) {
+                      for (const e of entries.filter((e) => e.initiativeId === pid && (days.includes(e.date) || e.date === days[0]))) {
                         await api('/timereport/delete', 'POST', { id: e.id }).catch(() => {});
                       }
                       const d2 = await api<any>('/timereport').catch(() => null);
