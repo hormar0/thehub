@@ -33,11 +33,11 @@ function WeekGrid() {
   const save = async (pid: string, day: string, raw: string) => {
     const v = parseFloat(raw.replace(',', '.'));
     for (const e of entries.filter((e) => e.initiativeId === pid && e.date === day)) {
-      await api('/timereport/delete', 'POST', { id: e.id }).catch(() => {});
+      await api('/timereport/delete', 'POST', { id: e.id }).catch((err) => setSaveMsg('Delete failed: ' + err));
     }
     if (raw.trim() && !Number.isNaN(v) && v > 0) {
       const monday = days[0];
-      await api('/timereport/add', 'POST', { deliverable_id: '', owner: 'A. Reinhart', hours: v, week: monday, project_id: pid, day, note: '' }).catch(() => {});
+      await api('/timereport/add', 'POST', { deliverable_id: '', owner: 'A. Reinhart', hours: v, week: monday, project_id: pid, day, note: '' }).then(() => setSaveMsg('Logged ' + v + 'h ✓')).catch((err) => setSaveMsg('Save failed: ' + err));
     }
     const d = await api<any>('/timereport').catch((e) => { setSaveMsg('Entry failed: ' + e); return null; });
     if (d) setEntries((d.entries || []).map((e: any) => ({ id: e.id, initiativeId: e.project_id, milestoneId: null, user: e.owner, date: e.day || e.week, hours: e.hours, note: e.note || '' })));
@@ -93,7 +93,7 @@ function WeekGrid() {
                       key={pid + d + cellHours(pid, d)}
                       inputMode="decimal"
                       placeholder="·"
-                      onBlur={(e) => save(pid, d, e.target.value)}
+                      onChange={(e) => save(pid, d, e.target.value)}
                       onKeyDown={(e) => { if (e.key === 'Enter') (e.target as HTMLInputElement).blur(); }}
                       className="w-12 rounded border border-transparent bg-transparent text-center tabular hover:border-slate-300 focus:border-champagne focus:bg-white outline-none"
                     />
