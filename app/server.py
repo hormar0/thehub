@@ -705,7 +705,7 @@ class Handler(BaseHTTPRequestHandler):
                 gates = rows(db.execute("SELECT id, name, scheduled_date, status FROM gates ORDER BY scheduled_date"))
                 return self._send(200, {"deliverables": dels, "gates": gates})
             if path == "/api/timereports":
-                reps = rows(db.execute("SELECT r.*, p.name AS project_name FROM time_reports r LEFT JOIN projects p ON p.id = r.project_id ORDER BY r.period_start DESC"))
+                reps = rows(db.execute("SELECT r.*, COALESCE(p.name, pg.name, r.project_id) AS project_name FROM time_reports r LEFT JOIN projects p ON p.id = r.project_id LEFT JOIN programs pg ON pg.id = r.project_id ORDER BY r.period_start DESC"))
                 return self._send(200, reps)
             if path == "/api/version":
                 import subprocess

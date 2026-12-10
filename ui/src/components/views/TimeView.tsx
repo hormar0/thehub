@@ -133,6 +133,7 @@ function NewPeriodModal({ existing, onClose, onCreated }: { existing: any[]; onC
           <option value="">— choose —</option>
           {programs.map((pg: any) => (
             <optgroup key={pg.id} label={pg.name}>
+              <option value={pg.id}>◆ {pg.name} — whole program</option>
               {projects.filter((p: any) => !p.program_id || p.program_id === pg.id).map((p: any) => (
                 <option key={p.id} value={p.id}>{p.name} ({p.id})</option>
               ))}
