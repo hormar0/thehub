@@ -131,7 +131,7 @@ function NewPeriodModal({ existing, onClose, onCreated }: { existing: any[]; onC
         <label className="text-[11px] font-semibold text-slate-500">Contract / Project</label>
         <select value={projectId} onChange={(e) => setProjectId(e.target.value)} className={cn(inputCls, 'mb-2 w-full py-1.5 text-xs')}>
           <option value="">— choose —</option>
-          {(programs.length ? programs : [{ id: 'PRG-01', name: 'Program' }]).map((pg: any) => (
+          {programs.map((pg: any) => (
             <optgroup key={pg.id} label={pg.name}>
               {projects.filter((p: any) => !p.program_id || p.program_id === pg.id).map((p: any) => (
                 <option key={p.id} value={p.id}>{p.name} ({p.id})</option>
@@ -223,7 +223,7 @@ function ReportDetail({ rid, onBack }: { rid: string; onBack: () => void }) {
           } else setNewRow(v);
         }} className={cn(inputCls, 'w-auto py-1 text-xs')}>
           <option value="">+ Add project row…</option>
-          {(programs.length ? programs : [{ id: 'PRG-01', name: 'Program' }]).map((pg: any) => (
+          {programs.map((pg: any) => (
             <optgroup key={pg.id} label={pg.name}>
               <option value={'pg:' + pg.id}>◆ {pg.name} — all projects</option>
               {projects.filter((p: any) => !p.program_id || p.program_id === pg.id).map((p: any) => (
