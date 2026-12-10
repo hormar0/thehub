@@ -10,3 +10,7 @@ logs/
 *.local
 .DS_Store
 >>>>>>> vibe__redesign
+app/milestonehub.db
+app/server.log
+ui/dist/
+ui/node_modules/
