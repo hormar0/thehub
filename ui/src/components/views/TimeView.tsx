@@ -163,7 +163,6 @@ function ReportDetail({ rid, onBack }: { rid: string; onBack: () => void }) {
   const [projects, setProjects] = useState<any[]>([]);
   const [programs, setPrograms] = useState<any[]>([]);
   const [newRow, setNewRow] = useState('');
-  const [newRows, setNewRows] = useState<string[]>([]);
   const [weekDate, setWeekDate] = useState<string>('');
   const [msg, setMsg] = useState('');
   const load = () => api<any>('/timereport').then(d => setEntries(d.entries || [])).catch(() => {});
@@ -183,13 +182,14 @@ function ReportDetail({ rid, onBack }: { rid: string; onBack: () => void }) {
   for (let d = 0; d < 7; d++) { const x = new Date(monday); x.setDate(monday.getDate() + d); days.push(x.toISOString().slice(0, 10)); }
   const todayISO = new Date().toISOString().slice(0, 10);
   const inRep = entries.filter(e => e.owner === rep.owner && e.day && e.day >= rep.period_start && e.day <= rep.period_end);
-  const cell = (pid: string, day: string) => inRep.filter(e => e.project_id === pid && e.day === day).reduce((s, e) => s + e.hours, 0);
-  const rowIds = Array.from(new Set([...inRep.map(e => e.project_id), ...(newRow ? [newRow] : []), ...newRows]));
+  const cell = (rowId: string, day: string) => { const pid = rowId.startsWith('pg:') ? rowId.slice(3) : rowId; return inRep.filter(e => e.project_id === pid && e.day === day).reduce((s, e) => s + e.hours, 0); };
+  const rowIds = Array.from(new Set([...inRep.map(e => e.project_id.startsWith('PRG-') ? 'pg:' + e.project_id : e.project_id), ...(newRow ? [newRow] : [])]));
   const dayTot = days.map(d => inRep.filter(e => e.day === d).reduce((s, e) => s + e.hours, 0));
   const grand = dayTot.reduce((s, h) => s + h, 0);
-  const saveCell = async (pid: string, day: string, raw: string) => {
+  const saveCell = async (rowId: string, day: string, raw: string) => {
+    const pid = rowId.startsWith('pg:') ? rowId.slice(3) : rowId;
     const v = parseFloat(raw.replace(',', '.'));
-    for (const e of inRep.filter(e => e.project_id === pid && e.day === day)) {
+    for (const e of inRep.filter(e => (e.project_id === pid || 'pg:' + e.project_id === rowId) && e.day === day)) {
       await api('/timereport/delete', 'POST', { id: e.id }).catch(() => {});
     }
     if (raw.trim() && !Number.isNaN(v) && v > 0) {
@@ -216,12 +216,7 @@ function ReportDetail({ rid, onBack }: { rid: string; onBack: () => void }) {
         <button onClick={() => shift(7)} className="rounded-md border border-slate-200 px-2 py-1 text-xs">→</button>
         <select value={newRow} onChange={(e) => {
           const v = e.target.value;
-          if (v.startsWith('pg:')) {
-            const pgId = v.slice(3);
-            const ids = projects.filter((p: any) => !p.program_id || p.program_id === pgId).map((p: any) => p.id);
-            setNewRows(ids);
-            setNewRow('');
-          } else setNewRow(v);
+          setNewRow(v);  // 'pg:X' adds a single program row; a project id adds that project
         }} className={cn(inputCls, 'w-auto py-1 text-xs')}>
           <option value="">+ Add project row…</option>
           {programs.map((pg: any) => (
@@ -255,11 +250,11 @@ function ReportDetail({ rid, onBack }: { rid: string; onBack: () => void }) {
           </thead>
           <tbody>
             {rowIds.map(pid => {
-              const p = projects.find(x => x.id === pid);
+              const p = projects.find(x => x.id === pid) || (pid.startsWith('pg:') ? programs.find(g => 'pg:' + g.id === pid) : null);
               return (
                 <tr key={pid} className="border-b border-slate-100">
                   <td className="px-4 py-2">
-                    <div className="font-bold text-navy">{p ? `${p.name} · ${p.id}` : pid}</div>
+                    <div className="font-bold text-navy">{p ? `${p.name} · ${p.id.replace('pg:', '')}` : pid}</div>
                     <div className="text-[10px] text-slate-400">Normal Hours</div>
                   </td>
                   {days.map(d => {
