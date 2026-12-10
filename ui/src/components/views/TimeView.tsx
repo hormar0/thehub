@@ -107,7 +107,13 @@ function WeekGrid() {
   };
   return (
     <Card className="overflow-x-auto p-0">
-      <div className="flex items-center gap-2 border-b border-slate-200 px-4 py-2">
+      <div className="flex items-center gap-2 border-b border-slate-200 px-4 py-2 flex-wrap">
+        {['Timesheet', 'Pending approval', 'Unsubmitted', 'Approved'].map((s, i) => (
+          <span key={s} className={cn('rounded-full px-2.5 py-1 text-[11px] font-semibold', i === 0 ? 'bg-navy text-white' : 'border border-slate-200 text-slate-500')}>{s}</span>
+        ))}
+        <span className="flex-1" />
+        <button className="rounded-md border border-slate-200 px-2.5 py-1 text-xs font-semibold text-slate-600" onClick={async () => { await api('/timereport/weekstatus', 'POST', { owner: 'A. Reinhart', week: days[0], status: 'draft' }); }}>Save</button>
+        <button className="rounded-md bg-navy px-2.5 py-1 text-xs font-semibold text-white" onClick={async () => { await api('/timereport/weekstatus', 'POST', { owner: 'A. Reinhart', week: days[0], status: 'submitted' }); }}>Submit week for approval</button>
         <button className="rounded-md border border-slate-200 px-2 py-1 text-xs" onClick={() => setWeekOff(weekOff - 1)}>←</button>
         <span className="text-xs font-semibold text-navy tabular">
           {days[0]} – {days[6]}
