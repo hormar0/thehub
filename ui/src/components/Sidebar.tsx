@@ -17,11 +17,19 @@ function LogoMark({ size = 34 }: { size?: number }) {
 }
 
 const NAV: Array<{ label: string; icon: React.ElementType; view: ViewType }> = [
-  { label: 'Portfolio Hub', icon: Hexagon, view: 'list' },
-  { label: 'Milestone Tracker', icon: Milestone, view: 'timeline' },
-  { label: 'Risk Board', icon: ShieldAlert, view: 'risks' },
-  { label: 'Time Reporting', icon: Clock3, view: 'time' },
-  { label: 'Executive Dashboard', icon: ChartColumn, view: 'dashboard' },
+  { label: 'The Hub (home)', icon: Hexagon, view: 'home' },
+  { label: 'Program roadmap', icon: CalendarDays, view: 'program' },
+  { label: 'Projects', icon: Layers, view: 'projects' },
+  { label: 'Work (register)', icon: Milestone, view: 'work' },
+  { label: 'Gates', icon: ShieldAlert, view: 'gates' },
+  { label: 'Decisions & conditions', icon: TriangleAlert, view: 'ledger' },
+  { label: 'RAID', icon: TriangleAlert, view: 'raid' },
+  { label: 'Time reporting', icon: Clock3, view: 'time' },
+  { label: 'Expenses', icon: Clock3, view: 'expenses' },
+  { label: 'Readiness', icon: ChartColumn, view: 'readiness' },
+  { label: 'Settings', icon: Settings, view: 'settings' },
+  { label: 'Portfolio views (list/timeline/board)', icon: ChartColumn, view: 'list' },
+  { label: 'Risk board', icon: ShieldAlert, view: 'risks' },
 ];
 
 const SAVED_VIEWS: Array<{ label: string; icon: React.ElementType; value: SavedView }> = [
