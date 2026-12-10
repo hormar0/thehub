@@ -18,6 +18,9 @@ update     # one-command pull + restart (installed wrapper; tags v0.1, v0.2… m
 ```
 Install on a new device: `install-pack.sh` (see app/README.md). Server: `python3 app/server.py` → http://127.0.0.1:8080
 
+## Scope
+- **SCOPE.md** — complete function-by-function scope of The Hub (what every module does, architecture, rules).
+
 ## Session memory
 - **CHAT_MEMORY.md** in the repo root holds the full working-session memory (rules, fixes, gotchas). New chats should read it too.
 
