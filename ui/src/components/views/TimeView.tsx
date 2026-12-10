@@ -6,35 +6,6 @@ import { Card, inputCls } from '../ui';
 import { cn, formatDate, weekStartISO } from '../../utils';
 
 
-function HoursByWeek({ entries }: { entries: TimeEntry[] }) {
-  const weeks = useMemo(() => {
-    const map = new Map<string, number>();
-    for (const e of entries) {
-      const w = weekStartISO(e.date);
-      map.set(w, (map.get(w) ?? 0) + e.hours);
-    }
-    const keys = Array.from(map.keys()).sort().slice(-8);
-    return keys.map((k) => ({ label: formatDate(k), hours: map.get(k) ?? 0 }));
-  }, [entries]);
-  const max = Math.max(1, ...weeks.map((w) => w.hours));
-  return (
-    <div>
-      <div className="flex h-36 items-end gap-2.5">
-        {weeks.map((w, idx) => (
-          <div key={idx} className="flex flex-1 flex-col items-center gap-1.5">
-            <span className="tabular text-[10px] font-bold text-slate-400">{w.hours}h</span>
-            <div
-              className="w-full max-w-[40px] rounded-t-md bg-navy/80 transition-all hover:bg-navy"
-              style={{ height: `${Math.max((w.hours / max) * 100, 3)}%`, minHeight: 5 }}
-              title={`${w.label}: ${w.hours}h`}
-            />
-            <span className="tabular text-[9px] font-semibold uppercase text-slate-400">{w.label.slice(0, 6)}</span>
-          </div>
-        ))}
-      </div>
-    </div>
-  );
-}
 
 
 function WeekGrid() {
@@ -231,13 +202,7 @@ export default function TimeView() {
       </div>
 
       <div className="mt-4 grid grid-cols-1 gap-4">
-        <Card className="p-5">
-          <div className="text-sm font-bold text-navy">Hours by Week</div>
-          <div className="mt-0.5 text-xs text-slate-400">Last 8 weeks</div>
-          <div className="mt-4">
-            <HoursByWeek entries={entries} />
-          </div>
-        </Card>
+        
         
       </div>
 
