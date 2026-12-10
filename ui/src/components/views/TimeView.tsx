@@ -56,7 +56,7 @@ function WeekGrid() {
   const fmt = (h: number) => { const m = Math.round(h * 60); return `${Math.floor(m / 60)}:${String(m % 60).padStart(2, '0')}`; };
   const cellHours = (pid: string, day: string) =>
     entries.filter((e) => e.initiativeId === pid && (e.date === day || (!e.date && days[0] === day))).reduce((s, e) => s + e.hours, 0);
-  const rowIds = Array.from(new Set([...entries.map((e) => e.initiativeId), ...(newRow ? [newRow] : [])]));
+  const rowIds = Array.from(new Set([...entries.filter((e) => days.includes(e.date) || e.date === days[0]).map((e) => e.initiativeId), ...(newRow ? [newRow] : [])]));
   const dayTot = days.map((d) => entries.filter((e) => e.date === d || (!e.date && days[0] === d)).reduce((s, e) => s + e.hours, 0));
   const grand = dayTot.reduce((s, h) => s + h, 0);
   const save = async (pid: string, day: string, raw: string) => {
