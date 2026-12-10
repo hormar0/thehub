@@ -18,6 +18,35 @@ import type {
 import { buildSeed, buildSeedRisks, buildSeedTimeEntries } from '../data/seed';
 import { CURRENT_USER, initiativeProgress, nextMilestone, PRIORITY_ORDER, RAG_ORDER } from '../utils';
 import { logError } from '../lib/errorLog';
+import { api } from '../lib/api';
+
+// Hydrate initiatives from the Python backend (PR #1 API). Falls back to seed data when offline.
+async function hydrateFromBackend(): Promise<Partial<PersistedState> | null> {
+  try {
+    const [progs, dels, org] = await Promise.all([
+      api<{ projects: any[] }>('/program'),
+      api<any[]>('/deliverables'),
+      api<any[]>('/org'),
+    ]);
+    const rag = (light: string): RagStatus => light === 'green' ? 'on_track' : light === 'amber' ? 'at_risk' : light === 'red' ? 'off_track' : 'completed';
+    const stage = (p: any): Stage => p.status === 'closed' ? 'completed' : p.program_phase_id === 'PH-FORMULATE' ? 'planning' : p.program_phase_id === 'PH-ORGANIZE' ? 'in_execution' : p.program_phase_id === 'PH-DEPLOY' ? 'gate_review' : 'completed';
+    const initiatives: Initiative[] = progs.projects.map((p: any) => ({
+      id: p.id, code: p.id, name: p.name, description: p.description || p.charter_scope || '',
+      portfolio: 'All Portfolios', workstream: p.project_type || 'core',
+      owner: p.pm || org.find(o => o.project_id === p.id && o.role === 'pm')?.username || '—',
+      sponsor: '', priority: 'medium', status: rag(p.light), stage: stage(p),
+      startDate: p.start_date, targetDate: p.end_date, budgetStatus: p.cost || 'green',
+      milestones: dels.filter((d: any) => d.project_id === p.id).map((d: any) => ({
+        id: d.id, title: d.title, dueDate: d.due_date || '', completed: d.state === 'verified',
+        isGate: !!d.gate_id, owner: d.owner || '',
+      })),
+      updates: [],
+    }));
+    return { initiatives };
+  } catch {
+    return null;
+  }
+}
 
 const STORAGE_KEY = 'the-hub-state-v2';
 const LEGACY_KEY = 'the-hub-state-v1';
@@ -144,6 +173,8 @@ function updateInitiative(
 
 function reducer(state: HubState, action: Action): HubState {
   switch (action.type) {
+    case 'hydrate':
+      return { ...state, initiatives: (action.payload as any).initiatives ?? state.initiatives };
     case 'setView':
       return { ...state, view: action.view };
     case 'setSavedView':
