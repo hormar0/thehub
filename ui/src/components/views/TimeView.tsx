@@ -1,5 +1,4 @@
 import { useEffect, useState } from 'react';
-import { useHub } from '../../store/HubContext';
 import { api } from '../../lib/api';
 import type { TimeEntry } from '../../types';
 import { Card, inputCls } from '../ui';
@@ -9,7 +8,6 @@ import { cn } from '../../utils';
 
 
 function WeekGrid() {
-  const { state } = useHub();
   const [entries, setEntries] = useState<TimeEntry[]>([]);
   const [projects, setProjects] = useState<any[]>([]);
   useEffect(() => {
@@ -156,7 +154,6 @@ function ReportsOverview() {
 }
 
 export default function TimeView() {
-  const { state } = useHub();
 
 
   const [be, setBe] = useState<any>(null);
