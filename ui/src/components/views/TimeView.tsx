@@ -13,13 +13,13 @@ function WeekGrid() {
   const [entries, setEntries] = useState<TimeEntry[]>([]);
   const [projects, setProjects] = useState<any[]>([]);
   const [programName, setProgramName] = useState('Program');
+  const [weekOff, setWeekOff] = useState(0);
   const load = () => api<any>('/timereport').then(d => setEntries((d.entries || []).map((e: any) => ({ id: e.id, initiativeId: e.project_id, milestoneId: null, user: e.owner, date: e.day || e.week, hours: e.hours, note: e.note || '' })))).catch(() => {});
   useEffect(() => {
     load();
     api<any>('/program').then(d => setProjects(d.projects || [])).catch(() => {});
     api<any>('/dashboard').then(d => { const n = d?.program?.name || d?.name; if (n) setProgramName(n); }).catch(() => {});
   }, [weekOff]);
-  const [weekOff, setWeekOff] = useState(0);
   const [newRow, setNewRow] = useState('');
   const [saveMsg, setSaveMsg] = useState('');
   const now = new Date();
