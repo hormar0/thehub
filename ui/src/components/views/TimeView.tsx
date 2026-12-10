@@ -3,7 +3,7 @@ import { Clock3, Trash2 } from 'lucide-react';
 import { useHub } from '../../store/HubContext';
 import { api } from '../../lib/api';
 import type { TimeEntry } from '../../types';
-import { Avatar, Card, inputCls } from '../ui';
+import { Card, inputCls } from '../ui';
 import { cn, formatDate, todayMidnight, weekStartISO, toISODate } from '../../utils';
 
 function hoursThisWeek(entries: TimeEntry[]): number {
@@ -216,7 +216,7 @@ function ReportsOverview() {
 }
 
 export default function TimeView() {
-  const { state, dispatch, initiativeById } = useHub();
+  const { state, initiativeById } = useHub();
   const q = state.filters.search.trim().toLowerCase();
   const entries = state.timeEntries.filter((e) => {
     if (!q) return true;
@@ -237,11 +237,18 @@ export default function TimeView() {
     .filter((e) => e.date.slice(0, 7) === toISODate(todayMidnight()).slice(0, 7))
     .reduce((s, e) => s + e.hours, 0);
 
+  const [be, setBe] = useState<any>(null);
+  useEffect(() => { api<any>('/timereport').then(setBe).catch(() => {}); }, []);
+  const beEntries = be?.entries || [];
+  const beTotal = beEntries.reduce((s: number, e: any) => s + e.hours, 0);
+  const monday = new Date(); monday.setDate(monday.getDate() - ((monday.getDay() + 6) % 7));
+  const beWeek = beEntries.filter((e: any) => (e.day || e.week) >= monday.toISOString().slice(0, 10)).reduce((s: number, e: any) => s + e.hours, 0);
+  const beMonth = beEntries.filter((e: any) => (e.day || e.week || '').startsWith(new Date().toISOString().slice(0, 7))).reduce((s: number, e: any) => s + e.hours, 0);
   const kpis = [
-    { label: 'Total Hours Logged', value: `${total.toFixed(1)}h` },
-    { label: 'This Week', value: `${thisWeek.toFixed(1)}h` },
-    { label: 'This Month', value: `${thisMonth.toFixed(1)}h` },
-    { label: 'Entries', value: String(entries.length) },
+    { label: 'Total Hours Logged', value: `${beTotal.toFixed(1)}h` },
+    { label: 'This Week', value: `${beWeek.toFixed(1)}h` },
+    { label: 'This Month', value: `${beMonth.toFixed(1)}h` },
+    { label: 'Backend Entries', value: String(beEntries.length) },
   ];
 
   return (
@@ -282,69 +289,7 @@ export default function TimeView() {
       <WeekGrid />
       </div>
 
-      <Card className="mt-4 overflow-hidden">
-        <div className="overflow-x-auto">
-          <table className="w-full min-w-[860px] border-collapse text-left">
-            <thead>
-              <tr className="border-b border-line bg-slate-50/60">
-                {['Date', 'Initiative', 'Milestone', 'User', 'Hours', 'Note', ''].map((h, idx) => (
-                  <th key={idx} className="px-4 py-2.5 text-[11px] font-bold uppercase tracking-wider text-slate-400">
-                    {h}
-                  </th>
-                ))}
-              </tr>
-            </thead>
-            <tbody>
-              {sorted.map((e) => {
-                const init = initiativeById(e.initiativeId);
-                const milestone = init?.milestones.find((m) => m.id === e.milestoneId);
-                return (
-                  <tr key={e.id} className="border-b border-line last:border-0 hover:bg-slate-50/80">
-                    <td className="tabular whitespace-nowrap px-4 py-2.5 text-xs font-semibold text-slate-600">{formatDate(e.date)}</td>
-                    <td className="max-w-[220px] px-4 py-2.5">
-                      {init ? (
-                        <button
-                          onClick={() => dispatch({ type: 'select', id: init.id })}
-                          className="truncate text-left text-xs font-semibold text-navy hover:underline"
-                        >
-                          <span className="tabular mr-1 text-[10px] font-bold text-slate-400">{init.code}</span>
-                          {init.name}
-                        </button>
-                      ) : (
-                        <span className="text-xs italic text-slate-400">—</span>
-                      )}
-                    </td>
-                    <td className="max-w-[200px] truncate px-4 py-2.5 text-xs text-slate-500">{milestone?.title ?? '—'}</td>
-                    <td className="px-4 py-2.5">
-                      <span className="flex items-center gap-1.5 text-xs font-medium text-slate-600">
-                        <Avatar name={e.user} size={20} />
-                        {e.user}
-                      </span>
-                    </td>
-                    <td className="tabular px-4 py-2.5 text-xs font-bold text-navy">{e.hours}h</td>
-                    <td className="max-w-[260px] truncate px-4 py-2.5 text-xs text-slate-500">{e.note}</td>
-                    <td className="px-4 py-2.5">
-                      <button
-                        onClick={() => dispatch({ type: 'deleteTimeEntry', id: e.id })}
-                        className="rounded p-1 text-slate-300 hover:bg-[#FEE2E2] hover:text-[#991B1B]"
-                        title="Delete entry"
-                      >
-                        <Trash2 size={13} />
-                      </button>
-                    </td>
-                  </tr>
-                );
-              })}
-            </tbody>
-          </table>
-        </div>
-        {sorted.length === 0 && (
-          <div className="px-6 py-12 text-center">
-            <Clock3 size={20} className="mx-auto text-slate-300" />
-            <div className="mt-2 text-sm font-semibold text-slate-500">No time entries match</div>
-          </div>
-        )}
-      </Card>
+      
     </div>
   );
 }
