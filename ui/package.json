@@ -8,7 +8,9 @@
     "build": "vite build",
     "typecheck": "tsc --noEmit",
     "preview": "vite preview",
-    "postbuild": "echo \"UI built -> served by The Hub at http://127.0.0.1:8080 (NOT 4173; stop vite preview with: pkill -f vite)\""
+    "postbuild": "echo \"UI built -> served by The Hub at http://127.0.0.1:8080 (NOT 4173; stop vite preview with: pkill -f vite)\"",
+    "prepreview": "echo \"NOTE: dev preview only on 4173 \u2014 the real app is http://127.0.0.1:8080 (run: update)\"",
+    "predev": "echo \"NOTE: dev preview only on 4173 \u2014 the real app is http://127.0.0.1:8080 (run: update)\""
   },
   "dependencies": {
     "lucide-react": "0.462.0",
