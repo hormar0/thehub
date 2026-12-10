@@ -154,6 +154,7 @@ function ReportDetail({ rid, onBack }: { rid: string; onBack: () => void }) {
   const [projects, setProjects] = useState<any[]>([]);
   const [programs, setPrograms] = useState<any[]>([]);
   const [newRow, setNewRow] = useState('');
+  const [newRows, setNewRows] = useState<string[]>([]);
   const [weekDate, setWeekDate] = useState<string>('');
   const [msg, setMsg] = useState('');
   const load = () => api<any>('/timereport').then(d => setEntries(d.entries || [])).catch(() => {});
@@ -174,7 +175,7 @@ function ReportDetail({ rid, onBack }: { rid: string; onBack: () => void }) {
   const todayISO = new Date().toISOString().slice(0, 10);
   const inRep = entries.filter(e => e.owner === rep.owner && e.day && e.day >= rep.period_start && e.day <= rep.period_end);
   const cell = (pid: string, day: string) => inRep.filter(e => e.project_id === pid && e.day === day).reduce((s, e) => s + e.hours, 0);
-  const rowIds = Array.from(new Set([...inRep.map(e => e.project_id), ...(newRow ? [newRow] : [])]));
+  const rowIds = Array.from(new Set([...inRep.map(e => e.project_id), ...(newRow ? [newRow] : []), ...newRows]));
   const dayTot = days.map(d => inRep.filter(e => e.day === d).reduce((s, e) => s + e.hours, 0));
   const grand = dayTot.reduce((s, h) => s + h, 0);
   const saveCell = async (pid: string, day: string, raw: string) => {
@@ -204,10 +205,19 @@ function ReportDetail({ rid, onBack }: { rid: string; onBack: () => void }) {
         <button onClick={() => shift(-7)} className="rounded-md border border-slate-200 px-2 py-1 text-xs">←</button>
         <span className="text-xs font-semibold tabular text-navy">{days[0]} - {days[6]}</span>
         <button onClick={() => shift(7)} className="rounded-md border border-slate-200 px-2 py-1 text-xs">→</button>
-        <select value={newRow} onChange={(e) => setNewRow(e.target.value)} className={cn(inputCls, 'w-auto py-1 text-xs')}>
+        <select value={newRow} onChange={(e) => {
+          const v = e.target.value;
+          if (v.startsWith('pg:')) {
+            const pgId = v.slice(3);
+            const ids = projects.filter((p: any) => !p.program_id || p.program_id === pgId).map((p: any) => p.id);
+            setNewRows(ids);
+            setNewRow('');
+          } else setNewRow(v);
+        }} className={cn(inputCls, 'w-auto py-1 text-xs')}>
           <option value="">+ Add project row…</option>
           {(programs.length ? programs : [{ id: 'PRG-01', name: 'Program' }]).map((pg: any) => (
             <optgroup key={pg.id} label={pg.name}>
+              <option value={'pg:' + pg.id}>◆ {pg.name} — all projects</option>
               {projects.filter((p: any) => !p.program_id || p.program_id === pg.id).map((p: any) => (
                 <option key={p.id} value={p.id}>{p.id} · {p.name}</option>
               ))}
