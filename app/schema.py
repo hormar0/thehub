@@ -111,6 +111,11 @@ CREATE TABLE IF NOT EXISTS program_phases (
     position INTEGER NOT NULL DEFAULT 0
 );
 
+CREATE TABLE IF NOT EXISTS programs (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS projects (
     id TEXT PRIMARY KEY,
     name TEXT NOT NULL,
@@ -127,7 +132,8 @@ CREATE TABLE IF NOT EXISTS projects (
     cost TEXT NOT NULL DEFAULT 'green',
     time_kpi TEXT NOT NULL DEFAULT 'green',
     pm TEXT NOT NULL DEFAULT '',
-    trend TEXT NOT NULL DEFAULT 'stable'
+    trend TEXT NOT NULL DEFAULT 'stable',
+    program_id TEXT NOT NULL DEFAULT 'PRG-01'
 );
 
 CREATE TABLE IF NOT EXISTS program_settings (
@@ -513,21 +519,22 @@ def seed(db: sqlite3.Connection):
         ("PH-DISSOLVE", "Dissolution", "2027-04-01", "2027-06-30", 4),
     ])
 
-    cur.executemany("INSERT INTO projects (id, name, program_phase_id, sap_phase, start_date, end_date, status, light, project_type, charter_scope, description, quality, cost, time_kpi, pm, trend) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", [
-        ('PRJ-R1', 'Factory China', 'PH-FORMULATE', 'Explore', '2026-02-01', '2026-08-31', 'active', 'green', 'rollout', '', '', 'green', 'green', 'green', '', 'stable'),
-        ('PRJ-R2', 'Planning Gallin', 'PH-ORGANIZE', 'Realize', '2026-03-01', '2026-10-30', 'active', 'amber', 'rollout', '', '', 'green', 'green', 'green', '', 'stable'),
-        ('PRJ-R3', 'Market Western Europe', 'PH-DEPLOY', 'Deploy', '2026-07-01', '2026-12-31', 'planned', 'green', 'rollout', '', '', 'green', 'green', 'green', '', 'stable'),
-        ('PRJ-R4', 'Version 2 North America', 'PH-DEPLOY', 'Deploy', '2026-09-01', '2027-02-28', 'planned', 'amber', 'rollout', '', '', 'green', 'green', 'green', '', 'stable'),
-        ('PRJ-C1', 'Data Migration', 'PH-ORGANIZE', 'Realize', '2026-02-15', '2026-06-30', 'active', 'green', 'cell', '', '', 'green', 'green', 'green', '', 'stable'),
-        ('PRJ-C2', 'Testing', 'PH-DEPLOY', 'Realize', '2026-06-01', '2026-11-30', 'planned', 'amber', 'cell', '', '', 'green', 'green', 'green', '', 'stable'),
-        ('PRJ-C3', 'Cut over', 'PH-DEPLOY', 'Deploy', '2026-11-01', '2027-01-31', 'planned', 'red', 'cell', '', '', 'green', 'green', 'green', '', 'stable'),
-        ('PRJ-C4', 'Hypercare', 'PH-APPRAISE', 'Deploy', '2027-02-01', '2027-03-31', 'planned', 'green', 'cell', '', '', 'green', 'green', 'green', '', 'stable'),
-        ('PRJ-C5', 'Authorization', 'PH-ORGANIZE', 'Explore', '2026-03-01', '2026-07-31', 'planned', 'green', 'cell', '', '', 'green', 'green', 'green', '', 'stable'),
-        ('PRJ-C6', 'Training', 'PH-DEPLOY', 'Realize', '2026-08-01', '2026-12-15', 'planned', 'green', 'cell', '', '', 'green', 'green', 'green', '', 'stable'),
-        ('PRJ-C7', 'Business Realizing', 'PH-DEPLOY', 'Realize', '2026-07-15', '2026-12-31', 'planned', 'amber', 'cell', '', '', 'green', 'green', 'green', '', 'stable'),
-        ('PRJ-V1', 'Version 1', 'PH-FORMULATE', 'Explore', '2026-02-01', '2026-08-31', 'active', 'green', 'rollout', '', '', 'green', 'green', 'green', '', 'stable'),
-        ('PRJ-V2', 'Version 2', 'PH-DEPLOY', 'Realize', '2026-06-01', '2026-12-31', 'planned', 'amber', 'rollout', '', '', 'green', 'green', 'green', '', 'stable'),
-        ('PRJ-V3', 'Version 3', 'PH-APPRAISE', 'Deploy', '2027-01-01', '2027-04-30', 'planned', 'green', 'rollout', '', '', 'green', 'green', 'green', '', 'stable')
+    cur.execute("INSERT OR REPLACE INTO programs VALUES (?,?)", ("PRG-01", "Core Transformation Program"))
+    cur.executemany("INSERT INTO projects (id, name, program_phase_id, sap_phase, start_date, end_date, status, light, project_type, charter_scope, description, quality, cost, time_kpi, pm, trend, program_id) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", [
+        ('PRJ-R1', 'Factory China', 'PH-FORMULATE', 'Explore', '2026-02-01', '2026-08-31', 'active', 'green', 'rollout', '', '', 'green', 'green', 'green', '', 'stable', 'PRG-01'),
+        ('PRJ-R2', 'Planning Gallin', 'PH-ORGANIZE', 'Realize', '2026-03-01', '2026-10-30', 'active', 'amber', 'rollout', '', '', 'green', 'green', 'green', '', 'stable', 'PRG-01'),
+        ('PRJ-R3', 'Market Western Europe', 'PH-DEPLOY', 'Deploy', '2026-07-01', '2026-12-31', 'planned', 'green', 'rollout', '', '', 'green', 'green', 'green', '', 'stable', 'PRG-01'),
+        ('PRJ-R4', 'Version 2 North America', 'PH-DEPLOY', 'Deploy', '2026-09-01', '2027-02-28', 'planned', 'amber', 'rollout', '', '', 'green', 'green', 'green', '', 'stable', 'PRG-01'),
+        ('PRJ-C1', 'Data Migration', 'PH-ORGANIZE', 'Realize', '2026-02-15', '2026-06-30', 'active', 'green', 'cell', '', '', 'green', 'green', 'green', '', 'stable', 'PRG-01'),
+        ('PRJ-C2', 'Testing', 'PH-DEPLOY', 'Realize', '2026-06-01', '2026-11-30', 'planned', 'amber', 'cell', '', '', 'green', 'green', 'green', '', 'stable', 'PRG-01'),
+        ('PRJ-C3', 'Cut over', 'PH-DEPLOY', 'Deploy', '2026-11-01', '2027-01-31', 'planned', 'red', 'cell', '', '', 'green', 'green', 'green', '', 'stable', 'PRG-01'),
+        ('PRJ-C4', 'Hypercare', 'PH-APPRAISE', 'Deploy', '2027-02-01', '2027-03-31', 'planned', 'green', 'cell', '', '', 'green', 'green', 'green', '', 'stable', 'PRG-01'),
+        ('PRJ-C5', 'Authorization', 'PH-ORGANIZE', 'Explore', '2026-03-01', '2026-07-31', 'planned', 'green', 'cell', '', '', 'green', 'green', 'green', '', 'stable', 'PRG-01'),
+        ('PRJ-C6', 'Training', 'PH-DEPLOY', 'Realize', '2026-08-01', '2026-12-15', 'planned', 'green', 'cell', '', '', 'green', 'green', 'green', '', 'stable', 'PRG-01'),
+        ('PRJ-C7', 'Business Realizing', 'PH-DEPLOY', 'Realize', '2026-07-15', '2026-12-31', 'planned', 'amber', 'cell', '', '', 'green', 'green', 'green', '', 'stable', 'PRG-01'),
+        ('PRJ-V1', 'Version 1', 'PH-FORMULATE', 'Explore', '2026-02-01', '2026-08-31', 'active', 'green', 'rollout', '', '', 'green', 'green', 'green', '', 'stable', 'PRG-01'),
+        ('PRJ-V2', 'Version 2', 'PH-DEPLOY', 'Realize', '2026-06-01', '2026-12-31', 'planned', 'amber', 'rollout', '', '', 'green', 'green', 'green', '', 'stable', 'PRG-01'),
+        ('PRJ-V3', 'Version 3', 'PH-APPRAISE', 'Deploy', '2027-01-01', '2027-04-30', 'planned', 'green', 'rollout', '', '', 'green', 'green', 'green', '', 'stable', 'PRG-01')
     ])
 
     cur.execute("INSERT INTO doc_repo VALUES (1, 'teams', '', 0)")

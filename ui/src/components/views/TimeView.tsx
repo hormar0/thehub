@@ -13,12 +13,14 @@ function WeekGrid() {
   const [entries, setEntries] = useState<TimeEntry[]>([]);
   const [projects, setProjects] = useState<any[]>([]);
   const [programName, setProgramName] = useState('Program');
+  const [programs, setPrograms] = useState<any[]>([]);
   const [weekOff, setWeekOff] = useState(0);
   const load = () => api<any>('/timereport').then(d => setEntries((d.entries || []).map((e: any) => ({ id: e.id, initiativeId: e.project_id, milestoneId: null, user: e.owner, date: e.day || e.week, hours: e.hours, note: e.note || '' })))).catch(() => {});
   useEffect(() => {
     load();
     api<any>('/program').then(d => setProjects(d.projects || [])).catch(() => {});
     api<any>('/dashboard').then(d => { const n = d?.program?.name || d?.name; if (n) setProgramName(n); }).catch(() => {});
+    api<any[]>('/programs').then(ps => { setPrograms(ps || []); if (ps?.length) setProgramName(ps[0].name); }).catch(() => {});
   }, [weekOff]);
   const [newRow, setNewRow] = useState('');
   const [saveMsg, setSaveMsg] = useState('');
@@ -63,11 +65,13 @@ function WeekGrid() {
         <span className="flex-1" />
         <select value={newRow} onChange={(e) => { setNewRow(e.target.value); }} className={cn(inputCls, 'py-1 text-xs w-auto')}>
           <option value="">+ Add project row…</option>
-          <optgroup label={programName}>
-            {[...projects, ...state.initiatives.filter((i) => !projects.find((p) => p.id === i.id))].map((i: any) => (
-              <option key={i.id} value={i.id}>{i.id ?? i.code} · {i.name}</option>
-            ))}
-          </optgroup>
+          {(programs.length ? programs : [{ id: 'PRG-01', name: programName }]).map((pg: any) => (
+            <optgroup key={pg.id} label={pg.name}>
+              {projects.filter((p: any) => !p.program_id || p.program_id === pg.id).map((i: any) => (
+                <option key={i.id} value={i.id}>{i.id} · {i.name}</option>
+              ))}
+            </optgroup>
+          ))}
         </select>
       </div>
       <table className="w-full min-w-[860px] border-collapse text-xs">

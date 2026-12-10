@@ -58,6 +58,11 @@ def init_db():
         ecols = [r[1] for r in db.execute("PRAGMA table_info(error_log)")]
         if "device" not in ecols:
             db.execute("ALTER TABLE error_log ADD COLUMN device TEXT NOT NULL DEFAULT ''")
+    db.execute("CREATE TABLE IF NOT EXISTS programs (id TEXT PRIMARY KEY, name TEXT NOT NULL)")
+    pcols4 = [r[1] for r in db.execute("PRAGMA table_info(projects)")]
+    if "program_id" not in pcols4:
+        db.execute("ALTER TABLE projects ADD COLUMN program_id TEXT NOT NULL DEFAULT 'PRG-01'")
+    db.execute("INSERT OR IGNORE INTO programs VALUES ('PRG-01', 'Core Transformation Program')")
     db.execute("CREATE TABLE IF NOT EXISTS app_settings (key TEXT PRIMARY KEY, value TEXT NOT NULL DEFAULT '')")
     db.execute("CREATE TABLE IF NOT EXISTS week_status (owner TEXT NOT NULL, week TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'draft', PRIMARY KEY (owner, week))")
     # per-day time entries: add day column on existing DBs before seeding
@@ -87,21 +92,21 @@ def init_db():
         db.execute("DROP TABLE time_entries")
         db.execute("ALTER TABLE time_entries_new RENAME TO time_entries")
     # migrate projects to the rollout/cell set on every start
-    db.executemany("INSERT OR REPLACE INTO projects (id, name, program_phase_id, sap_phase, start_date, end_date, status, light, project_type, charter_scope, description, quality, cost, time_kpi, pm, trend) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", [
-        ('PRJ-R1', 'Factory China', 'PH-FORMULATE', 'Explore', '2026-02-01', '2026-08-31', 'active', 'green', 'rollout', '', '', 'green', 'green', 'green', '', 'stable'),
-        ('PRJ-R2', 'Planning Gallin', 'PH-ORGANIZE', 'Realize', '2026-03-01', '2026-10-30', 'active', 'amber', 'rollout', '', '', 'green', 'green', 'green', '', 'stable'),
-        ('PRJ-R3', 'Market Western Europe', 'PH-DEPLOY', 'Deploy', '2026-07-01', '2026-12-31', 'planned', 'green', 'rollout', '', '', 'green', 'green', 'green', '', 'stable'),
-        ('PRJ-R4', 'Version 2 North America', 'PH-DEPLOY', 'Deploy', '2026-09-01', '2027-02-28', 'planned', 'amber', 'rollout', '', '', 'green', 'green', 'green', '', 'stable'),
-        ('PRJ-C1', 'Data Migration', 'PH-ORGANIZE', 'Realize', '2026-02-15', '2026-06-30', 'active', 'green', 'cell', '', '', 'green', 'green', 'green', '', 'stable'),
-        ('PRJ-C2', 'Testing', 'PH-DEPLOY', 'Realize', '2026-06-01', '2026-11-30', 'planned', 'amber', 'cell', '', '', 'green', 'green', 'green', '', 'stable'),
-        ('PRJ-C3', 'Cut over', 'PH-DEPLOY', 'Deploy', '2026-11-01', '2027-01-31', 'planned', 'red', 'cell', '', '', 'green', 'green', 'green', '', 'stable'),
-        ('PRJ-C4', 'Hypercare', 'PH-APPRAISE', 'Deploy', '2027-02-01', '2027-03-31', 'planned', 'green', 'cell', '', '', 'green', 'green', 'green', '', 'stable'),
-        ('PRJ-C5', 'Authorization', 'PH-ORGANIZE', 'Explore', '2026-03-01', '2026-07-31', 'planned', 'green', 'cell', '', '', 'green', 'green', 'green', '', 'stable'),
-        ('PRJ-C6', 'Training', 'PH-DEPLOY', 'Realize', '2026-08-01', '2026-12-15', 'planned', 'green', 'cell', '', '', 'green', 'green', 'green', '', 'stable'),
-        ('PRJ-C7', 'Business Realizing', 'PH-DEPLOY', 'Realize', '2026-07-15', '2026-12-31', 'planned', 'amber', 'cell', '', '', 'green', 'green', 'green', '', 'stable'),
-        ('PRJ-V1', 'Version 1', 'PH-FORMULATE', 'Explore', '2026-02-01', '2026-08-31', 'active', 'green', 'rollout', '', '', 'green', 'green', 'green', '', 'stable'),
-        ('PRJ-V2', 'Version 2', 'PH-DEPLOY', 'Realize', '2026-06-01', '2026-12-31', 'planned', 'amber', 'rollout', '', '', 'green', 'green', 'green', '', 'stable'),
-        ('PRJ-V3', 'Version 3', 'PH-APPRAISE', 'Deploy', '2027-01-01', '2027-04-30', 'planned', 'green', 'rollout', '', '', 'green', 'green', 'green', '', 'stable')
+    db.executemany("INSERT OR REPLACE INTO projects (id, name, program_phase_id, sap_phase, start_date, end_date, status, light, project_type, charter_scope, description, quality, cost, time_kpi, pm, trend, program_id) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", [
+        ('PRJ-R1', 'Factory China', 'PH-FORMULATE', 'Explore', '2026-02-01', '2026-08-31', 'active', 'green', 'rollout', '', '', 'green', 'green', 'green', '', 'stable', 'PRG-01'),
+        ('PRJ-R2', 'Planning Gallin', 'PH-ORGANIZE', 'Realize', '2026-03-01', '2026-10-30', 'active', 'amber', 'rollout', '', '', 'green', 'green', 'green', '', 'stable', 'PRG-01'),
+        ('PRJ-R3', 'Market Western Europe', 'PH-DEPLOY', 'Deploy', '2026-07-01', '2026-12-31', 'planned', 'green', 'rollout', '', '', 'green', 'green', 'green', '', 'stable', 'PRG-01'),
+        ('PRJ-R4', 'Version 2 North America', 'PH-DEPLOY', 'Deploy', '2026-09-01', '2027-02-28', 'planned', 'amber', 'rollout', '', '', 'green', 'green', 'green', '', 'stable', 'PRG-01'),
+        ('PRJ-C1', 'Data Migration', 'PH-ORGANIZE', 'Realize', '2026-02-15', '2026-06-30', 'active', 'green', 'cell', '', '', 'green', 'green', 'green', '', 'stable', 'PRG-01'),
+        ('PRJ-C2', 'Testing', 'PH-DEPLOY', 'Realize', '2026-06-01', '2026-11-30', 'planned', 'amber', 'cell', '', '', 'green', 'green', 'green', '', 'stable', 'PRG-01'),
+        ('PRJ-C3', 'Cut over', 'PH-DEPLOY', 'Deploy', '2026-11-01', '2027-01-31', 'planned', 'red', 'cell', '', '', 'green', 'green', 'green', '', 'stable', 'PRG-01'),
+        ('PRJ-C4', 'Hypercare', 'PH-APPRAISE', 'Deploy', '2027-02-01', '2027-03-31', 'planned', 'green', 'cell', '', '', 'green', 'green', 'green', '', 'stable', 'PRG-01'),
+        ('PRJ-C5', 'Authorization', 'PH-ORGANIZE', 'Explore', '2026-03-01', '2026-07-31', 'planned', 'green', 'cell', '', '', 'green', 'green', 'green', '', 'stable', 'PRG-01'),
+        ('PRJ-C6', 'Training', 'PH-DEPLOY', 'Realize', '2026-08-01', '2026-12-15', 'planned', 'green', 'cell', '', '', 'green', 'green', 'green', '', 'stable', 'PRG-01'),
+        ('PRJ-C7', 'Business Realizing', 'PH-DEPLOY', 'Realize', '2026-07-15', '2026-12-31', 'planned', 'amber', 'cell', '', '', 'green', 'green', 'green', '', 'stable', 'PRG-01'),
+        ('PRJ-V1', 'Version 1', 'PH-FORMULATE', 'Explore', '2026-02-01', '2026-08-31', 'active', 'green', 'rollout', '', '', 'green', 'green', 'green', '', 'stable', 'PRG-01'),
+        ('PRJ-V2', 'Version 2', 'PH-DEPLOY', 'Realize', '2026-06-01', '2026-12-31', 'planned', 'amber', 'rollout', '', '', 'green', 'green', 'green', '', 'stable', 'PRG-01'),
+        ('PRJ-V3', 'Version 3', 'PH-APPRAISE', 'Deploy', '2027-01-01', '2027-04-30', 'planned', 'green', 'rollout', '', '', 'green', 'green', 'green', '', 'stable', 'PRG-01')
     ])
     old_ids = [r["id"] for r in db.execute("SELECT id FROM projects WHERE id LIKE 'PRJ-0%' OR id = 'PRJ-T1'")]
     if old_ids:
@@ -709,6 +714,9 @@ class Handler(BaseHTTPRequestHandler):
                 except Exception:
                     v = "dev"
                 return self._send(200, {"version": v})
+            if path == "/api/programs":
+                progs = rows(db.execute("SELECT p.*, (SELECT COUNT(*) FROM projects pr WHERE pr.program_id = p.id) AS project_count FROM programs p ORDER BY p.name"))
+                return self._send(200, progs)
             if path == "/api/settings":
                 return self._send(200, {"program_settings": [dict(r) for r in db.execute("SELECT key, value FROM app_settings")]})
             if path == "/api/program":
