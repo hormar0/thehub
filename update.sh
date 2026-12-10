@@ -27,7 +27,7 @@ grep -q '$HOME/bin' "$HOME/.bashrc" 2>/dev/null || echo 'export PATH="$HOME/bin:
 echo "==> Version: $(git describe --tags --always)"
 
 echo "==> Building UI (if node available)"
-if command -v npm >/dev/null 2>&1 && [ -d ui ] && ; then
+if command -v npm >/dev/null 2>&1 && [ -d ui ]; then
   (cd ui && npm install --silent && npm run build) || echo "(UI build skipped; classic UI will be served)"
 fi
 
