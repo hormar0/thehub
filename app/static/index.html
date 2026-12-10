@@ -234,6 +234,8 @@ window.fetch = async function(...args) {
 };
 let app = document.getElementById('app');
 let currentView = 'dashboard';
+  const _qv = new URLSearchParams(location.search).get('view');
+  if (_qv && ['home','program','projects','work','gates','roadmap','ledger','raid','time','expenses','readiness','briefing','agents','allocation','settings'].includes(_qv)) currentView = _qv;
 let subView = 'register';
 let moduleMap = {};
 let settingsTab = 'store';

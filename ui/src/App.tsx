@@ -8,6 +8,7 @@ import TimelineView from './components/views/TimelineView';
 import BoardView from './components/views/BoardView';
 import DashboardView from './components/views/DashboardView';
 import RisksView from './components/views/RisksView';
+import ClassicFrame from './components/ClassicFrame';
 import TimeView from './components/views/TimeView';
 import InitiativeDrawer from './components/InitiativeDrawer';
 import NewInitiativeModal from './components/NewInitiativeModal';
@@ -38,6 +39,9 @@ export default function App() {
             {state.view === 'dashboard' && <DashboardView />}
             {state.view === 'risks' && <RisksView />}
             {state.view === 'time' && <TimeView />}
+            {['roadmap', 'gates', 'register', 'ledger', 'expenses', 'projects', 'settings'].includes(state.view) && (
+              <ClassicFrame view={state.view} />
+            )}
           </div>
         </main>
       </div>
