@@ -7,7 +7,8 @@
     "dev": "vite",
     "build": "vite build",
     "typecheck": "tsc --noEmit",
-    "preview": "vite preview"
+    "preview": "vite preview",
+    "postbuild": "echo \"UI built -> served by The Hub at http://127.0.0.1:8080 (NOT 4173; stop vite preview with: pkill -f vite)\""
   },
   "dependencies": {
     "lucide-react": "0.462.0",
