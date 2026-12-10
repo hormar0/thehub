@@ -18,7 +18,7 @@ import RiskModal from './components/RiskModal';
 const PORTFOLIO_VIEWS = new Set(['list', 'timeline', 'board', 'dashboard']);
 
 export default function App() {
-  const { state } = useHub();
+  const { state, dispatch } = useHub();
   const isPortfolioView = PORTFOLIO_VIEWS.has(state.view);
 
   return (
@@ -42,7 +42,7 @@ export default function App() {
             {state.view === 'time' && <TimeView />}
             {state.view === 'home' && <ModuleView endpoint="/dashboard" title="The Hub — program overview" columns={[{key:'counts',label:'KPIs'}]} />}
             {state.view === 'program' && <RoadmapView />}
-            {state.view === 'projects' && <ModuleView endpoint="/program" title="Projects" columns={[{key:'id',label:'ID'},{key:'name',label:'Name'},{key:'status',label:'Status'},{key:'light',label:'RAG'},{key:'start_date',label:'Start'},{key:'end_date',label:'End'}]} />}
+            {state.view === 'projects' && <ModuleView onRow={(r) => dispatch({ type: 'select', id: r.id })} endpoint="/program" title="Projects (click a row for the charter)" columns={[{key:'id',label:'ID'},{key:'name',label:'Name'},{key:'status',label:'Status'},{key:'light',label:'RAG'},{key:'start_date',label:'Start'},{key:'end_date',label:'End'}]} />}
             {state.view === 'work' && <ModuleView endpoint="/deliverables" title="Work register" columns={[{key:'id',label:'ID'},{key:'title',label:'Title'},{key:'state',label:'State'},{key:'owner',label:'Owner'},{key:'due_date',label:'Due'}]} />}
             {state.view === 'gates' && <ModuleView endpoint="/gates" title="Gates" columns={[{key:'id',label:'Gate'},{key:'name',label:'Name'},{key:'scheduled_date',label:'Date'},{key:'status',label:'Status'},{key:'chair',label:'Chair'}]} />}
             {state.view === 'ledger' && <ModuleView endpoint="/ledger" title="Decisions & conditions" columns={[{key:'id',label:'ID'},{key:'title',label:'Title'},{key:'status',label:'Status'},{key:'owner',label:'Owner'}]} />}
