@@ -9,6 +9,7 @@ import BoardView from './components/views/BoardView';
 import DashboardView from './components/views/DashboardView';
 import RisksView from './components/views/RisksView';
 import ModuleView from './components/ModuleView';
+import ProgramsSettings from './components/views/ProgramsSettings';
 import RoadmapView from './components/views/RoadmapView';
 import TimeView from './components/views/TimeView';
 import InitiativeDrawer from './components/InitiativeDrawer';
@@ -49,7 +50,7 @@ export default function App() {
             {state.view === 'raid' && <ModuleView endpoint="/raid" title="RAID" columns={[{key:'id',label:'ID'},{key:'type',label:'Type'},{key:'title',label:'Title'},{key:'severity',label:'Severity'},{key:'status',label:'Status'}]} />}
             {state.view === 'expenses' && <ModuleView endpoint="/expenses" title="Expenses" columns={[{key:'id',label:'ID'},{key:'date',label:'Date'},{key:'project_id',label:'Project'},{key:'category',label:'Category'},{key:'amount',label:'Amount'},{key:'description',label:'Description'}]} />}
             {state.view === 'readiness' && <ModuleView endpoint="/readiness" title="Readiness" columns={[{key:'gate_id',label:'Gate'},{key:'score',label:'Score'},{key:'band',label:'Band'},{key:'outcome',label:'Outcome'}]} />}
-            {state.view === 'settings' && <ModuleView endpoint="/settings" title="Settings" columns={[{key:'key',label:'Key'},{key:'value',label:'Value'}]} />}
+            {state.view === 'settings' && <><h2 className='mb-3 text-lg font-bold text-navy'>Settings</h2><ProgramsSettings /><ModuleView endpoint='/settings' title='App settings' columns={[{key:'key',label:'Key'},{key:'value',label:'Value'}]} /></>}
           </div>
         </main>
       </div>

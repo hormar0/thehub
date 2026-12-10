@@ -717,6 +717,9 @@ class Handler(BaseHTTPRequestHandler):
             if path == "/api/programs":
                 progs = rows(db.execute("SELECT p.*, (SELECT COUNT(*) FROM projects pr WHERE pr.program_id = p.id) AS project_count FROM programs p ORDER BY p.name"))
                 return self._send(200, progs)
+            if path == "/api/programs":
+                progs = rows(db.execute("SELECT p.*, (SELECT COUNT(*) FROM projects pr WHERE pr.program_id = p.id) AS project_count FROM programs p ORDER BY p.name"))
+                return self._send(200, progs)
             if path == "/api/settings":
                 return self._send(200, {"program_settings": [dict(r) for r in db.execute("SELECT key, value FROM app_settings")]})
             if path == "/api/program":
@@ -907,6 +910,20 @@ class Handler(BaseHTTPRequestHandler):
                 db.execute("UPDATE time_reports SET status=?, comment=? WHERE id=?", (body.get("status"), body.get("comment", ""), body.get("id")))
                 db.commit()
                 return self._send(200, {"ok": True})
+            if path == "/api/programs/add":
+                pid = "PRG-" + uuid.uuid4().hex[:4].upper()
+                db.execute("INSERT INTO programs VALUES (?,?)", (pid, body.get("name") or "New Program"))
+                db.commit(); return self._send(200, {"ok": True, "id": pid})
+            if path == "/api/programs/update":
+                db.execute("UPDATE programs SET name=? WHERE id=?", (body.get("name"), body.get("id")))
+                db.commit(); return self._send(200, {"ok": True})
+            if path == "/api/programs/delete":
+                db.execute("UPDATE projects SET program_id='PRG-01' WHERE program_id=?", (body.get("id"),))
+                db.execute("DELETE FROM programs WHERE id=? AND id<>'PRG-01'", (body.get("id"),))
+                db.commit(); return self._send(200, {"ok": True})
+            if path == "/api/programs/assign":
+                db.execute("UPDATE projects SET program_id=? WHERE id=?", (body.get("program_id"), body.get("project_id")))
+                db.commit(); return self._send(200, {"ok": True})
             if path == "/api/timereport/delete":
                 db.execute("DELETE FROM time_entries WHERE id=?", (body.get("id"),))
                 db.commit()
