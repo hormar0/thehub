@@ -41,7 +41,7 @@ export default function Sidebar() {
       )}
     >
       <div className={cn('flex items-center gap-2.5 border-b border-white/10 px-4', collapsed ? 'justify-center py-4' : 'py-4')}>
-        <span className="text-[17px] font-bold leading-none tracking-tight text-white">The<span className="bg-gradient-to-r from-[#8ab8ff] to-[#cfa9ff] bg-clip-text text-transparent">Hub</span></span>
+        <span className="flex h-[34px] w-[34px] items-center justify-center rounded-full border border-[#C5A059]/60 bg-[#C5A059]/20 text-[17px] font-bold text-[#C5A059]">H</span>
         {!collapsed && (
           <div className="min-w-0">
             <div className="truncate text-[15px] font-bold leading-tight">The Hub</div>
