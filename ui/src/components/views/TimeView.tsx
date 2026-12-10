@@ -1,15 +1,10 @@
 import { useEffect, useMemo, useState } from 'react';
-import { Clock3, Trash2 } from 'lucide-react';
 import { useHub } from '../../store/HubContext';
 import { api } from '../../lib/api';
 import type { TimeEntry } from '../../types';
 import { Card, inputCls } from '../ui';
 import { cn, formatDate, todayMidnight, weekStartISO, toISODate } from '../../utils';
 
-function hoursThisWeek(entries: TimeEntry[]): number {
-  const monday = weekStartISO(toISODate(todayMidnight()));
-  return entries.filter((e) => e.date >= monday).reduce((s, e) => s + e.hours, 0);
-}
 
 function HoursByWeek({ entries }: { entries: TimeEntry[] }) {
   const weeks = useMemo(() => {
@@ -230,10 +225,6 @@ export default function TimeView() {
       (milestone?.title.toLowerCase().includes(q) ?? false)
     );
   });
-  const thisWeek = hoursThisWeek(entries);
-  const thisMonth = entries
-    .filter((e) => e.date.slice(0, 7) === toISODate(todayMidnight()).slice(0, 7))
-    .reduce((s, e) => s + e.hours, 0);
 
   const [be, setBe] = useState<any>(null);
   useEffect(() => { api<any>('/timereport').then(setBe).catch(() => {}); }, []);
