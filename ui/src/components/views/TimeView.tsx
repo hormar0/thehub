@@ -156,9 +156,7 @@ function ReportsOverview() {
 }
 
 export default function TimeView() {
-  const { state, initiativeById } = useHub();
-  const q = state.filters.search.trim().toLowerCase();
-  const entries: TimeEntry[] = [];
+  const { state } = useHub();
 
 
   const [be, setBe] = useState<any>(null);
