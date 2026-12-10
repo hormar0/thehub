@@ -1224,10 +1224,14 @@ class Handler(BaseHTTPRequestHandler):
         finally:
             pass
 
-    def _serve_static(self, path):
+    def _serve_static(self, path, _classic=False):
+        # /classic/* always serves the classic SPA (all RP1 modules: gates, roadmap, charter…)
+        if path.startswith("/classic"):
+            path = path[len("/classic"):] or "/"
+            return self._serve_static(path, _classic=True)
         # serve the React redesign build (ui/dist) if present, else the classic SPA
         dist = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "ui", "dist")
-        if os.path.isdir(dist):
+        if os.path.isdir(dist) and not _classic:
             fpath = os.path.normpath(os.path.join(dist, path.lstrip("/") or "index.html"))
             if fpath.startswith(os.path.abspath(dist)) and os.path.isfile(fpath):
                 ctype = {"html": "text/html", "js": "text/javascript", "css": "text/css", "svg": "image/svg+xml", "png": "image/png", "json": "application/json"}.get(fpath.rsplit(".", 1)[-1], "application/octet-stream")
