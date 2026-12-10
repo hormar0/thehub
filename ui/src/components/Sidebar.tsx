@@ -5,16 +5,6 @@ import type { SavedView, ViewType } from '../types';
 import { cn } from '../utils';
 import { APP_VERSION, BUILD_MODE } from '../version';
 
-function LogoMark({ size = 34 }: { size?: number }) {
-  return (
-    <svg width={size} height={size} viewBox="0 0 34 34" fill="none" aria-hidden>
-      <rect width="34" height="34" rx="8" fill="#08162E" />
-      <circle cx="17" cy="17" r="10.5" stroke="#C5A059" strokeOpacity="0.45" strokeWidth="1.4" strokeDasharray="3 3" />
-      <path d="M17 8.5l6 8.5-6 8.5-6-8.5z" fill="#C5A059" />
-      <circle cx="17" cy="17" r="2.1" fill="#FFFFFF" />
-    </svg>
-  );
-}
 
 const NAV: Array<{ label: string; icon: React.ElementType; view: ViewType }> = [
   { label: 'The Hub (home)', icon: Hexagon, view: 'home' },
@@ -51,7 +41,7 @@ export default function Sidebar() {
       )}
     >
       <div className={cn('flex items-center gap-2.5 border-b border-white/10 px-4', collapsed ? 'justify-center py-4' : 'py-4')}>
-        <LogoMark />
+        <span className="text-[17px] font-bold leading-none tracking-tight text-white">The<span className="bg-gradient-to-r from-[#8ab8ff] to-[#cfa9ff] bg-clip-text text-transparent">Hub</span></span>
         {!collapsed && (
           <div className="min-w-0">
             <div className="truncate text-[15px] font-bold leading-tight">The Hub</div>
