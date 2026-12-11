@@ -1,5 +1,5 @@
 import React from 'react';
-import { CalendarDays, ChartColumn, ChevronRight, Clock3, Command, Hexagon, Layers, Milestone, PanelLeftClose, Settings, ShieldAlert, TriangleAlert, Users } from 'lucide-react';
+import { CalendarDays, ChartColumn, ChevronRight, Clock3, Command, Flag, Gauge, Hexagon, Layers, ListChecks, Milestone, PanelLeftClose, PiggyBank, Rocket, Settings, ShieldAlert, TriangleAlert, Users, Workflow } from 'lucide-react';
 import { useHub } from '../store/HubContext';
 import type { SavedView, ViewType } from '../types';
 import { cn } from '../utils';
@@ -10,13 +10,13 @@ const NAV: Array<{ label: string; icon: React.ElementType; view: ViewType }> = [
   { label: 'The Hub (home)', icon: Hexagon, view: 'home' },
   { label: 'Program roadmap', icon: CalendarDays, view: 'program' },
   { label: 'Projects', icon: Layers, view: 'projects' },
-  { label: 'Work (register)', icon: Milestone, view: 'work' },
-  { label: 'Gates', icon: ShieldAlert, view: 'gates' },
-  { label: 'Decisions & conditions', icon: TriangleAlert, view: 'ledger' },
+  { label: 'Work (register)', icon: ListChecks, view: 'work' },
+  { label: 'Gates', icon: Flag, view: 'gates' },
+  { label: 'Decisions & conditions', icon: Workflow, view: 'ledger' },
   { label: 'RAID', icon: TriangleAlert, view: 'raid' },
   { label: 'Time reporting', icon: Clock3, view: 'time' },
-  { label: 'Expenses', icon: Clock3, view: 'expenses' },
-  { label: 'Readiness', icon: ChartColumn, view: 'readiness' },
+  { label: 'Expenses', icon: PiggyBank, view: 'expenses' },
+  { label: 'Readiness', icon: Gauge, view: 'readiness' },
   { label: 'Settings', icon: Settings, view: 'settings' },
   { label: 'Portfolio views (list/timeline/board)', icon: ChartColumn, view: 'list' },
   { label: 'Risk board', icon: ShieldAlert, view: 'risks' },
