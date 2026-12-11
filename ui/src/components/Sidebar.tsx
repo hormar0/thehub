@@ -1,5 +1,5 @@
 import React from 'react';
-import { CalendarDays, ChartColumn, ChevronRight, Clock3, Command, Flag, Gauge, Hexagon, Layers, ListChecks, Milestone, PanelLeftClose, PiggyBank, Rocket, Settings, ShieldAlert, TriangleAlert, Users, Workflow } from 'lucide-react';
+import { CalendarDays, ChartColumn, ChevronRight, Clock3, Command, Flag, Gauge, Hexagon, Layers, ListChecks, PanelLeftClose, PiggyBank, Settings, ShieldAlert, TriangleAlert, Users, Workflow } from 'lucide-react';
 import { useHub } from '../store/HubContext';
 import type { SavedView, ViewType } from '../types';
 import { cn } from '../utils';
