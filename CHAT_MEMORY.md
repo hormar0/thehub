@@ -5,6 +5,12 @@ Read this together with PROJECT_CONTEXT.md. New chats: "use repo hormar0/thehub,
 ## Session rules (user preferences)
 - MERGE: PR #2 (Vite/React redesign) was merged INTO PR #1 under `ui/`. One app now: Python backend (app/, port 8080) + React UI (ui/). Dev: `cd ui && npm run dev` (proxies /api to 8080). Production: `cd ui && npm run build` then server.py serves ui/dist on 8080. The redesign's views still use seed data (src/data/seed.ts + store) — wiring them to the real API via ui/src/lib/api.ts is the next task. PR #2 branch can be closed.
 - VERSIONING: every meaningful shipped change gets a git tag `v0.1`, `v0.2`, … pushed to origin. Current: v0.1.
+- WORKING LOOP (anti-frustration rules):
+  1. CONFIRM EVERY REQUEST as a BULLET POINT list (one bullet per item), and wait for the user's go-ahead when a request is ambiguous — do not guess.
+  2. Do exactly what was asked, nothing extra (no unrequested fan-outs, theme changes, or refactors).
+  3. TEST before reporting done: run the relevant checks (backend: boot + endpoint smoke; UI: tsc + vite build; scripts: bash -n) and paste the results.
+  4. State the version number in every reply.
+  5. If the user corrects something twice, stop and ask a clarifying question instead of trying a third variant.
 - CONFIRM EVERY REQUEST as a BULLET POINT list (one bullet per requested item), e.g. "- You want the RP2 light theme". Then do exactly that, nothing else.
 - CONFIRM EVERY REQUEST: before/while doing a task, explicitly confirm what the user asked for in your own words (e.g. "You want X, Y, Z — correct?"), and do exactly that, nothing else.
 - VERSION IN REPLIES: always state the current version number in text (now: v0.8) alongside the update command.
