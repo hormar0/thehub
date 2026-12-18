@@ -1263,7 +1263,8 @@ async function go(){const m=document.getElementById('m');m.className='';
                 exp = (datetime.utcnow() + timedelta(hours=1)).isoformat()
                 db.execute("INSERT INTO password_resets VALUES (?,?,?,?)", (tok, un, exp, "0"))
                 db.commit()
-                link = f"http://127.0.0.1:8080/reset?token={tok}"
+                host = self.headers.get("Host", "127.0.0.1:8080")
+                link = f"http://{host}/reset?token={tok}"
                 to = u["email"] or f"{un}@example.com"
                 body_txt = (f"Hello {u['name'] or un},\n\nReset your The Hub password:\n{link}\n\n"
                             "The link is valid for 1 hour. If you did not request this, ignore this email.\n\n— The Hub")

@@ -60,7 +60,8 @@ try:
     chk("forgot sends reset mail", s == 200 and 'Reset link sent' in rf.get('message',''))
     import re as _re
     mail = open('mail_outbox.log').read()
-    mt = _re.search(r'http://127.0.0.1:8099/reset\?token=([0-9a-f]+)', mail) or _re.search(r'token=([0-9a-f]+)', mail)
+    mt = None
+    for m2 in _re.finditer(r'token=([0-9a-f]+)', mail): mt = m2  # last (freshest) token
     tok2 = mt.group(1) if mt else ''
     chk('reset link in mail outbox', bool(tok2))
     chk('reset/validate ok', call('/reset/validate', {'token': tok2})[0] == 200)
