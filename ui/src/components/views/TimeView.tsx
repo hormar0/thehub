@@ -165,6 +165,8 @@ function ReportDetail({ rid, onBack }: { rid: string; onBack: () => void }) {
   const [newRow, setNewRow] = useState('');
   const [weekDate, setWeekDate] = useState<string>('');
   const [msg, setMsg] = useState('');
+  const [tab, setTab] = useState('Time Entries');
+  const [history, setHistory] = useState<any[] | null>(null);
   const load = () => api<any>('/timereport').then(d => setEntries(d.entries || [])).catch(() => {});
   useEffect(() => {
     api<any[]>('/timereports').then(rs => {
@@ -175,6 +177,7 @@ function ReportDetail({ rid, onBack }: { rid: string; onBack: () => void }) {
     api<any>('/program').then(d => setProjects(d.projects || [])).catch(() => {});
     api<any[]>('/programs').then(setPrograms).catch(() => {});
     load();
+    api<any[]>('/timereports/history?report_id=' + rid).then(setHistory).catch(() => {});
   }, [rid]);
   if (!rep) return <div className="text-sm text-slate-400">Loading report…</div>;
   const monday = new Date(weekDate + 'T12:00');
@@ -206,8 +209,8 @@ function ReportDetail({ rid, onBack }: { rid: string; onBack: () => void }) {
       </h2>
       <div className="mb-2 text-xs text-slate-500">Draft report · {rep.period_start} → {rep.period_end} · {rep.id} · {rep.project_name}</div>
       <div className="mb-3 flex flex-wrap items-center gap-2">
-        {['Overview', 'Time Entries', 'History', 'VMS Migration'].map((t2, i) => (
-          <span key={t2} className={cn('rounded-t-lg border border-b-0 px-3 py-1.5 text-xs font-semibold', i === 1 ? 'border-slate-300 bg-white text-navy' : 'border-transparent text-slate-400')}>{t2}</span>
+        {['Overview', 'Time Entries', 'History', 'VMS Migration'].map((t2) => (
+          <button key={t2} onClick={() => setTab(t2)} className={cn('rounded-t-lg border border-b-0 px-3 py-1.5 text-xs font-semibold', tab === t2 ? 'border-slate-300 bg-white text-navy' : 'border-transparent text-slate-400 hover:text-slate-600')}>{t2}</button>
         ))}
         <span className="flex-1" />
         <button onClick={() => setWeekDate(rep.period_start)} className="rounded-md border border-slate-200 px-2.5 py-1 text-xs font-semibold text-slate-600">Today</button>
@@ -235,6 +238,23 @@ function ReportDetail({ rid, onBack }: { rid: string; onBack: () => void }) {
           className="rounded-md bg-amber-400 px-3 py-1.5 text-xs font-bold text-amber-950 hover:bg-amber-300"
         >Save and go to overview</button>
       </div>
+      {tab === 'History' ? (
+        <Card className="p-4">
+          <div className="mb-2 text-sm font-bold text-navy">History</div>
+          <table className="w-full text-xs">
+            <thead><tr className="border-b border-slate-200 text-left text-[10px] uppercase text-slate-400"><th className="px-2 py-1">When</th><th className="px-2 py-1">From</th><th className="px-2 py-1">To</th><th className="px-2 py-1">By</th></tr></thead>
+            <tbody>{(history || []).map(h => (
+              <tr key={h.id} className="border-b border-slate-100">
+                <td className="px-2 py-1 tabular">{h.at?.replace('T', ' ').slice(0, 16)}</td>
+                <td className="px-2 py-1">{h.old_status || '—'}</td>
+                <td className="px-2 py-1 font-semibold">{h.new_status}</td>
+                <td className="px-2 py-1">{h.changed_by}</td>
+              </tr>
+            ))}</tbody>
+          </table>
+          {!history?.length && <div className="mt-2 text-xs text-slate-400">No changes yet.</div>}
+        </Card>
+      ) : (
       <Card className="overflow-x-auto p-0">
         <table className="w-full min-w-[900px] border-collapse text-xs">
           <thead>
@@ -285,6 +305,7 @@ function ReportDetail({ rid, onBack }: { rid: string; onBack: () => void }) {
           </tbody>
         </table>
       </Card>
+      )}
     </div>
   );
 }

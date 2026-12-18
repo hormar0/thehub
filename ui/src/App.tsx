@@ -1,5 +1,8 @@
+import { useState } from 'react';
 import { useHub } from './store/HubContext';
+import { getToken } from './lib/api';
 import Sidebar from './components/Sidebar';
+import Login from './components/Login';
 import TopBar from './components/TopBar';
 import KpiLobby from './components/KpiLobby';
 import ViewSwitcher from './components/ViewSwitcher';
@@ -21,6 +24,8 @@ const PORTFOLIO_VIEWS = new Set(['list', 'timeline', 'board', 'dashboard']);
 
 export default function App() {
   const { state } = useHub();
+  const [authed, setAuthed] = useState(!!getToken());
+  if (!authed) return <Login onLogin={() => setAuthed(true)} />;
   const isPortfolioView = PORTFOLIO_VIEWS.has(state.view);
 
   return (

@@ -5,6 +5,7 @@ Read this together with PROJECT_CONTEXT.md. New chats: "use repo hormar0/thehub,
 ## Session rules (user preferences)
 - MERGE: PR #2 (Vite/React redesign) was merged INTO PR #1 under `ui/`. One app now: Python backend (app/, port 8080) + React UI (ui/). Dev: `cd ui && npm run dev` (proxies /api to 8080). Production: `cd ui && npm run build` then server.py serves ui/dist on 8080. The redesign's views still use seed data (src/data/seed.ts + store) — wiring them to the real API via ui/src/lib/api.ts is the next task. PR #2 branch can be closed.
 - VERSIONING: every meaningful shipped change gets a git tag `v0.1`, `v0.2`, … pushed to origin. Current: v0.1.
+- EXACT TEST ROUTINE: run `cd app && python3 test_hub.py` — boots its own server on :8099, runs 33 checks (auth, scoping, CRUD, history, all GET endpoints, 8h save), prints TOTAL/FAILS, exits non-zero on failure. ALWAYS run this before claiming anything works.
 - WORKING LOOP (anti-frustration rules):
   1. CONFIRM EVERY REQUEST as a BULLET POINT list (one bullet per item), and wait for the user's go-ahead when a request is ambiguous — do not guess.
   2. Do exactly what was asked, nothing extra (no unrequested fan-outs, theme changes, or refactors).

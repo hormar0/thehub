@@ -37,6 +37,7 @@ def get_db():
 
 def init_db():
     db = get_db()
+    db = get_db()
     db.executescript(SCHEMA)
     tcols = [r[1] for r in db.execute("PRAGMA table_info(time_entries)")]
     if "note" not in tcols:
@@ -70,6 +71,23 @@ def init_db():
     if tcols and "day" not in tcols:
         db.execute("ALTER TABLE time_entries ADD COLUMN day TEXT NOT NULL DEFAULT ''")
     seed(db)
+    db.execute("CREATE TABLE IF NOT EXISTS programs (id TEXT PRIMARY KEY, name TEXT NOT NULL)")
+    pcols = [r[1] for r in db.execute("PRAGMA table_info(projects)")]
+    if "program_id" not in pcols:
+        db.execute("ALTER TABLE projects ADD COLUMN program_id TEXT NOT NULL DEFAULT 'PRG-01'")
+    db.execute("INSERT OR IGNORE INTO programs VALUES ('PRG-01', 'Core Transformation Program')")
+    db.execute("CREATE TABLE IF NOT EXISTS sessions (token TEXT PRIMARY KEY, username TEXT NOT NULL, created TEXT NOT NULL)")
+    db.execute("CREATE TABLE IF NOT EXISTS time_report_history (id INTEGER PRIMARY KEY AUTOINCREMENT, report_id TEXT NOT NULL, old_status TEXT, new_status TEXT, changed_by TEXT, at TEXT NOT NULL)")
+    db.execute("CREATE TABLE IF NOT EXISTS time_reports (id TEXT PRIMARY KEY, owner TEXT NOT NULL, project_id TEXT NOT NULL DEFAULT '', period_start TEXT NOT NULL, period_end TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'draft', created TEXT NOT NULL)")
+    ucols = [r[1] for r in db.execute("PRAGMA table_info(users)")]
+    if "password" not in ucols:
+        db.execute("ALTER TABLE users ADD COLUMN password TEXT NOT NULL DEFAULT 'hub123'")
+    if "role" not in ucols:
+        db.execute("ALTER TABLE users ADD COLUMN role TEXT NOT NULL DEFAULT 'user'")
+    db.execute("UPDATE users SET role='admin' WHERE username IN ('areinhart','admin')")
+    db.execute("INSERT OR IGNORE INTO time_reports VALUES ('TR-SEED1','areinhart','PRJ-V1','2026-11-01','2026-11-30','approved',datetime('now'))")
+    db.execute("INSERT OR IGNORE INTO time_reports VALUES ('TR-SEED2','areinhart','PRJ-V1','2026-12-01','2026-12-31','draft',datetime('now'))")
+
     seed_columns(db)
     # migrate program phases to the standard five on every start (existing DBs keep old rows otherwise)
     db.executemany("INSERT OR REPLACE INTO program_phases VALUES (?,?,?,?,?)", [
@@ -599,6 +617,15 @@ class Handler(BaseHTTPRequestHandler):
     def log_message(self, *args):
         pass
 
+    def _user(self):
+        tok = self.headers.get("X-Auth-Token", "")
+        if not tok: return None
+        d = get_db()
+        try:
+            return d.execute("SELECT u.username, u.name, u.role FROM sessions s JOIN users u ON u.username=s.username WHERE s.token=?", (tok,)).fetchone()
+        finally:
+            d.close()
+
     def _send(self, code, body, content_type="application/json"):
         if isinstance(body, bytes):
             data = body
@@ -679,8 +706,33 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(200, rows(db.execute("SELECT * FROM kanban_columns ORDER BY position")))
             if path == "/api/modules":
                 return self._send(200, rows(db.execute("SELECT * FROM app_modules ORDER BY label")))
+            if path == "/api/me":
+                u = self._user()
+                if not u: return self._send(401, {"error": "Not logged in"})
+                return self._send(200, {"username": u["username"], "name": u["name"], "role": u["role"]})
+            if path == "/api/timereports":
+                me = self._user()
+                if not me: return self._send(401, {"error": "Not logged in"})
+                q = "SELECT r.*, COALESCE(p.name, pg.name, r.project_id) AS project_name FROM time_reports r LEFT JOIN projects p ON p.id = r.project_id LEFT JOIN programs pg ON pg.id = r.project_id"
+                args = ()
+                if me["role"] != "admin":
+                    q += " WHERE r.owner=?"; args = (me["username"],)
+                q += " ORDER BY r.period_start DESC"
+                return self._send(200, rows(db.execute(q, args)))
+            if path == "/api/timereports/history":
+                me = self._user()
+                if not me: return self._send(401, {"error": "Not logged in"})
+                rid = self.path.split("report_id=")[-1].split("&")[0] if "report_id=" in self.path else ""
+                return self._send(200, rows(db.execute("SELECT * FROM time_report_history WHERE report_id=? ORDER BY at DESC", (rid,))))
             if path == "/api/timereport":
-                entries = rows(db.execute("SELECT t.*, d.title AS deliverable_title, d.gate_id FROM time_entries t LEFT JOIN deliverables d ON d.id = t.deliverable_id ORDER BY t.week, t.day, t.owner"))
+                me = self._user()
+                if not me: return self._send(401, {"error": "Not logged in"})
+                q = "SELECT t.*, d.title AS deliverable_title, d.gate_id FROM time_entries t LEFT JOIN deliverables d ON d.id = t.deliverable_id"
+                args = ()
+                if me["role"] != "admin":
+                    q += " WHERE t.owner=?"; args = (me["username"],)
+                q += " ORDER BY t.week, t.day, t.owner"
+                entries = rows(db.execute(q, args))
                 wstat = rows(db.execute("SELECT * FROM week_status"))
                 by_owner = {}
                 for e in entries:
@@ -900,18 +952,7 @@ class Handler(BaseHTTPRequestHandler):
                 db.execute("DELETE FROM expenses WHERE id=?", (body.get("id"),))
                 db.commit()
                 return self._send(200, {"ok": True})
-            if path == "/api/timereports/add":
-                dup = db.execute("SELECT id FROM time_reports WHERE owner=? AND project_id=? AND period_start=?", (body.get("owner"), body.get("project_id", ""), body.get("period_start"))).fetchone()
-                if dup:
-                    return self._send(400, {"error": "A time report already exists for this month and contract", "id": dup["id"]})
-                rid = "TR-" + uuid.uuid4().hex[:6].upper()
-                db.execute("INSERT INTO time_reports VALUES (?,?,?,?,?,?,?)",
-                           (rid, body.get("owner"), body.get("project_id", ""), body.get("period_start"), body.get("period_end"), body.get("status", "draft"), body.get("comment", "")))
-                db.commit()
-                return self._send(200, {"ok": True, "id": rid})
-            if path == "/api/timereports/status":
-                db.execute("UPDATE time_reports SET status=?, comment=? WHERE id=?", (body.get("status"), body.get("comment", ""), body.get("id")))
-                db.commit()
+
                 return self._send(200, {"ok": True})
             if path == "/api/programs/add":
                 pid = "PRG-" + uuid.uuid4().hex[:4].upper()
@@ -1143,6 +1184,37 @@ class Handler(BaseHTTPRequestHandler):
                 db.execute("UPDATE app_modules SET enabled=? WHERE name=?", (enabled, name))
                 db.commit()
                 return self._send(200, {"ok": True, "name": name, "enabled": enabled})
+            if path == "/api/login":
+                u = db.execute("SELECT username, name, role FROM users WHERE username=? AND password=?", (body.get("username",""), body.get("password",""))).fetchone()
+                if not u: return self._send(401, {"error": "Invalid username or password"})
+                tok = uuid.uuid4().hex
+                db.execute("INSERT INTO sessions VALUES (?,?,?)", (tok, u["username"], datetime.utcnow().isoformat()))
+                db.commit()
+                return self._send(200, {"token": tok, "username": u["username"], "name": u["name"], "role": u["role"]})
+            if path == "/api/logout":
+                db.execute("DELETE FROM sessions WHERE token=?", (self.headers.get("X-Auth-Token",""),))
+                db.commit(); return self._send(200, {"ok": True})
+            if path == "/api/timereports/add":
+                me = self._user()
+                if not me: return self._send(401, {"error": "Not logged in"})
+                ps = body.get("period_start"); pe = body.get("period_end")
+                dup = db.execute("SELECT id FROM time_reports WHERE owner=? AND project_id=? AND period_start=?", (body.get("owner") or me["username"], body.get("project_id",""), ps)).fetchone()
+                if dup: return self._send(400, {"error": "A time report already exists for this month and contract", "id": dup["id"]})
+                rid = "TR-" + uuid.uuid4().hex[:6].upper()
+                db.execute("INSERT INTO time_reports VALUES (?,?,?,?,?,?,?)", (rid, body.get("owner") or me["username"], body.get("project_id",""), ps, pe, "draft", datetime.utcnow().isoformat()))
+                db.execute("INSERT INTO time_report_history (report_id, old_status, new_status, changed_by, at) VALUES (?,?,?,?,?)", (rid, None, "draft", me["username"], datetime.utcnow().isoformat()))
+                db.commit(); return self._send(200, {"ok": True, "id": rid})
+            if path == "/api/timereports/status":
+                me = self._user()
+                if not me: return self._send(401, {"error": "Not logged in"})
+                old = db.execute("SELECT status FROM time_reports WHERE id=?", (body.get("id"),)).fetchone()
+                if not old: return self._send(404, {"error": "not found"})
+                db.execute("INSERT INTO time_report_history (report_id, old_status, new_status, changed_by, at) VALUES (?,?,?,?,?)", (body.get("id"), old["status"], body.get("status"), me["username"], datetime.utcnow().isoformat()))
+                db.execute("UPDATE time_reports SET status=? WHERE id=?", (body.get("status"), body.get("id")))
+                db.commit(); return self._send(200, {"ok": True})
+            if path == "/api/timereports/delete":
+                db.execute("DELETE FROM time_reports WHERE id=?", (body.get("id"),))
+                db.commit(); return self._send(200, {"ok": True})
             if path == "/api/timereport/add":
                 tid = 'TE-' + uuid.uuid4().hex[:8].upper()
                 day = body.get("day") or ""

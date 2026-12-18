@@ -13,3 +13,5 @@ logs/
 app/milestonehub.db
 app/server.log
 ui/node_modules/
+
+app/test_hub.py

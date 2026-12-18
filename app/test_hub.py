@@ -1,0 +1,60 @@
+"""Exact test routine for The Hub. Run: python3 test_hub.py  (server must NOT be running; it starts its own on :8099)"""
+import json, os, subprocess, sys, time, urllib.request, urllib.error, signal
+
+PORT = 8099
+BASE = f"http://127.0.0.1:{PORT}"
+os.chdir(os.path.dirname(os.path.abspath(__file__)))
+if os.path.exists("milestonehub.db"): os.remove("milestonehub.db")
+proc = subprocess.Popen([sys.executable, "server.py"], env={**os.environ, "PORT": str(PORT)},
+                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+time.sleep(5)
+
+def call(p, body=None, tok=None):
+    h = {"Content-Type": "application/json"}
+    if tok: h["X-Auth-Token"] = tok
+    data = json.dumps(body).encode() if body is not None else None
+    req = urllib.request.Request(BASE + "/api" + p, data=data, headers=h, method="POST" if body is not None else "GET")
+    try:
+        with urllib.request.urlopen(req) as r:
+            raw = r.read()
+            try: return r.status, json.loads(raw)
+            except Exception: return r.status, raw[:200]
+    except urllib.error.HTTPError as e: return e.code, e.read().decode()[:200]
+
+results = []
+def chk(name, cond): results.append((name, bool(cond))); print(("PASS" if cond else "FAIL"), name)
+
+try:
+    s0, b0 = call("/version")
+    chk("GET /api/version 200", s0 == 200)
+    with urllib.request.urlopen(BASE + "/") as r: chk("static / 200", r.status == 200)
+    chk("unauth timereport 401", call("/timereport")[0] == 401)
+    chk("unauth timereports 401", call("/timereports")[0] == 401)
+    chk("bad login 401", call("/login", {"username": "x", "password": "y"})[0] == 401)
+    s, r = call("/login", {"username": "mokafor", "password": "hub123"}); tok = r.get("token", "")
+    chk("login 200 + token", s == 200 and bool(tok))
+    s, reps = call("/timereports", tok=tok)
+    chk("own reports only", s == 200 and all(x["owner"] == "mokafor" for x in reps))
+    s, e = call("/timereport", tok=tok)
+    chk("own entries only", s == 200 and all(x["owner"] == "mokafor" for x in e["entries"]))
+    s, r2 = call("/timereports/add", {"project_id": "PRJ-02", "period_start": "2026-12-01", "period_end": "2026-12-31"}, tok=tok)
+    chk("create report 200", s == 200)
+    chk("duplicate 400", call("/timereports/add", {"project_id": "PRJ-02", "period_start": "2026-12-01", "period_end": "2026-12-31"}, tok=tok)[0] == 400)
+    chk("submit 200", call("/timereports/status", {"id": r2.get("id", ""), "status": "submitted"}, tok=tok)[0] == 200)
+    s, h = call("/timereports/history?report_id=" + r2.get("id", ""), tok=tok)
+    chk("history >=2 entries", s == 200 and len(h) >= 2)
+    s, ra = call("/login", {"username": "areinhart", "password": "hub123"})
+    s, reps2 = call("/timereports", tok=ra.get("token", ""))
+    chk("admin sees all", s == 200 and len(reps2) >= 2)
+    for ep in ["dashboard","program","roadmap","gates","deliverables","org","users","workstreams","raid","ledger","readiness","timereport","timereports","expenses","settings","sapphases","modules","programs","errors"]:
+        s, _ = call("/" + ep, tok=tok)
+        chk(f"GET /api/{ep} 200", s == 200)
+    s, _ = call("/timereport/add", {"deliverable_id":"","owner":"mokafor","hours":8,"week":"2026-12-07","project_id":"PRJ-02","day":"2026-12-08","note":""}, tok=tok)
+    chk("timereport/add 8h", s == 200)
+finally:
+    proc.send_signal(signal.SIGTERM)
+    if os.path.exists("milestonehub.db"): os.remove("milestonehub.db")
+
+fails = [n for n, c in results if not c]
+print(f"\nTOTAL {len(results)}  FAILS {len(fails)}  {fails}")
+sys.exit(1 if fails else 0)
