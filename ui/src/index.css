@@ -36,3 +36,55 @@ input[type='date']::-webkit-calendar-picker-indicator {
   cursor: pointer;
   opacity: 0.55;
 }
+
+/* ===== SAP (Fiori) look & feel over liquid glass ===== */
+body {
+  background: #ebebeb !important;
+  background-image:
+    radial-gradient(900px 500px at 85% -10%, rgba(10, 110, 209, .10), transparent 60%),
+    radial-gradient(700px 500px at -10% 110%, rgba(10, 110, 209, .07), transparent 55%) !important;
+  color: #32363a !important;
+}
+.text-slate-800, .text-slate-700 { color: #32363a !important; }
+.text-slate-600, .text-slate-500 { color: #6a6d70 !important; }
+.text-slate-400 { color: #8a8d91 !important; }
+.bg-white, .bg-card {
+  background: rgba(255, 255, 255, 0.72) !important;
+  backdrop-filter: blur(16px) saturate(1.4) !important;
+  -webkit-backdrop-filter: blur(16px) saturate(1.4) !important;
+  border: 1px solid rgba(255, 255, 255, 0.65) !important;
+  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.06) !important;
+}
+.bg-navy, .bg-navy-deep {
+  background: linear-gradient(180deg, #0a6ed1, #075bb0) !important;
+}
+.bg-navy .text-white, .text-navy { color: #ffffff !important; }
+.text-navy { color: #0a6ed1 !important; }
+.text-navy-deep { color: #074a8f !important; }
+button.bg-navy, .bg-navy button { color: #fff !important; }
+.bg-navy.text-white { color: #fff !important; }
+.border-slate-200, .border-line { border-color: #d9d9d9 !important; }
+.border-slate-100 { border-color: #ebebeb !important; }
+.bg-slate-50, .bg-slate-100\/70, .bg-slate-100 { background: rgba(255, 255, 255, 0.5) !important; }
+.bg-slate-50\/60 { background: rgba(247, 247, 247, 0.6) !important; }
+.hover\:bg-slate-50:hover { background: rgba(10, 110, 209, 0.06) !important; }
+input, select, textarea {
+  background: rgba(255, 255, 255, 0.85) !important;
+  border-color: #bfbfbf !important;
+  color: #32363a !important;
+}
+input:focus, select:focus, textarea:focus { border-color: #0a6ed1 !important; outline: none; box-shadow: 0 0 0 1px #0a6ed1 !important; }
+.bg-amber-400 { background: #f0ab00 !important; }   /* SAP warning yellow */
+.text-amber-950 { color: #32363a !important; }
+.bg-amber-100 { background: #fef0d3 !important; }
+.text-amber-800 { color: #974c00 !important; }
+.bg-emerald-100 { background: #d5f2e3 !important; }
+.text-emerald-700, .text-emerald-600, .text-emerald-400 { color: #107e3e !important; }
+.bg-rose-50 { background: #fbeaea !important; }
+.text-rose-700, .text-rose-600 { color: #bb1b1b !important; }
+.text-blue-600 { color: #0a6ed1 !important; }
+.text-champagne { color: #0a6ed1 !important; }
+.border-\[\#C5A059\]\/60, .bg-\[\#C5A059\]\/20, .text-\[\#C5A059\] {
+  border-color: #0a6ed1 !important; background: rgba(10, 110, 209, .12) !important; color: #0a6ed1 !important;
+}
+::-webkit-scrollbar-thumb { background: #c9c9c9 !important; border-color: #ebebeb !important; }
