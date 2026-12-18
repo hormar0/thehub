@@ -35,6 +35,34 @@ def get_db():
     return db
 
 
+
+def send_mail(db, to, subject, body_text):
+    """Send via configured SMTP (app_settings: smtp_host, smtp_port, smtp_user, smtp_password, smtp_from, smtp_tls). Fallback: mail_outbox.log"""
+    cfg = {r["key"]: r["value"] for r in db.execute("SELECT key, value FROM app_settings")}
+    host = cfg.get("smtp_host", "").strip()
+    frm = cfg.get("smtp_from") or "thehub@localhost"
+    if not host:
+        path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "mail_outbox.log")
+        with open(path, "a") as f:
+            f.write(f"To: {to}\nFrom: {frm}\nSubject: {subject}\n\n{body_text}\n---\n")
+        return "outbox"
+    import smtplib
+    from email.message import EmailMessage
+    msg = EmailMessage()
+    msg["To"], msg["From"], msg["Subject"] = to, frm, subject
+    msg.set_content(body_text)
+    port = int(cfg.get("smtp_port") or 587)
+    if cfg.get("smtp_tls", "1") == "1":
+        srv = smtplib.SMTP(host, port, timeout=15)
+        srv.starttls()
+    else:
+        srv = smtplib.SMTP_SSL(host, port, timeout=15)
+    if cfg.get("smtp_user"):
+        srv.login(cfg["smtp_user"], cfg.get("smtp_password", ""))
+    srv.send_message(msg)
+    srv.quit()
+    return "smtp"
+
 def init_db():
     db = get_db()
     db = get_db()
@@ -1239,10 +1267,9 @@ async function go(){const m=document.getElementById('m');m.className='';
                 to = u["email"] or f"{un}@example.com"
                 body_txt = (f"Hello {u['name'] or un},\n\nReset your The Hub password:\n{link}\n\n"
                             "The link is valid for 1 hour. If you did not request this, ignore this email.\n\n— The Hub")
-                with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "mail_outbox.log"), "a") as f:
-                    f.write(f"To: {to}\nSubject: The Hub — password reset\n\n{body_txt}\n---\n")
-                log_error(db, "INFO", "mail", None, f"password reset mail queued to {to}: {link}")
-                return self._send(200, {"ok": True, "message": f"Reset link sent to {to}"})
+                via = send_mail(db, to, "The Hub — password reset", body_txt)
+                log_error(db, "INFO", "mail", None, f"password reset mail to {to} via {via}: {link}")
+                return self._send(200, {"ok": True, "message": f"Reset link sent to {to}" + (" (SMTP)" if via == "smtp" else " (outbox: no SMTP configured)")})
             if path == "/api/reset/validate":
                 tok = body.get("token", "")
                 r = db.execute("SELECT username, expires, used FROM password_resets WHERE token=?", (tok,)).fetchone()
@@ -1261,6 +1288,12 @@ async function go(){const m=document.getElementById('m');m.className='';
                 db.execute("UPDATE password_resets SET used='1' WHERE token=?", (tok,))
                 db.commit()
                 return self._send(200, {"ok": True, "message": "Password updated. You can sign in now."})
+            if path == "/api/mail/test":
+                me = self._user()
+                if not me: return self._send(401, {"error": "Not logged in"})
+                to = body.get("to") or "test@localhost"
+                via = send_mail(db, to, "The Hub — SMTP test", "SMTP works. — The Hub")
+                return self._send(200, {"ok": True, "via": via})
             if path == "/api/logout":
                 db.execute("DELETE FROM sessions WHERE token=?", (self.headers.get("X-Auth-Token",""),))
                 db.commit(); return self._send(200, {"ok": True})

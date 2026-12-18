@@ -51,6 +51,8 @@ try:
         chk(f"GET /api/{ep} 200", s == 200)
     s, _ = call("/timereport/add", {"deliverable_id":"","owner":"mokafor","hours":8,"week":"2026-12-07","project_id":"PRJ-02","day":"2026-12-08","note":""}, tok=tok)
     chk("timereport/add 8h", s == 200)
+    chk("mail/test (outbox fallback)", call("/mail/test", {"to": "t@localhost"}, tok=tok)[1].get("via") == "outbox")
+    call("/settings/set", {"key": "smtp_host", "value": ""}, tok=tok)
     s, r3 = call("/register", {"username": "newuser1", "password": "secret1", "name": "New User"}, tok=tok)
     chk("register 200 + token", s == 200 and bool(r3.get("token")))
     chk("register duplicate 409", call("/register", {"username": "newuser1", "password": "secret1"})[0] == 409)
