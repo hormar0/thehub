@@ -3,6 +3,10 @@ import { api, setToken } from '../lib/api';
 import { Card, inputCls } from './ui';
 
 export default function Login({ onLogin }: { onLogin: () => void }) {
+  const [mode, setMode] = useState<'login' | 'register' | 'forgot'>('login');
+  const [name, setName] = useState('');
+  const [email, setEmail] = useState('');
+  const [tempPw, setTempPw] = useState('');
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
   const [err, setErr] = useState('');
@@ -10,11 +14,18 @@ export default function Login({ onLogin }: { onLogin: () => void }) {
   const submit = async () => {
     setBusy(true); setErr('');
     try {
-      const r = await api<any>('/login', 'POST', { username, password });
-      setToken(r.token);
-      onLogin();
+      if (mode === 'login') {
+        const r = await api<any>('/login', 'POST', { username, password });
+        setToken(r.token); onLogin();
+      } else if (mode === 'register') {
+        const r = await api<any>('/register', 'POST', { username, password, name, email });
+        setToken(r.token); onLogin();
+      } else {
+        const r = await api<any>('/forgot', 'POST', { username });
+        setTempPw(r.temp_password);
+      }
     } catch (e) {
-      setErr('Invalid username or password');
+      setErr(String(e).replace(/^Error: /, ''));
     } finally { setBusy(false); }
   };
   return (
@@ -27,14 +38,28 @@ export default function Login({ onLogin }: { onLogin: () => void }) {
             <div className="text-[11px] font-medium text-champagne">The Milestone Hub</div>
           </div>
         </div>
-        <div className="mb-3 text-sm font-bold text-navy">Sign in</div>
-        <input value={username} onChange={(e) => setUsername(e.target.value)} placeholder="Username" className={inputCls + ' mb-2 w-full py-2 text-sm'} autoFocus />
-        <input type="password" value={password} onChange={(e) => setPassword(e.target.value)} placeholder="Password"
-          onKeyDown={(e) => e.key === 'Enter' && submit()} className={inputCls + ' mb-2 w-full py-2 text-sm'} />
+        <div className="mb-3 flex items-center">
+        <div className="text-sm font-bold text-navy">{mode === 'login' ? 'Sign in' : mode === 'register' ? 'Create account' : 'Forgot password'}</div>
+        <span className="flex-1" />
+        {mode !== 'login' && <button onClick={() => { setMode('login'); setErr(''); setTempPw(''); }} className="text-[11px] font-semibold text-blue-600 hover:underline">← Back to sign in</button>}
+      </div>
+        {mode === 'register' && <input value={name} onChange={(e) => setName(e.target.value)} placeholder="Full name" className={inputCls + ' mb-2 w-full py-2 text-sm'} autoFocus />}
+        {mode === 'register' && <input value={email} onChange={(e) => setEmail(e.target.value)} placeholder="Email" className={inputCls + ' mb-2 w-full py-2 text-sm'} />}
+        <input value={username} onChange={(e) => setUsername(e.target.value)} placeholder="Username" className={inputCls + ' mb-2 w-full py-2 text-sm'} autoFocus={mode !== 'register'} />
+        {mode !== 'forgot' && <input type="password" value={password} onChange={(e) => setPassword(e.target.value)} placeholder="Password"
+          onKeyDown={(e) => e.key === 'Enter' && submit()} className={inputCls + ' mb-2 w-full py-2 text-sm'} />}
+        {mode === 'forgot' && !tempPw && <div className="mb-2 text-[11px] text-slate-500">Enter your username — a new temporary password will be issued.</div>}
+        {tempPw && <div className="mb-2 rounded bg-emerald-50 px-2 py-1.5 text-[11px] font-semibold text-emerald-700">New password: <span className="font-mono">{tempPw}</span> — use it to sign in.</div>}
         {err && <div className="mb-2 text-xs font-semibold text-rose-600">{err}</div>}
-        <button onClick={submit} disabled={busy || !username} className="w-full rounded-lg bg-navy py-2 text-sm font-semibold text-white hover:bg-navy-deep disabled:opacity-40">
-          {busy ? 'Signing in…' : 'Sign in'}
+        <button onClick={submit} disabled={busy || !username || (mode !== 'forgot' && !password)} className="w-full rounded-lg bg-navy py-2 text-sm font-semibold text-white hover:bg-navy-deep disabled:opacity-40">
+          {busy ? '…' : mode === 'login' ? 'Sign in' : mode === 'register' ? 'Create account' : 'Reset password'}
         </button>
+        {mode === 'login' && (
+          <div className="mt-3 flex justify-between text-[11px] font-semibold">
+            <button onClick={() => setMode('register')} className="text-blue-600 hover:underline">Create account</button>
+            <button onClick={() => setMode('forgot')} className="text-blue-600 hover:underline">Forgot password?</button>
+          </div>
+        )}
         <div className="mt-3 text-[10px] text-slate-400">Demo: any username from Settings → users, password <span className="font-mono">hub123</span></div>
       </Card>
     </div>

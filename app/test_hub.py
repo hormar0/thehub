@@ -51,6 +51,12 @@ try:
         chk(f"GET /api/{ep} 200", s == 200)
     s, _ = call("/timereport/add", {"deliverable_id":"","owner":"mokafor","hours":8,"week":"2026-12-07","project_id":"PRJ-02","day":"2026-12-08","note":""}, tok=tok)
     chk("timereport/add 8h", s == 200)
+    s, r3 = call("/register", {"username": "newuser1", "password": "secret1", "name": "New User"}, tok=tok)
+    chk("register 200 + token", s == 200 and bool(r3.get("token")))
+    chk("register duplicate 409", call("/register", {"username": "newuser1", "password": "secret1"})[0] == 409)
+    s, rf = call("/forgot", {"username": "mokafor"})
+    chk("forgot issues temp password", s == 200 and bool(rf.get("temp_password")))
+    chk("login with temp password", call("/login", {"username": "mokafor", "password": rf.get("temp_password", "")})[0] == 200)
 finally:
     proc.send_signal(signal.SIGTERM)
     if os.path.exists("milestonehub.db"): os.remove("milestonehub.db")

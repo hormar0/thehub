@@ -1191,6 +1191,30 @@ class Handler(BaseHTTPRequestHandler):
                 db.execute("INSERT INTO sessions VALUES (?,?,?)", (tok, u["username"], datetime.utcnow().isoformat()))
                 db.commit()
                 return self._send(200, {"token": tok, "username": u["username"], "name": u["name"], "role": u["role"]})
+            if path == "/api/register":
+                un = (body.get("username") or "").strip()
+                pw = body.get("password") or ""
+                name = body.get("name") or un
+                if not un or not pw or len(pw) < 4:
+                    return self._send(400, {"error": "Username and password (min 4 chars) required"})
+                if db.execute("SELECT 1 FROM users WHERE username=?", (un,)).fetchone():
+                    return self._send(409, {"error": "Username already taken"})
+                db.execute("INSERT INTO users (username, name, email, phone, project_id, skills, password, role) VALUES (?,?,?,?,?,?,?,?)",
+                           (un, name, body.get("email", ""), "", "", "", pw, "user"))
+                db.commit()
+                tok = uuid.uuid4().hex
+                db.execute("INSERT INTO sessions VALUES (?,?,?)", (tok, un, datetime.utcnow().isoformat()))
+                db.commit()
+                return self._send(200, {"token": tok, "username": un, "name": name, "role": "user"})
+            if path == "/api/forgot":
+                un = (body.get("username") or "").strip()
+                u = db.execute("SELECT username FROM users WHERE username=?", (un,)).fetchone()
+                if not u:
+                    return self._send(404, {"error": "Unknown username"})
+                temp = uuid.uuid4().hex[:8]
+                db.execute("UPDATE users SET password=? WHERE username=?", (temp, un))
+                db.commit()
+                return self._send(200, {"ok": True, "temp_password": temp, "note": "No mail server configured; this is your new password (demo mode)."})
             if path == "/api/logout":
                 db.execute("DELETE FROM sessions WHERE token=?", (self.headers.get("X-Auth-Token",""),))
                 db.commit(); return self._send(200, {"ok": True})
