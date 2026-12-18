@@ -77,6 +77,7 @@ def init_db():
         db.execute("ALTER TABLE projects ADD COLUMN program_id TEXT NOT NULL DEFAULT 'PRG-01'")
     db.execute("INSERT OR IGNORE INTO programs VALUES ('PRG-01', 'Core Transformation Program')")
     db.execute("CREATE TABLE IF NOT EXISTS sessions (token TEXT PRIMARY KEY, username TEXT NOT NULL, created TEXT NOT NULL)")
+    db.execute("CREATE TABLE IF NOT EXISTS password_resets (token TEXT PRIMARY KEY, username TEXT NOT NULL, expires TEXT NOT NULL, used TEXT NOT NULL DEFAULT '0')")
     db.execute("CREATE TABLE IF NOT EXISTS time_report_history (id INTEGER PRIMARY KEY AUTOINCREMENT, report_id TEXT NOT NULL, old_status TEXT, new_status TEXT, changed_by TEXT, at TEXT NOT NULL)")
     db.execute("CREATE TABLE IF NOT EXISTS time_reports (id TEXT PRIMARY KEY, owner TEXT NOT NULL, project_id TEXT NOT NULL DEFAULT '', period_start TEXT NOT NULL, period_end TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'draft', created TEXT NOT NULL)")
     ucols = [r[1] for r in db.execute("PRAGMA table_info(users)")]
@@ -616,6 +617,25 @@ fetch('/api/share/' + token).then(r => r.json()).then(res => {
 class Handler(BaseHTTPRequestHandler):
     def log_message(self, *args):
         pass
+
+    def _send_reset_page(self):
+        html = """<!doctype html><html><head><meta charset="utf-8"><title>The Hub — reset password</title>
+<style>body{font-family:Arial,sans-serif;background:#ebebeb;display:flex;align-items:center;justify-content:center;height:100vh;margin:0}
+.c{background:rgba(255,255,255,.8);backdrop-filter:blur(16px);border-radius:12px;padding:24px;width:320px;box-shadow:0 2px 10px rgba(0,0,0,.08)}
+input{width:100%;padding:8px;margin:6px 0;border:1px solid #bfbfbf;border-radius:6px;box-sizing:border-box}
+button{width:100%;padding:9px;background:#0a6ed1;color:#fff;border:0;border-radius:6px;font-weight:bold;cursor:pointer;margin-top:6px}
+.e{color:#bb1b1b;font-size:12px}.ok{color:#107e3e;font-size:12px}</style></head>
+<body><div class="c"><h3 style="margin:0 0 8px;color:#0a6ed1">The Hub — set a new password</h3>
+<div id="m"></div><input id="p" type="password" placeholder="New password (min 4 chars)"><button onclick="go()">Set password</button></div>
+<script>
+const t = new URLSearchParams(location.search).get('token');
+async function go(){const m=document.getElementById('m');m.className='';
+ const r=await fetch('/api/reset',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({token:t,password:document.getElementById('p').value})});
+ const j=await r.json();
+ if(r.ok){m.className='ok';m.textContent=j.message+' — go to / to sign in.';}
+ else{m.className='e';m.textContent=j.error;}}
+</script></body></html>"""
+        self._send(200, html, content_type="text/html")
 
     def _user(self):
         tok = self.headers.get("X-Auth-Token", "")
@@ -1208,13 +1228,39 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(200, {"token": tok, "username": un, "name": name, "role": "user"})
             if path == "/api/forgot":
                 un = (body.get("username") or "").strip()
-                u = db.execute("SELECT username FROM users WHERE username=?", (un,)).fetchone()
+                u = db.execute("SELECT username, email, name FROM users WHERE username=?", (un,)).fetchone()
                 if not u:
                     return self._send(404, {"error": "Unknown username"})
-                temp = uuid.uuid4().hex[:8]
-                db.execute("UPDATE users SET password=? WHERE username=?", (temp, un))
+                tok = uuid.uuid4().hex
+                exp = (datetime.utcnow() + timedelta(hours=1)).isoformat()
+                db.execute("INSERT INTO password_resets VALUES (?,?,?,?)", (tok, un, exp, "0"))
                 db.commit()
-                return self._send(200, {"ok": True, "temp_password": temp, "note": "No mail server configured; this is your new password (demo mode)."})
+                link = f"http://127.0.0.1:8080/reset?token={tok}"
+                to = u["email"] or f"{un}@example.com"
+                body_txt = (f"Hello {u['name'] or un},\n\nReset your The Hub password:\n{link}\n\n"
+                            "The link is valid for 1 hour. If you did not request this, ignore this email.\n\n— The Hub")
+                with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "mail_outbox.log"), "a") as f:
+                    f.write(f"To: {to}\nSubject: The Hub — password reset\n\n{body_txt}\n---\n")
+                log_error(db, "INFO", "mail", None, f"password reset mail queued to {to}: {link}")
+                return self._send(200, {"ok": True, "message": f"Reset link sent to {to}"})
+            if path == "/api/reset/validate":
+                tok = body.get("token", "")
+                r = db.execute("SELECT username, expires, used FROM password_resets WHERE token=?", (tok,)).fetchone()
+                if not r or r["used"] == "1" or r["expires"] < datetime.utcnow().isoformat():
+                    return self._send(400, {"error": "Invalid or expired link"})
+                return self._send(200, {"ok": True, "username": r["username"]})
+            if path == "/api/reset":
+                tok = body.get("token", "")
+                pw = body.get("password") or ""
+                if len(pw) < 4:
+                    return self._send(400, {"error": "Password must be at least 4 characters"})
+                r = db.execute("SELECT username, expires, used FROM password_resets WHERE token=?", (tok,)).fetchone()
+                if not r or r["used"] == "1" or r["expires"] < datetime.utcnow().isoformat():
+                    return self._send(400, {"error": "Invalid or expired link"})
+                db.execute("UPDATE users SET password=? WHERE username=?", (pw, r["username"]))
+                db.execute("UPDATE password_resets SET used='1' WHERE token=?", (tok,))
+                db.commit()
+                return self._send(200, {"ok": True, "message": "Password updated. You can sign in now."})
             if path == "/api/logout":
                 db.execute("DELETE FROM sessions WHERE token=?", (self.headers.get("X-Auth-Token",""),))
                 db.commit(); return self._send(200, {"ok": True})
@@ -1366,6 +1412,8 @@ class Handler(BaseHTTPRequestHandler):
                     return self._send(200, f.read(), "text/html")
         if path == "/" or path == "":
             path = "/index.html"
+        if path == "/reset":
+            return self._send_reset_page()
         if path.startswith("/report/"):
             return self._send(200, REPORT_PAGE, "text/html")
         if path.startswith("/share/"):

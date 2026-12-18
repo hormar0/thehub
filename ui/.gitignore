@@ -15,3 +15,4 @@ app/server.log
 ui/node_modules/
 
 app/test_hub.py
+app/mail_outbox.log

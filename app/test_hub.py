@@ -55,8 +55,17 @@ try:
     chk("register 200 + token", s == 200 and bool(r3.get("token")))
     chk("register duplicate 409", call("/register", {"username": "newuser1", "password": "secret1"})[0] == 409)
     s, rf = call("/forgot", {"username": "mokafor"})
-    chk("forgot issues temp password", s == 200 and bool(rf.get("temp_password")))
-    chk("login with temp password", call("/login", {"username": "mokafor", "password": rf.get("temp_password", "")})[0] == 200)
+    chk("forgot sends reset mail", s == 200 and 'Reset link sent' in rf.get('message',''))
+    import re as _re
+    mail = open('mail_outbox.log').read()
+    mt = _re.search(r'http://127.0.0.1:8099/reset\?token=([0-9a-f]+)', mail) or _re.search(r'token=([0-9a-f]+)', mail)
+    tok2 = mt.group(1) if mt else ''
+    chk('reset link in mail outbox', bool(tok2))
+    chk('reset/validate ok', call('/reset/validate', {'token': tok2})[0] == 200)
+    chk('reset sets new password', call('/reset', {'token': tok2, 'password': 'newpass123'})[0] == 200)
+    chk('login with new password', call('/login', {'username': 'mokafor', 'password': 'newpass123'})[0] == 200)
+    chk('reset token single-use', call('/reset', {'token': tok2, 'password': 'other99'})[0] == 400)
+    with urllib.request.urlopen(BASE + '/reset?token=' + tok2) as r: chk('/reset page 200', r.status == 200)
 finally:
     proc.send_signal(signal.SIGTERM)
     if os.path.exists("milestonehub.db"): os.remove("milestonehub.db")

@@ -22,7 +22,7 @@ export default function Login({ onLogin }: { onLogin: () => void }) {
         setToken(r.token); onLogin();
       } else {
         const r = await api<any>('/forgot', 'POST', { username });
-        setTempPw(r.temp_password);
+        setTempPw(r.message);
       }
     } catch (e) {
       setErr(String(e).replace(/^Error: /, ''));
@@ -49,7 +49,7 @@ export default function Login({ onLogin }: { onLogin: () => void }) {
         {mode !== 'forgot' && <input type="password" value={password} onChange={(e) => setPassword(e.target.value)} placeholder="Password"
           onKeyDown={(e) => e.key === 'Enter' && submit()} className={inputCls + ' mb-2 w-full py-2 text-sm'} />}
         {mode === 'forgot' && !tempPw && <div className="mb-2 text-[11px] text-slate-500">Enter your username — a new temporary password will be issued.</div>}
-        {tempPw && <div className="mb-2 rounded bg-emerald-50 px-2 py-1.5 text-[11px] font-semibold text-emerald-700">New password: <span className="font-mono">{tempPw}</span> — use it to sign in.</div>}
+        {tempPw && <div className="mb-2 rounded bg-emerald-50 px-2 py-1.5 text-[11px] font-semibold text-emerald-700">{tempPw} — the reset link is in the mail (demo: app/mail_outbox.log).</div>}
         {err && <div className="mb-2 text-xs font-semibold text-rose-600">{err}</div>}
         <button onClick={submit} disabled={busy || !username || (mode !== 'forgot' && !password)} className="w-full rounded-lg bg-navy py-2 text-sm font-semibold text-white hover:bg-navy-deep disabled:opacity-40">
           {busy ? '…' : mode === 'login' ? 'Sign in' : mode === 'register' ? 'Create account' : 'Reset password'}
