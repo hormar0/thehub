@@ -1302,7 +1302,7 @@ async function go(){const m=document.getElementById('m');m.className='';
                 me = self._user()
                 if not me: return self._send(401, {"error": "Not logged in"})
                 ps = body.get("period_start"); pe = body.get("period_end")
-                dup = db.execute("SELECT id FROM time_reports WHERE owner=? AND project_id=? AND period_start=?", (body.get("owner") or me["username"], body.get("project_id",""), ps)).fetchone()
+                dup = db.execute("SELECT id FROM time_reports WHERE owner=? AND project_id=? AND period_start=?", (me["username"], body.get("project_id",""), ps)).fetchone()
                 if dup: return self._send(400, {"error": "A time report already exists for this month and contract", "id": dup["id"]})
                 rid = "TR-" + uuid.uuid4().hex[:6].upper()
                 db.execute("INSERT INTO time_reports VALUES (?,?,?,?,?,?,?)", (rid, body.get("owner") or me["username"], body.get("project_id",""), ps, pe, "draft", datetime.utcnow().isoformat()))
