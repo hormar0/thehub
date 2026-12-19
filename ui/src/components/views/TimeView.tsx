@@ -170,9 +170,10 @@ function ReportDetail({ rid, onBack }: { rid: string; onBack: () => void }) {
   const load = () => api<any>('/timereport').then(d => setEntries(d.entries || [])).catch(() => {});
   useEffect(() => {
     api<any[]>('/timereports').then(rs => {
-      const r = rs.find(x => x.id === rid);
+      const r = (rs || []).find(x => x.id === rid);
+      if (!r) { setRep({ notFound: true, id: rid, period_start: '', period_end: '', owner: '', project_name: '' }); return; }
       setRep(r);
-      setWeekDate(prev => prev || r.period_start);
+      setWeekDate(prev => prev || r.period_start || '');
     }).catch(() => {});
     api<any>('/program').then(d => setProjects(d.projects || [])).catch(() => {});
     api<any[]>('/programs').then(setPrograms).catch(() => {});
@@ -180,7 +181,13 @@ function ReportDetail({ rid, onBack }: { rid: string; onBack: () => void }) {
     api<any[]>('/timereports/history?report_id=' + rid).then(setHistory).catch(() => {});
   }, [rid]);
   if (!rep) return <div className="text-sm text-slate-400">Loading report…</div>;
-  const monday = new Date(weekDate + 'T12:00');
+  if ((rep as any).notFound) return (
+    <div>
+      <button onClick={onBack} className="mb-2 text-sm font-semibold text-blue-600 hover:underline">← Back to Time Reports</button>
+      <Card className="p-6 text-sm text-slate-500">Report not found (it may belong to another user).</Card>
+    </div>
+  );
+  const monday = new Date((weekDate || new Date().toISOString().slice(0, 10)) + 'T12:00');
   const days: string[] = [];
   for (let d = 0; d < 7; d++) { const x = new Date(monday); x.setDate(monday.getDate() + d); days.push(x.toISOString().slice(0, 10)); }
   const todayISO = new Date().toISOString().slice(0, 10);
