@@ -88,3 +88,7 @@ input:focus, select:focus, textarea:focus { border-color: #0a6ed1 !important; ou
   border-color: #0a6ed1 !important; background: rgba(10, 110, 209, .12) !important; color: #0a6ed1 !important;
 }
 ::-webkit-scrollbar-thumb { background: #c9c9c9 !important; border-color: #ebebeb !important; }
+
+/* header + dropdown popups must stay opaque (never glass) */
+header[style], header { background: #ffffff !important; }
+.absolute.bg-white, [class*=absolute].bg-white { background: #ffffff !important; backdrop-filter: none !important; }

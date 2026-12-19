@@ -38,7 +38,10 @@ export default function TopBar() {
   useFocusSearch(searchRef);
 
   return (
-    <header className="z-30 flex h-[64px] shrink-0 flex-wrap items-center gap-3 border-b border-line bg-card px-5 py-2">
+    <header
+      className="z-30 flex min-h-[64px] shrink-0 flex-wrap items-center gap-x-3 gap-y-2 border-b border-line px-5 py-2"
+      style={{ background: '#ffffff', opacity: 1 }}
+    >
       <div className="mr-1 min-w-0">
         <div className="truncate text-[15px] font-bold text-navy">Portfolio Hub</div>
         <div className="truncate text-[11px] font-medium text-slate-400">The Milestone Hub · Project & Milestone Portfolio</div>
