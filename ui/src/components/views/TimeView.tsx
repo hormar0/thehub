@@ -216,7 +216,7 @@ function ReportDetail({ rid, onBack }: { rid: string; onBack: () => void }) {
       </h2>
       <div className="mb-2 text-xs text-slate-500">Draft report · {rep.period_start} → {rep.period_end} · {rep.id} · {rep.project_name}</div>
       <div className="mb-3 flex flex-wrap items-center gap-2">
-        {['Overview', 'Time Entries', 'History', 'VMS Migration'].map((t2) => (
+        {['Overview', 'Time Entries', 'History'].map((t2) => (
           <button key={t2} onClick={() => setTab(t2)} className={cn('rounded-t-lg border border-b-0 px-3 py-1.5 text-xs font-semibold', tab === t2 ? 'border-slate-300 bg-white text-navy' : 'border-transparent text-slate-400 hover:text-slate-600')}>{t2}</button>
         ))}
         <span className="flex-1" />
