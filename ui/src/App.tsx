@@ -15,6 +15,7 @@ import ModuleView from './components/ModuleView';
 import ProgramsSettings from './components/views/ProgramsSettings';
 import ProjectsView from './components/views/ProjectsView';
 import MailSettings from './components/views/MailSettings';
+import DecisionsView from './components/views/DecisionsView';
 import RoadmapView from './components/views/RoadmapView';
 import TimeView from './components/views/TimeView';
 import InitiativeDrawer from './components/InitiativeDrawer';
@@ -53,7 +54,7 @@ export default function App() {
             {state.view === 'projects' && <ProjectsView />}
             {state.view === 'work' && <ModuleView endpoint="/deliverables" title="Work register" columns={[{key:'id',label:'ID'},{key:'title',label:'Title'},{key:'state',label:'State'},{key:'owner',label:'Owner'},{key:'due_date',label:'Due'}]} />}
             {state.view === 'gates' && <ModuleView endpoint="/gates" title="Gates" columns={[{key:'id',label:'Gate'},{key:'name',label:'Name'},{key:'scheduled_date',label:'Date'},{key:'status',label:'Status'},{key:'chair',label:'Chair'}]} />}
-            {state.view === 'ledger' && <ModuleView endpoint="/ledger" title="Decisions & conditions" columns={[{key:'id',label:'ID'},{key:'title',label:'Title'},{key:'status',label:'Status'},{key:'owner',label:'Owner'}]} />}
+            {state.view === 'ledger' && <DecisionsView />}
             {state.view === 'raid' && <ModuleView endpoint="/raid" title="RAID" columns={[{key:'id',label:'ID'},{key:'type',label:'Type'},{key:'title',label:'Title'},{key:'severity',label:'Severity'},{key:'status',label:'Status'}]} />}
             {state.view === 'expenses' && <ModuleView endpoint="/expenses" title="Expenses" columns={[{key:'id',label:'ID'},{key:'date',label:'Date'},{key:'project_id',label:'Project'},{key:'category',label:'Category'},{key:'amount',label:'Amount'},{key:'description',label:'Description'}]} />}
             {state.view === 'readiness' && <ModuleView endpoint="/readiness" title="Readiness" columns={[{key:'gate_id',label:'Gate'},{key:'score',label:'Score'},{key:'band',label:'Band'},{key:'outcome',label:'Outcome'}]} />}

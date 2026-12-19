@@ -744,6 +744,8 @@ async function go(){const m=document.getElementById('m');m.className='';
                 return self._send(200, rows(db.execute("SELECT * FROM conditions ORDER BY due_date")))
             if path == "/api/decisions":
                 return self._send(200, rows(db.execute("SELECT * FROM decisions ORDER BY needed_by")))
+            if path == "/api/ledger":
+                return self._send(200, rows(db.execute("SELECT * FROM decisions ORDER BY raised_date DESC")))
             if path == "/api/raid":
                 return self._send(200, rows(db.execute("SELECT * FROM raid ORDER BY raised_date DESC")))
             if path == "/api/workstreams":
@@ -1319,6 +1321,27 @@ async function go(){const m=document.getElementById('m');m.className='';
                 db.commit(); return self._send(200, {"ok": True})
             if path == "/api/timereports/delete":
                 db.execute("DELETE FROM time_reports WHERE id=?", (body.get("id"),))
+                db.commit(); return self._send(200, {"ok": True})
+            if path == "/api/ledger/add":
+                me = self._user()
+                if not me: return self._send(401, {"error": "Not logged in"})
+                did = "DEC-" + uuid.uuid4().hex[:6].upper()
+                db.execute("INSERT INTO decisions (id, title, description, owner, raised_date, needed_by, status, blocks, decision, decided_date) VALUES (?,?,?,?,?,?,?,?,?,?)",
+                           (did, body.get("title", "New decision"), body.get("description", ""), body.get("owner") or me["username"],
+                            body.get("raised_date") or datetime.utcnow().date().isoformat(), body.get("needed_by", ""), body.get("status", "open"),
+                            body.get("blocks", ""), body.get("decision"), body.get("decided_date")))
+                db.commit(); return self._send(200, {"ok": True, "id": did})
+            if path == "/api/ledger/update":
+                me = self._user()
+                if not me: return self._send(401, {"error": "Not logged in"})
+                db.execute("UPDATE decisions SET title=?, description=?, owner=?, needed_by=?, status=?, blocks=?, decision=?, decided_date=? WHERE id=?",
+                           (body.get("title",""), body.get("description",""), body.get("owner",""), body.get("needed_by",""), body.get("status","open"),
+                            body.get("blocks",""), body.get("decision"), body.get("decided_date"), body.get("id")))
+                db.commit(); return self._send(200, {"ok": True})
+            if path == "/api/ledger/delete":
+                me = self._user()
+                if not me: return self._send(401, {"error": "Not logged in"})
+                db.execute("DELETE FROM decisions WHERE id=?", (body.get("id"),))
                 db.commit(); return self._send(200, {"ok": True})
             if path == "/api/timereport/add":
                 tid = 'TE-' + uuid.uuid4().hex[:8].upper()

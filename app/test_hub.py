@@ -54,6 +54,14 @@ try:
     s, r4 = call("/timereports/add", {"owner": "someoneelse", "project_id": "PRJ-09", "period_start": "2027-01-01", "period_end": "2027-01-31"}, tok=tok)
     s, reps3 = call("/timereports", tok=tok)
     chk("created report owned by session user & visible", s == 200 and any(x["id"] == r4.get("id") and x["owner"] == "mokafor" for x in reps3))
+    import urllib.request as _u
+    with _u.urlopen(_u.Request(BASE + "/api/ledger", headers={"X-Auth-Token": tok})) as _r:
+        _ct = _r.headers.get("Content-Type", ""); _lr = json.loads(_r.read())
+    chk("GET /api/ledger JSON 200", _ct == "application/json" and isinstance(_lr, list))
+    s, a = call("/ledger/add", {"title": "T"}, tok=tok)
+    chk("ledger/add", s == 200)
+    chk("ledger/update", call("/ledger/update", {"id": a["id"], "title": "T2", "status": "closed"}, tok=tok)[0] == 200)
+    chk("ledger/delete", call("/ledger/delete", {"id": a["id"]}, tok=tok)[0] == 200)
     chk("mail/test (outbox fallback)", call("/mail/test", {"to": "t@localhost"}, tok=tok)[1].get("via") == "outbox")
     call("/settings/set", {"key": "smtp_host", "value": ""}, tok=tok)
     s, r3 = call("/register", {"username": "newuser1", "password": "secret1", "name": "New User"}, tok=tok)

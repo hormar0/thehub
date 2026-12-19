@@ -9,6 +9,10 @@ export async function api<T>(path: string, method = 'GET', body?: unknown): Prom
     body: body !== undefined ? JSON.stringify(body) : undefined,
   });
   if (res.status === 401) { setToken(''); location.reload(); }
-  if (!res.ok) throw new Error(await res.text());
+  const ct = res.headers.get('Content-Type') || '';
+  if (!res.ok || !ct.includes('application/json')) {
+    const txt = await res.text().catch(() => '');
+    throw new Error(`API ${method} ${path} -> HTTP ${res.status} (${ct || 'no content-type'}): ${txt.slice(0, 120)}`);
+  }
   return res.json();
 }
