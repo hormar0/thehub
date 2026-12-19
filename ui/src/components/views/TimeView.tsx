@@ -246,20 +246,37 @@ function ReportDetail({ rid, onBack }: { rid: string; onBack: () => void }) {
         >Save and go to overview</button>
       </div>
       {tab === 'History' ? (
-        <Card className="p-4">
-          <div className="mb-2 text-sm font-bold text-navy">History</div>
-          <table className="w-full text-xs">
-            <thead><tr className="border-b border-slate-200 text-left text-[10px] uppercase text-slate-400"><th className="px-2 py-1">When</th><th className="px-2 py-1">From</th><th className="px-2 py-1">To</th><th className="px-2 py-1">By</th></tr></thead>
-            <tbody>{(history || []).map(h => (
-              <tr key={h.id} className="border-b border-slate-100">
-                <td className="px-2 py-1 tabular">{h.at?.replace('T', ' ').slice(0, 16)}</td>
-                <td className="px-2 py-1">{h.old_status || '—'}</td>
-                <td className="px-2 py-1 font-semibold">{h.new_status}</td>
-                <td className="px-2 py-1">{h.changed_by}</td>
-              </tr>
-            ))}</tbody>
+        <Card className="overflow-x-auto p-0">
+          <div className="border-b border-slate-200 px-4 py-2 text-sm font-bold text-navy">History</div>
+          <table className="w-full min-w-[760px] text-xs">
+            <thead><tr className="border-b border-slate-200 text-left text-[10px] uppercase text-slate-400">
+              {['When', 'Action', 'Item / Field', 'From', 'To', 'By'].map(h => <th key={h} className="px-3 py-2">{h}</th>)}
+            </tr></thead>
+            <tbody>
+              {(history || []).map(h => {
+                const legacy = !h.action;
+                const action = legacy
+                  ? (!h.old_status ? 'Created' : (h.old_status === h.new_status ? 'Saved' : 'Status changed'))
+                  : h.action;
+                const field = h.field || (legacy ? (h.old_status ? 'Status' : 'Report') : '—');
+                const from = h.old_status || (legacy ? 'New report' : '') || '—';
+                const to = h.new_status || '—';
+                const when = h.at ? new Date(h.at.replace(' ', 'T') + 'Z').toLocaleString('sv-SE', { year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' }) : '—';
+                return (
+                  <tr key={h.id} className="border-b border-slate-100">
+                    <td className="whitespace-nowrap px-3 py-2 tabular text-slate-500">{when}</td>
+                    <td className="px-3 py-2"><span className={cn('rounded-full px-2 py-0.5 text-[10px] font-semibold',
+                      action === 'Created' ? 'bg-blue-100 text-blue-700' : action === 'Status changed' ? 'bg-amber-100 text-amber-800' : action === 'Hours updated' ? 'bg-emerald-100 text-emerald-700' : 'bg-slate-100 text-slate-600')}>{action}</span></td>
+                    <td className="px-3 py-2">{field}</td>
+                    <td className="px-3 py-2 text-slate-400">{from}</td>
+                    <td className="px-3 py-2 font-bold text-navy">{to}</td>
+                    <td className="px-3 py-2">{h.changed_by || '—'}</td>
+                  </tr>
+                );
+              })}
+            </tbody>
           </table>
-          {!history?.length && <div className="mt-2 text-xs text-slate-400">No changes yet.</div>}
+          {!history?.length && <div className="px-4 py-6 text-center text-xs text-slate-400">No activity logged yet.</div>}
         </Card>
       ) : (
       <Card className="overflow-x-auto p-0">

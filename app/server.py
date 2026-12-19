@@ -63,6 +63,11 @@ def send_mail(db, to, subject, body_text):
     srv.quit()
     return "smtp"
 
+
+def log_history(db, report_id, action, field, old, new, by):
+    db.execute("INSERT INTO time_report_history (report_id, old_status, new_status, changed_by, at, action, field) VALUES (?,?,?,?,?,?,?)",
+               (report_id, old, new, by, datetime.utcnow().isoformat(), action, field))
+
 def init_db():
     db = get_db()
     db = get_db()
@@ -107,6 +112,11 @@ def init_db():
     db.execute("CREATE TABLE IF NOT EXISTS sessions (token TEXT PRIMARY KEY, username TEXT NOT NULL, created TEXT NOT NULL)")
     db.execute("CREATE TABLE IF NOT EXISTS password_resets (token TEXT PRIMARY KEY, username TEXT NOT NULL, expires TEXT NOT NULL, used TEXT NOT NULL DEFAULT '0')")
     db.execute("CREATE TABLE IF NOT EXISTS time_report_history (id INTEGER PRIMARY KEY AUTOINCREMENT, report_id TEXT NOT NULL, old_status TEXT, new_status TEXT, changed_by TEXT, at TEXT NOT NULL)")
+    hcols = [r[1] for r in db.execute("PRAGMA table_info(time_report_history)")]
+    if "action" not in hcols:
+        db.execute("ALTER TABLE time_report_history ADD COLUMN action TEXT NOT NULL DEFAULT 'Updated'")
+    if "field" not in hcols:
+        db.execute("ALTER TABLE time_report_history ADD COLUMN field TEXT NOT NULL DEFAULT ''")
     db.execute("CREATE TABLE IF NOT EXISTS time_reports (id TEXT PRIMARY KEY, owner TEXT NOT NULL, project_id TEXT NOT NULL DEFAULT '', period_start TEXT NOT NULL, period_end TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'draft', created TEXT NOT NULL)")
     ucols = [r[1] for r in db.execute("PRAGMA table_info(users)")]
     if "password" not in ucols:
@@ -1019,6 +1029,14 @@ async function go(){const m=document.getElementById('m');m.className='';
                 db.execute("UPDATE projects SET program_id=? WHERE id=?", (body.get("program_id"), body.get("project_id")))
                 db.commit(); return self._send(200, {"ok": True})
             if path == "/api/timereport/delete":
+                row = db.execute("SELECT owner, project_id, day, week, hours FROM time_entries WHERE id=?", (body.get("id"),)).fetchone()
+                if row:
+                    rep = db.execute("SELECT id FROM time_reports WHERE owner=? AND period_start<=? AND period_end>=? ORDER BY period_start DESC LIMIT 1", (row["owner"], row["day"] or row["week"], row["day"] or row["week"])).fetchone()
+                    if rep:
+                        log_history(db, rep["id"], "Hours updated", f"{row['project_id']} · {row['day'] or row['week']}", f"{row['hours']} h", "0 h", row["owner"])
+                        left = db.execute("SELECT COUNT(*) c FROM time_entries WHERE owner=? AND project_id=? AND id<>?", (row["owner"], row["project_id"], body.get("id"))).fetchone()["c"]
+                        if left == 0:
+                            log_history(db, rep["id"], "Project removed", "Project row", row["project_id"], "— none —", row["owner"])
                 db.execute("DELETE FROM time_entries WHERE id=?", (body.get("id"),))
                 db.commit()
                 return self._send(200, {"ok": True})
@@ -1309,14 +1327,14 @@ async function go(){const m=document.getElementById('m');m.className='';
                 if dup: return self._send(400, {"error": "A time report already exists for this month and contract", "id": dup["id"]})
                 rid = "TR-" + uuid.uuid4().hex[:6].upper()
                 db.execute("INSERT INTO time_reports VALUES (?,?,?,?,?,?,?)", (rid, owner, body.get("project_id",""), ps, pe, "draft", datetime.utcnow().isoformat()))
-                db.execute("INSERT INTO time_report_history (report_id, old_status, new_status, changed_by, at) VALUES (?,?,?,?,?)", (rid, None, "draft", me["username"], datetime.utcnow().isoformat()))
+                log_history(db, rid, "Created", "Report", "New report", "draft", me["username"])
                 db.commit(); return self._send(200, {"ok": True, "id": rid})
             if path == "/api/timereports/status":
                 me = self._user()
                 if not me: return self._send(401, {"error": "Not logged in"})
                 old = db.execute("SELECT status FROM time_reports WHERE id=?", (body.get("id"),)).fetchone()
                 if not old: return self._send(404, {"error": "not found"})
-                db.execute("INSERT INTO time_report_history (report_id, old_status, new_status, changed_by, at) VALUES (?,?,?,?,?)", (body.get("id"), old["status"], body.get("status"), me["username"], datetime.utcnow().isoformat()))
+                log_history(db, body.get("id"), "Status changed", "Status", old["status"], body.get("status"), me["username"])
                 db.execute("UPDATE time_reports SET status=? WHERE id=?", (body.get("status"), body.get("id")))
                 db.commit(); return self._send(200, {"ok": True})
             if path == "/api/timereports/delete":
@@ -1352,6 +1370,12 @@ async function go(){const m=document.getElementById('m');m.className='';
                     d0 = d0 - timedelta(days=(d0.weekday()))
                     week = d0.strftime("%Y-%m-%d")
                 db.execute("INSERT INTO time_entries VALUES (?,?,?,?,?,?,?,?)", (tid, body.get("deliverable_id") or None, body.get("owner"), float(body.get("hours", 0)), week, body.get("project_id", ""), day, body.get("note", "")))
+                rep = db.execute("SELECT id FROM time_reports WHERE owner=? AND period_start<=? AND period_end>=? ORDER BY period_start DESC LIMIT 1", (body.get("owner"), day or week, day or week)).fetchone()
+                if rep:
+                    log_history(db, rep["id"], "Hours updated", f"{body.get('project_id','?')} · {day or week}", "0 h", f"{float(body.get('hours',0))} h", body.get("owner"))
+                    had = db.execute("SELECT COUNT(*) c FROM time_entries WHERE owner=? AND project_id=? AND day BETWEEN (SELECT period_start FROM time_reports WHERE id=?) AND (SELECT period_end FROM time_reports WHERE id=?) AND id<>?", (body.get("owner"), body.get("project_id",""), rep["id"], rep["id"], tid)).fetchone()["c"]
+                    if had == 0:
+                        log_history(db, rep["id"], "Project added", "Project row", "— none —", body.get("project_id",""), body.get("owner"))
                 db.commit()
                 return self._send(200, {"ok": True, "id": tid})
             if path == "/api/program/phases/add":

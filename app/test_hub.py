@@ -43,6 +43,13 @@ try:
     chk("submit 200", call("/timereports/status", {"id": r2.get("id", ""), "status": "submitted"}, tok=tok)[0] == 200)
     s, h = call("/timereports/history?report_id=" + r2.get("id", ""), tok=tok)
     chk("history >=2 entries", s == 200 and len(h) >= 2)
+    s, _ = call("/timereport/add", {"deliverable_id":"","owner":"mokafor","hours":8,"week":"2026-12-07","project_id":"PRJ-02","day":"2026-12-08","note":""}, tok=tok)
+    s, h2 = call("/timereports/history?report_id=" + r2.get("id", ""), tok=tok)
+    acts = [x.get("action") for x in h2]
+    chk("audit: Created + Hours updated logged", "Created" in acts and "Hours updated" in acts)
+    s, r5 = call("/timereport/add", {"deliverable_id":"","owner":"mokafor","hours":3,"week":"2026-12-07","project_id":"PRJ-C1","day":"2026-12-09","note":""}, tok=tok)
+    s, h3 = call("/timereports/history?report_id=" + r2.get("id", ""), tok=tok)
+    chk("audit: Project added logged", any(x.get("action") == "Project added" for x in h3))
     s, ra = call("/login", {"username": "areinhart", "password": "hub123"})
     s, reps2 = call("/timereports", tok=ra.get("token", ""))
     chk("admin sees all", s == 200 and len(reps2) >= 2)
