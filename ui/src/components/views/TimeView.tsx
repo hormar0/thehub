@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { api } from '../../lib/api';
+import PeriodOverview from './PeriodOverview';
 import { Card, inputCls } from '../ui';
 import { cn } from '../../utils';
 
@@ -165,7 +166,7 @@ function ReportDetail({ rid, onBack }: { rid: string; onBack: () => void }) {
   const [newRow, setNewRow] = useState('');
   const [weekDate, setWeekDate] = useState<string>('');
   const [msg, setMsg] = useState('');
-  const [tab, setTab] = useState('Time Entries');
+  const [tab, setTab] = useState('Overview');
   const [history, setHistory] = useState<any[] | null>(null);
   const load = () => api<any>('/timereport').then(d => setEntries(d.entries || [])).catch(() => {});
   useEffect(() => {
@@ -191,6 +192,7 @@ function ReportDetail({ rid, onBack }: { rid: string; onBack: () => void }) {
   const days: string[] = [];
   for (let d = 0; d < 7; d++) { const x = new Date(monday); x.setDate(monday.getDate() + d); days.push(x.toISOString().slice(0, 10)); }
   const todayISO = new Date().toISOString().slice(0, 10);
+  const locked = rep.status !== 'draft';
   const inRep = entries.filter(e => e.owner === rep.owner && e.day && e.day >= rep.period_start && e.day <= rep.period_end);
   const cell = (rowId: string, day: string) => { const pid = rowId.startsWith('pg:') ? rowId.slice(3) : rowId; return inRep.filter(e => e.project_id === pid && e.day === day).reduce((s, e) => s + e.hours, 0); };
   const rowIds = Array.from(new Set([...inRep.map(e => e.project_id.startsWith('PRG-') ? 'pg:' + e.project_id : e.project_id), ...(newRow ? [newRow] : [])]));
@@ -214,7 +216,11 @@ function ReportDetail({ rid, onBack }: { rid: string; onBack: () => void }) {
       <h2 className="mb-1 text-lg font-bold text-navy">
         <button onClick={onBack} className="mr-2 text-sm font-semibold text-blue-600 hover:underline">← Back to Time Reports</button>
       </h2>
-      <div className="mb-2 text-xs text-slate-500">Draft report · {rep.period_start} → {rep.period_end} · {rep.id} · {rep.project_name}</div>
+      <div className="mb-2 flex flex-wrap items-center gap-2 text-xs text-slate-500">
+        <span>📅 {rep.period_start} → {rep.period_end}</span>
+        <span className={cn('rounded-full px-2 py-0.5 text-[10px] font-bold', rep.status === 'approved' ? 'bg-emerald-100 text-emerald-700' : rep.status === 'submitted' ? 'bg-amber-100 text-amber-800' : 'bg-slate-100 text-slate-600')}>{rep.status}</span>
+        <span>{rep.id} • {rep.project_name}</span>
+      </div>
       <div className="mb-3 flex flex-wrap items-center gap-2">
         {['Overview', 'Time Entries', 'History'].map((t2) => (
           <button key={t2} onClick={() => setTab(t2)} className={cn('rounded-t-lg border border-b-0 px-3 py-1.5 text-xs font-semibold', tab === t2 ? 'border-slate-300 bg-white text-navy' : 'border-transparent text-slate-400 hover:text-slate-600')}>{t2}</button>
@@ -245,7 +251,9 @@ function ReportDetail({ rid, onBack }: { rid: string; onBack: () => void }) {
           className="rounded-md bg-amber-400 px-3 py-1.5 text-xs font-bold text-amber-950 hover:bg-amber-300"
         >Save and go to overview</button>
       </div>
-      {tab === 'History' ? (
+      {tab === 'Overview' ? (
+        <PeriodOverview rep={rep} onSubmitted={load} />
+      ) : tab === 'History' ? (
         <Card className="overflow-x-auto p-0">
           <div className="border-b border-slate-200 px-4 py-2 text-sm font-bold text-navy">History</div>
           <table className="w-full min-w-[760px] text-xs">
@@ -308,7 +316,7 @@ function ReportDetail({ rid, onBack }: { rid: string; onBack: () => void }) {
                         <input
                           key={pid + d + h}
                           defaultValue={h ? fmtHm(h) : ''}
-                          inputMode="decimal"
+                          inputMode="decimal" disabled={locked}
                           placeholder="0h 0m"
                           onChange={(e) => saveCell(pid, d, e.target.value)}
                           onKeyDown={(e) => { if (e.key === 'Enter') (e.target as HTMLInputElement).blur(); }}

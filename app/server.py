@@ -87,6 +87,12 @@ def init_db():
     pcols3 = [r[1] for r in db.execute("PRAGMA table_info(projects)")]
     if "trend" not in pcols3:
         db.execute("ALTER TABLE projects ADD COLUMN trend TEXT NOT NULL DEFAULT 'stable'")
+    rcols = [r[1] for r in db.execute("PRAGMA table_info(time_reports)")]
+    for col, ddl in [("attachment_name", "ALTER TABLE time_reports ADD COLUMN attachment_name TEXT"),
+                     ("attachment_size", "ALTER TABLE time_reports ADD COLUMN attachment_size INTEGER"),
+                     ("attachment_data", "ALTER TABLE time_reports ADD COLUMN attachment_data TEXT")]:
+        if col not in rcols:
+            db.execute(ddl)
     db.execute("CREATE TABLE IF NOT EXISTS time_reports (id TEXT PRIMARY KEY, owner TEXT NOT NULL, project_id TEXT NOT NULL DEFAULT '', period_start TEXT NOT NULL, period_end TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'draft', comment TEXT NOT NULL DEFAULT '')")
     if db.execute("SELECT name FROM sqlite_master WHERE type='table' AND name='error_log'").fetchone():
         ecols = [r[1] for r in db.execute("PRAGMA table_info(error_log)")]
@@ -773,7 +779,7 @@ async function go(){const m=document.getElementById('m');m.className='';
             if path == "/api/timereports":
                 me = self._user()
                 if not me: return self._send(401, {"error": "Not logged in"})
-                q = "SELECT r.*, COALESCE(p.name, pg.name, r.project_id) AS project_name FROM time_reports r LEFT JOIN projects p ON p.id = r.project_id LEFT JOIN programs pg ON pg.id = r.project_id"
+                q = "SELECT r.id, r.owner, r.project_id, r.period_start, r.period_end, r.status, r.created, r.attachment_name, r.attachment_size, COALESCE(p.name, pg.name, r.project_id) AS project_name FROM time_reports r LEFT JOIN projects p ON p.id = r.project_id LEFT JOIN programs pg ON pg.id = r.project_id"
                 args = ()
                 if me["role"] != "admin":
                     q += " WHERE r.owner=?"; args = (me["username"],)
@@ -1336,6 +1342,17 @@ async function go(){const m=document.getElementById('m');m.className='';
                 if not old: return self._send(404, {"error": "not found"})
                 log_history(db, body.get("id"), "Status changed", "Status", old["status"], body.get("status"), me["username"])
                 db.execute("UPDATE time_reports SET status=? WHERE id=?", (body.get("status"), body.get("id")))
+                db.commit(); return self._send(200, {"ok": True})
+            if path == "/api/timereports/attachment":
+                me = self._user()
+                if not me: return self._send(401, {"error": "Not logged in"})
+                r = db.execute("SELECT status FROM time_reports WHERE id=?", (body.get("id"),)).fetchone()
+                if r and r["status"] != "draft":
+                    return self._send(409, {"error": "Report is locked (submitted/approved)"})
+                if body.get("remove"):
+                    db.execute("UPDATE time_reports SET attachment_name=NULL, attachment_size=NULL, attachment_data=NULL WHERE id=?", (body.get("id"),))
+                else:
+                    db.execute("UPDATE time_reports SET attachment_name=?, attachment_size=?, attachment_data=? WHERE id=?", (body.get("name"), body.get("size"), body.get("data"), body.get("id")))
                 db.commit(); return self._send(200, {"ok": True})
             if path == "/api/timereports/delete":
                 db.execute("DELETE FROM time_reports WHERE id=?", (body.get("id"),))
