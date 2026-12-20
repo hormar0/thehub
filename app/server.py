@@ -123,15 +123,15 @@ def init_db():
         db.execute("ALTER TABLE time_report_history ADD COLUMN action TEXT NOT NULL DEFAULT 'Updated'")
     if "field" not in hcols:
         db.execute("ALTER TABLE time_report_history ADD COLUMN field TEXT NOT NULL DEFAULT ''")
-    db.execute("CREATE TABLE IF NOT EXISTS time_reports (id TEXT PRIMARY KEY, owner TEXT NOT NULL, project_id TEXT NOT NULL DEFAULT '', period_start TEXT NOT NULL, period_end TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'draft', created TEXT NOT NULL)")
+    db.execute("CREATE TABLE IF NOT EXISTS time_reports (id TEXT PRIMARY KEY, owner TEXT NOT NULL, project_id TEXT NOT NULL DEFAULT '', period_start TEXT NOT NULL, period_end TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'draft', comment TEXT NOT NULL DEFAULT '')")
     ucols = [r[1] for r in db.execute("PRAGMA table_info(users)")]
     if "password" not in ucols:
         db.execute("ALTER TABLE users ADD COLUMN password TEXT NOT NULL DEFAULT 'hub123'")
     if "role" not in ucols:
         db.execute("ALTER TABLE users ADD COLUMN role TEXT NOT NULL DEFAULT 'user'")
     db.execute("UPDATE users SET role='admin' WHERE username IN ('areinhart','admin')")
-    db.execute("INSERT OR IGNORE INTO time_reports VALUES ('TR-SEED1','areinhart','PRJ-V1','2026-11-01','2026-11-30','approved',datetime('now'))")
-    db.execute("INSERT OR IGNORE INTO time_reports VALUES ('TR-SEED2','areinhart','PRJ-V1','2026-12-01','2026-12-31','draft',datetime('now'))")
+    db.execute("INSERT OR IGNORE INTO time_reports (id, owner, project_id, period_start, period_end, status) VALUES ('TR-SEED1','areinhart','PRJ-V1','2026-11-01','2026-11-30','approved')")
+    db.execute("INSERT OR IGNORE INTO time_reports (id, owner, project_id, period_start, period_end, status) VALUES ('TR-SEED2','areinhart','PRJ-V1','2026-12-01','2026-12-31','draft')")
 
     seed_columns(db)
     # migrate program phases to the standard five on every start (existing DBs keep old rows otherwise)
@@ -779,7 +779,7 @@ async function go(){const m=document.getElementById('m');m.className='';
             if path == "/api/timereports":
                 me = self._user()
                 if not me: return self._send(401, {"error": "Not logged in"})
-                q = "SELECT r.id, r.owner, r.project_id, r.period_start, r.period_end, r.status, r.created, r.attachment_name, r.attachment_size, COALESCE(p.name, pg.name, r.project_id) AS project_name FROM time_reports r LEFT JOIN projects p ON p.id = r.project_id LEFT JOIN programs pg ON pg.id = r.project_id"
+                q = "SELECT r.id, r.owner, r.project_id, r.period_start, r.period_end, r.status, r.comment, r.attachment_name, r.attachment_size, COALESCE(p.name, pg.name, r.project_id) AS project_name FROM time_reports r LEFT JOIN projects p ON p.id = r.project_id LEFT JOIN programs pg ON pg.id = r.project_id"
                 args = ()
                 if me["role"] != "admin":
                     q += " WHERE r.owner=?"; args = (me["username"],)
@@ -1332,7 +1332,7 @@ async function go(){const m=document.getElementById('m');m.className='';
                 dup = db.execute("SELECT id FROM time_reports WHERE owner=? AND project_id=? AND period_start=?", (owner, body.get("project_id",""), ps)).fetchone()
                 if dup: return self._send(400, {"error": "A time report already exists for this month and contract", "id": dup["id"]})
                 rid = "TR-" + uuid.uuid4().hex[:6].upper()
-                db.execute("INSERT INTO time_reports VALUES (?,?,?,?,?,?,?)", (rid, owner, body.get("project_id",""), ps, pe, "draft", datetime.utcnow().isoformat()))
+                db.execute("INSERT INTO time_reports (id, owner, project_id, period_start, period_end, status) VALUES (?,?,?,?,?,?)", (rid, owner, body.get("project_id",""), ps, pe, "draft"))
                 log_history(db, rid, "Created", "Report", "New report", "draft", me["username"])
                 db.commit(); return self._send(200, {"ok": True, "id": rid})
             if path == "/api/timereports/status":
