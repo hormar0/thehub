@@ -1,6 +1,7 @@
 #!/data/data/com.termux/files/usr/bin/bash
-# Pushes the Hub error log to GitHub branch "error-logs" (readable by the assistant).
-# Requires once on tablet:  gh auth login   (or git credential configured)
+# Pushes the Hub error log to GitHub branch "error-logs" — NO interactive login.
+# Token is read from ~/thehub/.github_token (local only, gitignored), set once via:
+#   bash ~/thehub/setup_error_backup_github.sh   (it will ask for the token once)
 set -e
 cd "$(dirname "$0")"
 STAMP=$(date +%Y%m%d_%H%M%S)
@@ -18,8 +19,11 @@ cd ..
 [ -f app/server.log ] && cp app/server.log errorlogs/server.log
 [ -f app/logs/error-log.jsonl ] && cp app/logs/error-log.jsonl errorlogs/error-log.jsonl
 echo "$STAMP" > errorlogs/last_upload.txt
+TOKEN=$(cat .github_token 2>/dev/null || true)
+[ -n "$TOKEN" ] && git remote set-url origin "https://x-access-token:${TOKEN}@github.com/hormar0/thehub.git"
 git checkout -q -B error-logs 2>/dev/null || git checkout -q error-logs
 git add errorlogs
 git commit -q -m "error log $STAMP" || true
-git push -q origin error-logs && echo "pushed error log $STAMP to origin/error-logs"
+git push -q origin error-logs && echo "pushed error log $STAMP"
 git checkout -q vibe/milestone-hub-c4557a
+git remote set-url origin https://github.com/hormar0/thehub.git
