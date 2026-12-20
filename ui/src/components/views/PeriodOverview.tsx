@@ -23,6 +23,7 @@ export default function PeriodOverview({ rep, onSubmitted }: { rep: any; onSubmi
   const [confirmOpen, setConfirmOpen] = useState(false);
   const [attErr, setAttErr] = useState('');
   const [msg, setMsg] = useState('');
+  const [invoice, setInvoice] = useState<any | null>(null);
   useEffect(() => {
     api<any>('/settings').then(s => {
       const m: Record<string, string> = {};
@@ -56,6 +57,7 @@ export default function PeriodOverview({ rep, onSubmitted }: { rep: any; onSubmi
     setMsg('Attachment uploaded ✓'); onSubmitted();
   };
   const removeAtt = async () => { await api('/timereports/attachment', 'POST', { id: rep.id, remove: true }); onSubmitted(); };
+  const showInvoice = async () => { setInvoice(await api<any>('/timereports/invoice?report_id=' + rep.id)); };
   const submit = async () => {
     await api('/timereports/status', 'POST', { id: rep.id, status: 'submitted' });
     setConfirmOpen(false); onSubmitted();
@@ -160,6 +162,12 @@ export default function PeriodOverview({ rep, onSubmitted }: { rep: any; onSubmi
         )}
       </Card>
 
+      {/* invoice */}
+      <Card className="mb-4 p-4">
+        <div className="mb-2 text-sm font-bold text-navy">Invoice for this period</div>
+        <button onClick={showInvoice} className="rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-semibold text-slate-600">📄 View / print invoice</button>
+      </Card>
+
       {/* sticky submit bar */}
       {locked ? (
         <div className="fixed bottom-4 left-1/2 z-40 -translate-x-1/2 rounded-2xl bg-white px-6 py-3 text-xs font-bold text-slate-600 shadow-lg">Status: {rep.status}</div>
@@ -167,6 +175,48 @@ export default function PeriodOverview({ rep, onSubmitted }: { rep: any; onSubmi
         <div className="fixed bottom-4 left-1/2 z-40 w-full max-w-md -translate-x-1/2 px-4">
           <div className="rounded-2xl bg-white p-3 text-center shadow-xl">
             <button onClick={() => setConfirmOpen(true)} className="w-full rounded-xl bg-navy py-2.5 text-sm font-bold text-white">Submit for approval</button>
+          </div>
+        </div>
+      )}
+
+      {invoice && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4" onClick={() => setInvoice(null)}>
+          <div className="max-h-[90vh] w-full max-w-2xl overflow-y-auto rounded-2xl bg-white p-6 shadow-xl" onClick={e => e.stopPropagation()}>
+            <div className="mb-1 flex items-center">
+              <div className="text-lg font-extrabold text-navy">Invoice {invoice.invoice_no}</div>
+              <span className="flex-1" />
+              <button onClick={() => window.print()} className="mr-2 rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-semibold">Print</button>
+              <button onClick={() => setInvoice(null)} className="rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-semibold">✕</button>
+            </div>
+            <div className="mb-3 text-xs text-slate-500">{invoice.period_start} → {invoice.period_end} · Status: {invoice.status}</div>
+            <div className="mb-3 grid grid-cols-2 gap-2 text-xs">
+              <div><span className="font-semibold text-slate-500">Client: </span>{invoice.client || '—'}</div>
+              <div><span className="font-semibold text-slate-500">Contract: </span>{invoice.contract_name || '—'}</div>
+              <div><span className="font-semibold text-slate-500">Supplier contract ID: </span>{invoice.supplier_contract_id || '—'}</div>
+              <div><span className="font-semibold text-slate-500">Worker: </span>{invoice.worker}</div>
+              <div><span className="font-semibold text-slate-500">Project: </span>{invoice.project_name}</div>
+              <div><span className="font-semibold text-slate-500">Rate: </span>{invoice.rate.toFixed(2)} {invoice.currency}/h</div>
+            </div>
+            <table className="mb-3 w-full text-xs">
+              <thead><tr className="border-b border-slate-200 text-left text-[10px] uppercase text-slate-400">
+                <th className="px-2 py-1.5">Date</th><th className="px-2 py-1.5">Project</th><th className="px-2 py-1.5 text-right">Hours</th><th className="px-2 py-1.5 text-right">Amount</th>
+              </tr></thead>
+              <tbody>
+                {invoice.lines.map((l: any, i: number) => (
+                  <tr key={i} className="border-b border-slate-100">
+                    <td className="px-2 py-1.5 tabular">{l.date}</td><td className="px-2 py-1.5">{l.project}</td>
+                    <td className="px-2 py-1.5 text-right tabular">{l.hours}</td>
+                    <td className="px-2 py-1.5 text-right tabular">{(l.hours * invoice.rate).toLocaleString('sv-SE', { minimumFractionDigits: 2 })} {invoice.currency}</td>
+                  </tr>
+                ))}
+              </tbody>
+              <tfoot><tr className="font-bold text-navy">
+                <td className="px-2 py-2" colSpan={2}>Total</td>
+                <td className="px-2 py-2 text-right tabular">{invoice.hours} h</td>
+                <td className="px-2 py-2 text-right tabular">{invoice.amount.toLocaleString('sv-SE', { minimumFractionDigits: 2 })} {invoice.currency}</td>
+              </tr></tfoot>
+            </table>
+            <div className="text-xs text-slate-500">Remaining this period: {invoice.remaining_hours} h / {invoice.remaining_amount.toLocaleString('sv-SE', { minimumFractionDigits: 2 })} {invoice.currency}</div>
           </div>
         </div>
       )}

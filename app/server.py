@@ -785,6 +785,30 @@ async function go(){const m=document.getElementById('m');m.className='';
                     q += " WHERE r.owner=?"; args = (me["username"],)
                 q += " ORDER BY r.period_start DESC"
                 return self._send(200, rows(db.execute(q, args)))
+            if path == "/api/timereports/invoice":
+                me = self._user()
+                if not me: return self._send(401, {"error": "Not logged in"})
+                rid = self.path.split("report_id=")[-1].split("&")[0] if "report_id=" in self.path else ""
+                r = db.execute("SELECT r.*, COALESCE(p.name, pg.name, r.project_id) AS project_name FROM time_reports r LEFT JOIN projects p ON p.id = r.project_id LEFT JOIN programs pg ON pg.id = r.project_id WHERE r.id=?", (rid,)).fetchone()
+                if not r: return self._send(404, {"error": "not found"})
+                cfg = {x["key"]: x["value"] for x in db.execute("SELECT key, value FROM app_settings")}
+                rate = float(cfg.get("hourly_rate") or 0)
+                cur = cfg.get("currency") or "SEK"
+                target = float(cfg.get("period_target_hours") or 0)
+                total = float(cfg.get("total_budget") or 0)
+                entries = rows(db.execute("SELECT * FROM time_entries WHERE owner=? AND day BETWEEN ? AND ? ORDER BY day", (r["owner"], r["period_start"], r["period_end"])))
+                hours = sum(e["hours"] for e in entries)
+                amount = round(hours * rate, 2)
+                return self._send(200, {
+                    "invoice_no": f"INV-{r['id']}", "report_id": r["id"], "status": r["status"],
+                    "period_start": r["period_start"], "period_end": r["period_end"],
+                    "client": cfg.get("client_name", ""), "contract_name": cfg.get("contract_name", ""),
+                    "supplier_contract_id": cfg.get("supplier_contract_id", ""),
+                    "worker": cfg.get("contact_worker") or r["owner"], "currency": cur, "rate": rate,
+                    "hours": hours, "amount": amount, "target_hours": target,
+                    "remaining_hours": max(0, target - hours), "remaining_amount": round((float(cfg.get("opening_remaining_budget") or total) or total) - amount, 2),
+                    "project_name": r["project_name"], "lines": [{"date": e["day"], "project": e["project_id"], "hours": e["hours"], "note": e["note"]} for e in entries],
+                })
             if path == "/api/timereports/history":
                 me = self._user()
                 if not me: return self._send(401, {"error": "Not logged in"})

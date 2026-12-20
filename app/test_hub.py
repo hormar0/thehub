@@ -73,6 +73,8 @@ try:
     chk("attachment upload (pdf)", call("/timereports/attachment", {"id": a2["id"], "name": "x.pdf", "size": 1000, "data": "JVBERi0="}, tok=tok)[0] == 200)
     chk("attachment locked after submit", call("/timereports/status", {"id": a2["id"], "status": "submitted"}, tok=tok)[0] == 200 and call("/timereports/attachment", {"id": a2["id"], "name": "y.pdf", "size": 1, "data": "x"}, tok=tok)[0] == 409)
     chk("settings roundtrip", call("/settings/set", {"key": "hourly_rate", "value": "1200.00"}, tok=tok)[0] == 200)
+    s, inv = call("/timereports/invoice?report_id=" + r2.get("id", ""), tok=tok)
+    chk("invoice endpoint", s == 200 and inv.get("invoice_no", "").startswith("INV-") and isinstance(inv.get("lines"), list) and "amount" in inv)
     chk("mail/test (outbox fallback)", call("/mail/test", {"to": "t@localhost"}, tok=tok)[1].get("via") == "outbox")
     call("/settings/set", {"key": "smtp_host", "value": ""}, tok=tok)
     s, r3 = call("/register", {"username": "newuser1", "password": "secret1", "name": "New User"}, tok=tok)
