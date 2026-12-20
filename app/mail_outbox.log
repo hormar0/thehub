@@ -200,3 +200,60 @@ The link is valid for 1 hour. If you did not request this, ignore this email.
 
 — The Hub
 ---
+To: t@localhost
+From: thehub@localhost
+Subject: The Hub — SMTP test
+
+SMTP works. — The Hub
+---
+To: m.okafor@example.com
+From: thehub@localhost
+Subject: The Hub — password reset
+
+Hello M. Okafor,
+
+Reset your The Hub password:
+http://127.0.0.1:8099/reset?token=834507981a2b4d40b5d3ed80d3a9fc6a
+
+The link is valid for 1 hour. If you did not request this, ignore this email.
+
+— The Hub
+---
+To: t@localhost
+From: thehub@localhost
+Subject: The Hub — SMTP test
+
+SMTP works. — The Hub
+---
+To: m.okafor@example.com
+From: thehub@localhost
+Subject: The Hub — password reset
+
+Hello M. Okafor,
+
+Reset your The Hub password:
+http://127.0.0.1:8099/reset?token=c7ef2879162944899a63ebe9e69d6d88
+
+The link is valid for 1 hour. If you did not request this, ignore this email.
+
+— The Hub
+---
+To: t@localhost
+From: thehub@localhost
+Subject: The Hub — SMTP test
+
+SMTP works. — The Hub
+---
+To: m.okafor@example.com
+From: thehub@localhost
+Subject: The Hub — password reset
+
+Hello M. Okafor,
+
+Reset your The Hub password:
+http://127.0.0.1:8099/reset?token=297ba29d4ea54e3ba7a2a2c481090d01
+
+The link is valid for 1 hour. If you did not request this, ignore this email.
+
+— The Hub
+---

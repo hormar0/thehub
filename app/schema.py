@@ -111,6 +111,47 @@ CREATE TABLE IF NOT EXISTS program_phases (
     position INTEGER NOT NULL DEFAULT 0
 );
 
+CREATE TABLE IF NOT EXISTS contracts (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    supplier_contract_id TEXT NOT NULL DEFAULT '',
+    client_name TEXT NOT NULL DEFAULT '',
+    supplier_entity TEXT NOT NULL DEFAULT '',
+    start_date TEXT, end_date TEXT,
+    currency TEXT NOT NULL DEFAULT 'SEK',
+    total_budget REAL NOT NULL DEFAULT 0,
+    opening_remaining_budget REAL,
+    default_hourly_rate REAL NOT NULL DEFAULT 0,
+    default_task_label TEXT NOT NULL DEFAULT '',
+    default_period_hours REAL NOT NULL DEFAULT 0,
+    overtime_rate REAL, standby_rate REAL, travel_rate REAL,
+    worker_name TEXT NOT NULL DEFAULT '', worker_email TEXT NOT NULL DEFAULT '', worker_phone TEXT NOT NULL DEFAULT '', worker_color TEXT NOT NULL DEFAULT '',
+    client_contact_name TEXT NOT NULL DEFAULT '', client_contact_email TEXT NOT NULL DEFAULT '', client_contact_phone TEXT NOT NULL DEFAULT '', client_contact_color TEXT NOT NULL DEFAULT '',
+    supplier_contact_name TEXT NOT NULL DEFAULT '', supplier_contact_email TEXT NOT NULL DEFAULT '', supplier_contact_phone TEXT NOT NULL DEFAULT '', supplier_contact_color TEXT NOT NULL DEFAULT '',
+    time_reporter_name TEXT NOT NULL DEFAULT '', time_reporter_email TEXT NOT NULL DEFAULT '', time_reporter_phone TEXT NOT NULL DEFAULT '', time_reporter_color TEXT NOT NULL DEFAULT '',
+    time_reporter_same_as_worker INTEGER NOT NULL DEFAULT 1,
+    notice_text TEXT NOT NULL DEFAULT '',
+    allow_pdf_attachment INTEGER NOT NULL DEFAULT 1,
+    status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active','archived')),
+    is_default INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT, updated_at TEXT
+);
+
+CREATE TABLE IF NOT EXISTS program_contracts (
+    program_id TEXT NOT NULL REFERENCES programs(id) ON DELETE CASCADE,
+    contract_id TEXT NOT NULL REFERENCES contracts(id) ON DELETE CASCADE,
+    is_primary INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (program_id, contract_id)
+);
+
+CREATE TABLE IF NOT EXISTS program_projects (
+    id TEXT PRIMARY KEY,
+    program_id TEXT NOT NULL REFERENCES programs(id) ON DELETE CASCADE,
+    project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    created_at TEXT,
+    UNIQUE (program_id, project_id)
+);
+
 CREATE TABLE IF NOT EXISTS programs (
     id TEXT PRIMARY KEY,
     name TEXT NOT NULL

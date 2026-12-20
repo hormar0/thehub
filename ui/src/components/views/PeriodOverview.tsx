@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
 import { api } from '../../lib/api';
 import { Card } from '../ui';
 import { cn } from '../../utils';
@@ -16,40 +16,33 @@ function avatarColor(name: string) {
 const fmtMoney = (n: number, cur: string) => `${n.toLocaleString('sv-SE', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} ${cur}`;
 const fmtHm = (h: number) => { const m = Math.round(h * 60); return `${Math.floor(m / 60)}h ${m % 60}m`; };
 
-export default function PeriodOverview({ rep, onSubmitted }: { rep: any; onSubmitted: () => void }) {
-  const [settings, setSettings] = useState<Record<string, string>>({});
-  const [entries, setEntries] = useState<any[]>([]);
+export default function PeriodOverview({ detail, onChanged }: { detail: any; onChanged: () => void }) {
+  const rep = detail.report;
+  const onSubmitted = onChanged;
+  const contract = detail.contract || {};
+  const budget = detail.budget || {};
   const [open, setOpen] = useState({ general: true, contacts: true });
   const [confirmOpen, setConfirmOpen] = useState(false);
   const [attErr, setAttErr] = useState('');
   const [msg, setMsg] = useState('');
   const [invoice, setInvoice] = useState<any | null>(null);
-  useEffect(() => {
-    api<any>('/settings').then(s => {
-      const m: Record<string, string> = {};
-      (s.program_settings || []).forEach((x: any) => { m[x.key] = x.value; });
-      setSettings(m);
-    }).catch(() => {});
-    api<any>('/timereport').then(d => setEntries(d.entries || [])).catch(() => {});
-  }, []);
-  const cur = settings.currency || 'SEK';
-  const rate = parseFloat(settings.hourly_rate || '0') || 0;
-  const target = parseFloat(settings.period_target_hours || '0') || 0;
-  const totalBudget = parseFloat(settings.total_budget || '0') || 0;
-  const inRep = entries.filter(e => e.owner === rep.owner && e.day && e.day >= rep.period_start && e.day <= rep.period_end);
-  const reported = inRep.reduce((s, e) => s + e.hours, 0);
-  const taskLabel = settings.task_label || settings.contact_worker || rep.owner;
-  const reportedAmount = reported * rate;
-  const remainingHours = Math.max(0, target - reported);
-  const remainingAmount = (parseFloat(settings.opening_remaining_budget || '') || totalBudget) - reportedAmount;
-  const warn = remainingHours * rate > remainingAmount + 0.01;
+  const cur = contract.currency || 'SEK';
+  const rate = contract.default_hourly_rate || 0;
+  const totalBudget = contract.total_budget || 0;
+  const reported = budget.reported_hours || 0;
+  const taskLabel = contract.default_task_label || contract.worker_name || rep.worker_name || rep.owner;
+  const reportedAmount = budget.reported_amount || 0;
+  const remainingHours = budget.remaining_hours ?? 0;
+  const remainingAmount = budget.remaining_amount ?? 0;
+  const warn = !!budget.budget_shortfall_warning;
+  const maxMb = 5;
   const locked = rep.status !== 'draft';
-  const incomplete = !settings.client_name && !settings.contract_name;
+  const incomplete = !contract.name && !contract.client_name;
 
   const upload = async (f: File | undefined) => {
     setAttErr('');
     if (!f) return;
-    const maxMb = parseFloat(settings.max_attachment_mb || '5') || 5;
+    
     if (!f.name.toLowerCase().endsWith('.pdf')) { setAttErr('Only PDF files are allowed.'); return; }
     if (f.size > maxMb * 1024 * 1024) { setAttErr(`File exceeds the ${maxMb} MB limit.`); return; }
     const data = await new Promise<string>((res) => { const r = new FileReader(); r.onload = () => res(String(r.result).split(',')[1]); r.readAsDataURL(f); });
@@ -62,23 +55,22 @@ export default function PeriodOverview({ rep, onSubmitted }: { rep: any; onSubmi
     await api('/timereports/status', 'POST', { id: rep.id, status: 'submitted' });
     setConfirmOpen(false); onSubmitted();
   };
-  const contact = (k: string, fallback: string) => settings[k] || fallback;
 
   return (
     <div className="pb-28">
       {/* certification banner */}
       <div className="mb-4 rounded-xl border border-amber-300 bg-amber-50 p-3 text-xs text-amber-900">
-        {settings.selfbilling_text || CERT_DEFAULT}
+        {contract.notice_text || CERT_DEFAULT}
       </div>
       {incomplete && (
         <div className="mb-4 rounded-xl border border-amber-300 bg-amber-50 p-3 text-xs text-amber-900">
-          Contract details are incomplete — <a href="#" onClick={(e) => { e.preventDefault(); window.dispatchEvent(new CustomEvent('hub:goto', { detail: 'settings' })); }} className="font-bold underline">open Settings</a> to fill in client, contract and budget.
+          This period is not linked to a contract — <a href="#" onClick={(e) => { e.preventDefault(); window.dispatchEvent(new CustomEvent('hub:goto', { detail: 'settings' })); }} className="font-bold underline">link it in Settings</a>.
         </div>
       )}
 
       {/* Task, hours & amount */}
       <Card className="mb-4 p-4">
-        <div className="mb-2 truncate text-sm font-bold text-navy" title={settings.contract_name || 'Contract'}>{settings.contract_name || 'Contract'}</div>
+        <div className="mb-2 truncate text-sm font-bold text-navy" title={contract.name || 'Contract'}>{contract.name || 'Contract'}</div>
         <div className="overflow-x-auto">
           <table className="w-full min-w-[560px] text-xs">
             <thead><tr className="border-b border-slate-200 text-left text-[10px] uppercase text-slate-400">
@@ -107,7 +99,7 @@ export default function PeriodOverview({ rep, onSubmitted }: { rep: any; onSubmi
       </Card>
 
       {/* attachment */}
-      {settings.allow_pdf_attachment !== '0' && (
+      {contract.allow_pdf_attachment !== 0 && (
         <Card className="mb-4 p-4">
           <div className="mb-2 text-sm font-bold text-navy">Attachment</div>
           {rep.attachment_name ? (
@@ -118,7 +110,7 @@ export default function PeriodOverview({ rep, onSubmitted }: { rep: any; onSubmi
             </div>
           ) : !locked ? (
             <label className="flex cursor-pointer flex-col items-center rounded-xl border-2 border-dashed border-slate-300 px-4 py-6 text-center text-xs text-slate-500 hover:border-blue-400">
-              Drop a PDF here or click to upload (max {settings.max_attachment_mb || 5} MB)
+              Drop a PDF here or click to upload (max {maxMb} MB)
               <input type="file" accept="application/pdf" className="hidden" onChange={(e) => upload(e.target.files?.[0])} />
             </label>
           ) : <div className="text-xs text-slate-400">No attachment.</div>}
@@ -134,8 +126,8 @@ export default function PeriodOverview({ rep, onSubmitted }: { rep: any; onSubmi
         </button>
         {open.general && (
           <div className="border-t border-slate-200 px-4 py-3 text-xs">
-            {[['Client', settings.client_name], ['Start date', settings.contract_start], ['End date', settings.contract_end],
-              ['Contract name', settings.contract_name], ['Supplier contract ID', settings.supplier_contract_id],
+            {[['Client', contract.client_name], ['Start date', contract.start_date], ['End date', contract.end_date],
+              ['Contract name', contract.name], ['Supplier contract ID', contract.supplier_contract_id],
               ['Total Budget', totalBudget ? fmtMoney(totalBudget, cur) : '—']].map(([k, v]) => (
               <div key={k} className="grid grid-cols-2 gap-2 border-b border-slate-100 py-1.5">
                 <span className="font-semibold text-slate-500">{k}</span><span className="tabular">{v || '—'}</span>
@@ -152,7 +144,7 @@ export default function PeriodOverview({ rep, onSubmitted }: { rep: any; onSubmi
         </button>
         {open.contacts && (
           <div className="border-t border-slate-200 px-4 py-3">
-            {[['Worker', contact('contact_worker', rep.owner)], ['Client contact', settings.contact_client], ['Supplier contact', settings.contact_supplier], ['Time reporter', settings.contact_reporter || contact('contact_worker', rep.owner)]].map(([k, v]) => (
+            {[['Worker', contract.worker_name || rep.worker_name || rep.owner], ['Client contact', contract.client_contact_name], ['Supplier contact', contract.supplier_contact_name], ['Time reporter', contract.time_reporter_same_as_worker ? (contract.worker_name || rep.owner) : contract.time_reporter_name]].map(([k, v]) => (
               <div key={k} className="flex items-center gap-2.5 border-b border-slate-100 py-2 text-xs">
                 <span className="flex h-7 w-7 items-center justify-center rounded-full text-[10px] font-bold text-white" style={{ background: avatarColor(v || k) }}>{initials(v || k)}</span>
                 <div><div className="font-bold">{v || '—'}</div><div className="text-[10px] text-slate-400">{k}</div></div>

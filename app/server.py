@@ -130,6 +130,8 @@ def init_db():
     if "role" not in ucols:
         db.execute("ALTER TABLE users ADD COLUMN role TEXT NOT NULL DEFAULT 'user'")
     db.execute("UPDATE users SET role='admin' WHERE username IN ('areinhart','admin')")
+
+
     db.execute("INSERT OR IGNORE INTO time_reports (id, owner, project_id, period_start, period_end, status) VALUES ('TR-SEED1','areinhart','PRJ-V1','2026-11-01','2026-11-30','approved')")
     db.execute("INSERT OR IGNORE INTO time_reports (id, owner, project_id, period_start, period_end, status) VALUES ('TR-SEED2','areinhart','PRJ-V1','2026-12-01','2026-12-31','draft')")
 
@@ -191,8 +193,66 @@ def init_db():
             db.execute("INSERT OR IGNORE INTO project_sap_phases VALUES (?,?,?,?)", (p["id"], ph, a.isoformat(), b.isoformat()))
     db.commit()
     db.commit()
-    db.close()
 
+
+    # --- v10 rework: contracts / mappings / time report links (idempotent) ---
+    def _cols(t): return [r[1] for r in db.execute(f"PRAGMA table_info({t})")]
+    for c, ddl in [("code","ALTER TABLE programs ADD COLUMN code TEXT"),
+                   ("description","ALTER TABLE programs ADD COLUMN description TEXT NOT NULL DEFAULT ''"),
+                   ("owner","ALTER TABLE programs ADD COLUMN owner TEXT NOT NULL DEFAULT ''"),
+                   ("status","ALTER TABLE programs ADD COLUMN status TEXT NOT NULL DEFAULT 'active'")]:
+        if c not in _cols("programs"): db.execute(ddl)
+    for c, ddl in [("period","ALTER TABLE time_reports ADD COLUMN period TEXT"),
+                   ("contract_id","ALTER TABLE time_reports ADD COLUMN contract_id TEXT"),
+                   ("program_id","ALTER TABLE time_reports ADD COLUMN program_id TEXT"),
+                   ("worker_name","ALTER TABLE time_reports ADD COLUMN worker_name TEXT"),
+                   ("version","ALTER TABLE time_reports ADD COLUMN version INTEGER NOT NULL DEFAULT 1"),
+                   ("allocated_hours","ALTER TABLE time_reports ADD COLUMN allocated_hours REAL"),
+                   ("snapshot_json","ALTER TABLE time_reports ADD COLUMN snapshot_json TEXT"),
+                   ("legacy_raw_label","ALTER TABLE time_reports ADD COLUMN legacy_raw_label TEXT"),
+                   ("needs_link","ALTER TABLE time_reports ADD COLUMN needs_link INTEGER NOT NULL DEFAULT 0"),
+                   ("created_at","ALTER TABLE time_reports ADD COLUMN created_at TEXT"),
+                   ("updated_at","ALTER TABLE time_reports ADD COLUMN updated_at TEXT")]:
+        if c not in _cols("time_reports"): db.execute(ddl)
+    for c, ddl in [("time_report_id","ALTER TABLE time_entries ADD COLUMN time_report_id TEXT"),
+                   ("rate_type","ALTER TABLE time_entries ADD COLUMN rate_type TEXT NOT NULL DEFAULT 'standard'"),
+                   ("task_label","ALTER TABLE time_entries ADD COLUMN task_label TEXT NOT NULL DEFAULT ''")]:
+        if c not in _cols("time_entries"): db.execute(ddl)
+    for c, ddl in [("event_type","ALTER TABLE time_report_history ADD COLUMN event_type TEXT"),
+                   ("summary","ALTER TABLE time_report_history ADD COLUMN summary TEXT"),
+                   ("meta_json","ALTER TABLE time_report_history ADD COLUMN meta_json TEXT")]:
+        if c not in _cols("time_report_history"): db.execute(ddl)
+    db.execute("UPDATE time_reports SET period = substr(period_start,1,7) WHERE period IS NULL")
+    db.execute("UPDATE time_reports SET created_at = datetime('now') WHERE created_at IS NULL")
+    # migrate legacy app_settings contract keys into CTR-DEFAULT
+    cfg = {r["key"]: r["value"] for r in db.execute("SELECT key, value FROM app_settings")}
+    if not db.execute("SELECT 1 FROM contracts").fetchone() and any(k in cfg for k in ("client_name","contract_name","total_budget","hourly_rate")):
+        db.execute("INSERT OR IGNORE INTO contracts (id, name, supplier_contract_id, client_name, start_date, end_date, currency, total_budget, opening_remaining_budget, default_hourly_rate, default_task_label, default_period_hours, worker_name, client_contact_name, supplier_contact_name, time_reporter_name, notice_text, allow_pdf_attachment, status, is_default, created_at, updated_at) VALUES ('CTR-DEFAULT',?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,1,'active',1,datetime('now'),datetime('now'))",
+            (cfg.get("contract_name","Default Contract"), cfg.get("supplier_contract_id",""), cfg.get("client_name",""), cfg.get("contract_start") or None, cfg.get("contract_end") or None, cfg.get("currency","SEK"), float(cfg.get("total_budget") or 0), float(cfg["opening_remaining_budget"]) if cfg.get("opening_remaining_budget") else None, float(cfg.get("hourly_rate") or 0), cfg.get("task_label",""), float(cfg.get("period_target_hours") or 0), cfg.get("contact_worker",""), cfg.get("contact_client",""), cfg.get("contact_supplier",""), cfg.get("contact_reporter",""), cfg.get("selfbilling_text","")))
+    # default billing keys
+    for k, v in [("billing_default_currency","SEK"),("billing_pdf_max_mb","5"),("allow_shared_projects","0")]:
+        db.execute("INSERT OR IGNORE INTO app_settings (key, value) VALUES (?,?)", (k, v))
+    # backfill program_projects from projects.program_id
+    for p in db.execute("SELECT id, COALESCE(program_id,'PRG-01') pg FROM projects"):
+        db.execute("INSERT OR IGNORE INTO program_projects (id, program_id, project_id, created_at) VALUES (?,?,?,datetime('now'))", ("PP-"+p["id"], p["pg"], p["id"]))
+    # link CTR-DEFAULT to all programs
+    if db.execute("SELECT 1 FROM contracts WHERE id='CTR-DEFAULT'").fetchone():
+        for pg in db.execute("SELECT id FROM programs"):
+            db.execute("INSERT OR IGNORE INTO program_contracts (program_id, contract_id, is_primary) VALUES (?, 'CTR-DEFAULT', 1)", (pg["id"],))
+    # legacy time_reports: resolve program/contract, flag needs_link
+    for r in db.execute("SELECT * FROM time_reports").fetchall():
+        pid = r["program_id"] if "program_id" in r.keys() else None
+        cid = r["contract_id"] if "contract_id" in r.keys() else None
+        if not pid:
+            m = db.execute("SELECT program_id FROM program_projects WHERE project_id=?", (r["project_id"],)).fetchone() or db.execute("SELECT program_id FROM projects WHERE id=?", (r["project_id"],)).fetchone()
+            if m: pid = m["program_id"]
+            elif db.execute("SELECT 1 FROM programs WHERE id=? OR name=?", (r["project_id"], r["project_id"])).fetchone(): pid = r["project_id"]
+        if pid and not cid:
+            m = db.execute("SELECT contract_id FROM program_contracts WHERE program_id=? AND is_primary=1", (pid,)).fetchone() or db.execute("SELECT contract_id FROM program_contracts WHERE program_id=? LIMIT 1", (pid,)).fetchone()
+            if m: cid = m["contract_id"]
+        db.execute("UPDATE time_reports SET program_id=COALESCE(program_id,?), contract_id=COALESCE(contract_id,?), legacy_raw_label=COALESCE(legacy_raw_label,?), needs_link=? WHERE id=?",
+                   (pid, cid, r["project_id"], 0 if (pid and cid) else 1, r["id"]))
+    db.commit()
 
 def rows(cur):
     return [dict(r) for r in cur.fetchall()]
@@ -681,6 +741,43 @@ async function go(){const m=document.getElementById('m');m.className='';
 </script></body></html>"""
         self._send(200, html, content_type="text/html")
 
+    def _report_detail(self, db, rid, me):
+        r = db.execute("SELECT r.*, COALESCE(p.name, pg.name, r.legacy_raw_label, r.project_id) AS legacy_name FROM time_reports r LEFT JOIN projects p ON p.id=r.project_id LEFT JOIN programs pg ON pg.id=r.project_id WHERE r.id=?", (rid,)).fetchone()
+        if not r: return {"error": "not found"}
+        r = dict(r)
+        c = db.execute("SELECT * FROM contracts WHERE id=?", (r.get("contract_id") or "",)).fetchone()
+        pg = db.execute("SELECT * FROM programs WHERE id=?", (r.get("program_id") or "",)).fetchone()
+        contract = dict(c) if c else None
+        if r["status"] in ("submitted", "approved") and r.get("snapshot_json"):
+            import json as _json
+            try: contract = {**(contract or {}), **_json.loads(r["snapshot_json"])}
+            except Exception: pass
+        mapped = rows(db.execute("SELECT p.* FROM program_projects pp JOIN projects p ON p.id=pp.project_id WHERE pp.program_id=?", (r.get("program_id") or "",)))
+        entries = rows(db.execute("SELECT * FROM time_entries WHERE time_report_id=? OR (time_report_id IS NULL AND owner=? AND day BETWEEN ? AND ?) ORDER BY day", (rid, r["owner"], r["period_start"], r["period_end"])))
+        rate = (contract or {}).get("default_hourly_rate", 0) or 0
+        def entry_rate(e):
+            rt = e.get("rate_type") or "standard"
+            if rt == "overtime" and (contract or {}).get("overtime_rate"): return contract["overtime_rate"]
+            if rt == "standby" and (contract or {}).get("standby_rate"): return contract["standby_rate"]
+            if rt == "travel" and (contract or {}).get("travel_rate"): return contract["travel_rate"]
+            return rate
+        reported_hours = sum(e["hours"] for e in entries)
+        reported_amount = round(sum(e["hours"] * entry_rate(e) for e in entries), 2)
+        allocated = r.get("allocated_hours") if r.get("allocated_hours") is not None else (contract or {}).get("default_period_hours", 0) or 0
+        remaining_hours = allocated - reported_hours
+        total_budget = (contract or {}).get("total_budget", 0) or 0
+        opening = (contract or {}).get("opening_remaining_budget")
+        prior = db.execute("SELECT COALESCE(SUM(te.hours),0) h FROM time_reports r2 JOIN time_entries te ON te.owner=r2.owner AND te.day BETWEEN r2.period_start AND r2.period_end WHERE r2.contract_id=? AND r2.status IN ('submitted','approved') AND r2.id<>?", (r.get("contract_id"), rid)).fetchone()["h"]
+        starting_remaining_budget = (opening if opening is not None else total_budget) - prior * rate
+        remaining_amount = round(starting_remaining_budget - reported_amount, 2)
+        history = rows(db.execute("SELECT * FROM time_report_history WHERE report_id=? ORDER BY at DESC", (rid,)))
+        return {"report": r, "contract": contract, "program": dict(pg) if pg else None, "mapped_projects": mapped,
+                "entries": entries, "history": history,
+                "budget": {"reported_hours": reported_hours, "reported_amount": reported_amount, "allocated_hours": allocated,
+                            "remaining_hours": remaining_hours, "starting_remaining_budget": round(starting_remaining_budget,2),
+                            "remaining_amount": remaining_amount,
+                            "budget_shortfall_warning": remaining_hours > 0 and remaining_hours * rate > remaining_amount}}
+
     def _user(self):
         tok = self.headers.get("X-Auth-Token", "")
         if not tok: return None
@@ -776,38 +873,63 @@ async function go(){const m=document.getElementById('m');m.className='';
                 u = self._user()
                 if not u: return self._send(401, {"error": "Not logged in"})
                 return self._send(200, {"username": u["username"], "name": u["name"], "role": u["role"]})
+            if path == "/api/contracts":
+                me = self._user()
+                if not me: return self._send(401, {"error": "Not logged in"})
+                st = ""
+                if "status=" in self.path: st = self.path.split("status=")[-1].split("&")[0]
+                q = "SELECT c.*, (SELECT GROUP_CONCAT(program_id) FROM program_contracts pc WHERE pc.contract_id=c.id) AS program_ids, COALESCE((SELECT SUM(te.hours * COALESCE(c.default_hourly_rate,0)) FROM time_reports r JOIN time_entries te ON te.owner=r.owner AND te.day BETWEEN r.period_start AND r.period_end WHERE r.contract_id=c.id AND r.status IN ('submitted','approved') AND r.id NOT IN (SELECT id FROM time_reports WHERE contract_id=c.id AND status IN ('submitted','approved') AND id=r.id)),0) AS prior_submitted_amount FROM contracts c"
+                args = ()
+                if st in ("active","archived"): q += " WHERE c.status=?"; args = (st,)
+                q += " ORDER BY c.is_default DESC, c.name"
+                return self._send(200, rows(db.execute(q, args)))
+            if path == "/api/timereport" and "?" in self.path and self.path.startswith("/api/timereport/"):
+                pass
+            if path.startswith("/api/timereport/") and path.endswith("/detail"):
+                me = self._user()
+                if not me: return self._send(401, {"error": "Not logged in"})
+                rid = path.split("/api/timereport/")[-1].split("/")[0]
+                return self._send(200, self._report_detail(db, rid, me))
             if path == "/api/timereports":
                 me = self._user()
                 if not me: return self._send(401, {"error": "Not logged in"})
-                q = "SELECT r.id, r.owner, r.project_id, r.period_start, r.period_end, r.status, r.comment, r.attachment_name, r.attachment_size, COALESCE(p.name, pg.name, r.project_id) AS project_name FROM time_reports r LEFT JOIN projects p ON p.id = r.project_id LEFT JOIN programs pg ON pg.id = r.project_id"
-                args = ()
+                q = "SELECT r.id, r.period, r.period_start, r.period_end, r.status, r.owner, r.worker_name, r.version, r.program_id, r.contract_id, r.needs_link, r.legacy_raw_label, r.attachment_name, COALESCE(pg.name, r.legacy_raw_label) AS program_name, COALESCE(c.name, r.legacy_raw_label) AS contract_name, c.supplier_contract_id, c.client_name, c.supplier_entity, c.currency, c.default_hourly_rate AS hourly_rate, (SELECT COALESCE(SUM(hours),0) FROM time_entries te WHERE te.owner=r.owner AND te.day BETWEEN r.period_start AND r.period_end) AS reported_hours FROM time_reports r LEFT JOIN programs pg ON pg.id=r.program_id LEFT JOIN contracts c ON c.id=r.contract_id"
+                args = []
+                flt = []
                 if me["role"] != "admin":
-                    q += " WHERE r.owner=?"; args = (me["username"],)
+                    flt.append("r.owner=?"); args.append(me["username"])
+                qs = self.path
+                for key in ("q","program_id","contract_id","period","status","supplier_entity","client_name","worker"):
+                    if (key + "=") in qs:
+                        v = qs.split(key + "=")[-1].split("&")[0]
+                        if key == "q": flt.append("(r.id LIKE ? OR pg.name LIKE ? OR c.name LIKE ? OR r.period LIKE ?)"); args += [f"%{v}%"]*4
+                        elif key == "worker": flt.append("(r.worker_name LIKE ? OR r.owner LIKE ?)"); args += [f"%{v}%"]*2
+                        elif key == "client_name": flt.append("c.client_name LIKE ?"); args.append(f"%{v}%")
+                        else: flt.append(f"r.{key}=?"); args.append(v)
+                if "unlinked_only=1" in qs: flt.append("r.needs_link=1")
+                if flt: q += " WHERE " + " AND ".join(flt)
                 q += " ORDER BY r.period_start DESC"
-                return self._send(200, rows(db.execute(q, args)))
+                out = []
+                for r in rows(db.execute(q, args)):
+                    r["reported_amount"] = round(r["reported_hours"] * (r["hourly_rate"] or 0), 2)
+                    out.append(r)
+                return self._send(200, out)
             if path == "/api/timereports/invoice":
                 me = self._user()
                 if not me: return self._send(401, {"error": "Not logged in"})
                 rid = self.path.split("report_id=")[-1].split("&")[0] if "report_id=" in self.path else ""
-                r = db.execute("SELECT r.*, COALESCE(p.name, pg.name, r.project_id) AS project_name FROM time_reports r LEFT JOIN projects p ON p.id = r.project_id LEFT JOIN programs pg ON pg.id = r.project_id WHERE r.id=?", (rid,)).fetchone()
-                if not r: return self._send(404, {"error": "not found"})
-                cfg = {x["key"]: x["value"] for x in db.execute("SELECT key, value FROM app_settings")}
-                rate = float(cfg.get("hourly_rate") or 0)
-                cur = cfg.get("currency") or "SEK"
-                target = float(cfg.get("period_target_hours") or 0)
-                total = float(cfg.get("total_budget") or 0)
-                entries = rows(db.execute("SELECT * FROM time_entries WHERE owner=? AND day BETWEEN ? AND ? ORDER BY day", (r["owner"], r["period_start"], r["period_end"])))
-                hours = sum(e["hours"] for e in entries)
-                amount = round(hours * rate, 2)
+                d = self._report_detail(db, rid, me)
+                if "error" in d: return self._send(404, d)
+                r, c, b = d["report"], d["contract"] or {}, d["budget"]
                 return self._send(200, {
-                    "invoice_no": f"INV-{r['id']}", "report_id": r["id"], "status": r["status"],
-                    "period_start": r["period_start"], "period_end": r["period_end"],
-                    "client": cfg.get("client_name", ""), "contract_name": cfg.get("contract_name", ""),
-                    "supplier_contract_id": cfg.get("supplier_contract_id", ""),
-                    "worker": cfg.get("contact_worker") or r["owner"], "currency": cur, "rate": rate,
-                    "hours": hours, "amount": amount, "target_hours": target,
-                    "remaining_hours": max(0, target - hours), "remaining_amount": round((float(cfg.get("opening_remaining_budget") or total) or total) - amount, 2),
-                    "project_name": r["project_name"], "lines": [{"date": e["day"], "project": e["project_id"], "hours": e["hours"], "note": e["note"]} for e in entries],
+                    "invoice_no": f"INV-{r['id']}", "report_id": r["id"], "status": r["status"], "version": r.get("version", 1),
+                    "period": r.get("period"), "period_start": r["period_start"], "period_end": r["period_end"],
+                    "client": c.get("client_name", ""), "contract_name": c.get("name", ""), "supplier_contract_id": c.get("supplier_contract_id", ""),
+                    "worker": r.get("worker_name") or r["owner"], "currency": c.get("currency", "SEK"), "rate": c.get("default_hourly_rate", 0),
+                    "hours": b["reported_hours"], "amount": b["reported_amount"], "target_hours": b["allocated_hours"],
+                    "remaining_hours": b["remaining_hours"], "remaining_amount": b["remaining_amount"],
+                    "program_name": (d["program"] or {}).get("name", ""),
+                    "lines": [{"date": e["day"], "project": e["project_id"], "hours": e["hours"], "note": e["note"]} for e in d["entries"]],
                 })
             if path == "/api/timereports/history":
                 me = self._user()
@@ -846,9 +968,6 @@ async function go(){const m=document.getElementById('m');m.className='';
                 dels = rows(db.execute("SELECT id, title, owner, gate_id, state, due_date, dependency_ids, priority, tags, planned_hours, project_id, dtype FROM deliverables ORDER BY due_date"))
                 gates = rows(db.execute("SELECT id, name, scheduled_date, status FROM gates ORDER BY scheduled_date"))
                 return self._send(200, {"deliverables": dels, "gates": gates})
-            if path == "/api/timereports":
-                reps = rows(db.execute("SELECT r.*, COALESCE(p.name, pg.name, r.project_id) AS project_name FROM time_reports r LEFT JOIN projects p ON p.id = r.project_id LEFT JOIN programs pg ON pg.id = r.project_id ORDER BY r.period_start DESC"))
-                return self._send(200, reps)
             if path == "/api/version":
                 import subprocess
                 try:
@@ -857,8 +976,18 @@ async function go(){const m=document.getElementById('m');m.className='';
                     v = "dev"
                 return self._send(200, {"version": v})
             if path == "/api/programs":
-                progs = rows(db.execute("SELECT p.*, (SELECT COUNT(*) FROM projects pr WHERE pr.program_id = p.id) AS project_count FROM programs p ORDER BY p.name"))
-                return self._send(200, progs)
+                out = []
+                for p in rows(db.execute("SELECT * FROM programs ORDER BY name")):
+                    pcs = rows(db.execute("SELECT contract_id, is_primary FROM program_contracts WHERE program_id=?", (p["id"],)))
+                    pps = [r["project_id"] for r in db.execute("SELECT project_id FROM program_projects WHERE program_id=?", (p["id"],))]
+                    p["contract_ids"] = [c["contract_id"] for c in pcs]
+                    p["primary_contract_id"] = next((c["contract_id"] for c in pcs if c["is_primary"]), None)
+                    p["project_ids"] = pps
+                    p["project_count"] = len(pps)
+                    p["active_period_count"] = db.execute("SELECT COUNT(*) c FROM time_reports WHERE program_id=? AND status IN ('submitted','approved')", (p["id"],)).fetchone()["c"]
+                    p["draft_period_count"] = db.execute("SELECT COUNT(*) c FROM time_reports WHERE program_id=? AND status='draft'", (p["id"],)).fetchone()["c"]
+                    out.append(p)
+                return self._send(200, out)
             if path == "/api/programs":
                 progs = rows(db.execute("SELECT p.*, (SELECT COUNT(*) FROM projects pr WHERE pr.program_id = p.id) AS project_count FROM programs p ORDER BY p.name"))
                 return self._send(200, progs)
@@ -1046,7 +1175,7 @@ async function go(){const m=document.getElementById('m');m.className='';
                 return self._send(200, {"ok": True})
             if path == "/api/programs/add":
                 pid = "PRG-" + uuid.uuid4().hex[:4].upper()
-                db.execute("INSERT INTO programs VALUES (?,?)", (pid, body.get("name") or "New Program"))
+                db.execute("INSERT INTO programs (id, name, status) VALUES (?,?,?)", (pid, body.get("name") or "New Program", "active"))
                 db.commit(); return self._send(200, {"ok": True, "id": pid})
             if path == "/api/programs/update":
                 db.execute("UPDATE programs SET name=? WHERE id=?", (body.get("name"), body.get("id")))
@@ -1348,17 +1477,88 @@ async function go(){const m=document.getElementById('m');m.className='';
             if path == "/api/logout":
                 db.execute("DELETE FROM sessions WHERE token=?", (self.headers.get("X-Auth-Token",""),))
                 db.commit(); return self._send(200, {"ok": True})
+            if path == "/api/contracts":
+                me = self._user()
+                if not me: return self._send(401, {"error": "Not logged in"})
+                cid = body.get("id") or ("CTR-" + uuid.uuid4().hex[:6].upper())
+                exists = db.execute("SELECT id FROM contracts WHERE id=?", (cid,)).fetchone()
+                cols = "name, supplier_contract_id, client_name, supplier_entity, start_date, end_date, currency, total_budget, opening_remaining_budget, default_hourly_rate, default_task_label, default_period_hours, overtime_rate, standby_rate, travel_rate, worker_name, worker_email, worker_phone, worker_color, client_contact_name, client_contact_email, client_contact_phone, client_contact_color, supplier_contact_name, supplier_contact_email, supplier_contact_phone, supplier_contact_color, time_reporter_name, time_reporter_email, time_reporter_phone, time_reporter_color, time_reporter_same_as_worker, notice_text, allow_pdf_attachment, status, is_default"
+                clist = cols.replace(", ",",").split(",")
+                vals = []
+                for c in clist:
+                    v = body.get(c)
+                    if v is None or v == "":
+                        if c.endswith(("budget","rate","hours")): v = 0 if c != "opening_remaining_budget" else None
+                        elif c in ("status",): v = "active"
+                        elif c in ("allow_pdf_attachment","is_default","time_reporter_same_as_worker"): v = 1 if c != "is_default" else 0
+                        elif c == "currency": v = "SEK"
+                        else: v = ""
+                    elif c.endswith(("budget","rate","hours")):
+                        v = float(v)
+                    vals.append(v)
+                if body.get("is_default"): db.execute("UPDATE contracts SET is_default=0")
+                if exists:
+                    db.execute(f"UPDATE contracts SET {', '.join(c+'=?' for c in cols.replace(', ',',').split(','))}, updated_at=datetime('now') WHERE id=?", vals + [cid])
+                else:
+                    db.execute(f"INSERT INTO contracts (id, {cols}, created_at, updated_at) VALUES (?, {', '.join('?'*len(cols.split(', ')))}, datetime('now'), datetime('now'))", [cid] + vals)
+                db.commit(); return self._send(200, {"ok": True, "id": cid})
+            if path.endswith("/status") and path.startswith("/api/contracts/"):
+                me = self._user()
+                if not me: return self._send(401, {"error": "Not logged in"})
+                cid = path.split("/api/contracts/")[-1].split("/")[0]
+                if body.get("status") == "archived" and db.execute("SELECT 1 FROM time_reports WHERE contract_id=?", (cid,)).fetchone():
+                    return self._send(409, {"error": "Contract is referenced by time reports — unlink first"})
+                db.execute("UPDATE contracts SET status=?, updated_at=datetime('now') WHERE id=?", (body.get("status"), cid))
+                db.commit(); return self._send(200, {"ok": True})
+            if path == "/api/programs/contracts":
+                me = self._user()
+                if not me: return self._send(401, {"error": "Not logged in"})
+                db.execute("DELETE FROM program_contracts WHERE program_id=?", (body.get("program_id"),))
+                for cid, prim in body.get("contracts", []):
+                    db.execute("INSERT OR IGNORE INTO program_contracts (program_id, contract_id, is_primary) VALUES (?,?,?)", (body.get("program_id"), cid, 1 if prim else 0))
+                db.commit(); return self._send(200, {"ok": True})
+            if path == "/api/programs/projects":
+                me = self._user()
+                if not me: return self._send(401, {"error": "Not logged in"})
+                shared = db.execute("SELECT value FROM app_settings WHERE key='allow_shared_projects'").fetchone()["value"] == "1"
+                moved = []
+                for pid in body.get("project_ids", []):
+                    cur = db.execute("SELECT program_id FROM program_projects WHERE project_id=? LIMIT 1", (pid,)).fetchone()
+                    if cur and cur["program_id"] != body.get("program_id"):
+                        if not shared and not body.get("confirm_move"):
+                            return self._send(409, {"error": "move", "from": cur["program_id"], "to": body.get("program_id"), "project_id": pid})
+                        db.execute("DELETE FROM program_projects WHERE project_id=?", (pid,))
+                        moved.append(pid)
+                    db.execute("INSERT OR IGNORE INTO program_projects (id, program_id, project_id, created_at) VALUES (?,?,?,datetime('now'))", ("PP-"+pid, body.get("program_id"), pid))
+                    db.execute("UPDATE projects SET program_id=? WHERE id=?", (body.get("program_id"), pid))
+                db.commit(); return self._send(200, {"ok": True, "moved": moved})
+            if path.startswith("/api/timereport/") and path.endswith("/link"):
+                me = self._user()
+                if not me: return self._send(401, {"error": "Not logged in"})
+                rid = path.split("/api/timereport/")[-1].split("/")[0]
+                db.execute("UPDATE time_reports SET program_id=?, contract_id=?, needs_link=0, updated_at=datetime('now') WHERE id=?", (body.get("program_id"), body.get("contract_id"), rid))
+                log_history(db, rid, "link_changed", "Program/Contract link", None, f"{body.get('program_id')} / {body.get('contract_id')}", me["username"])
+                db.commit(); return self._send(200, {"ok": True})
             if path == "/api/timereports/add":
                 me = self._user()
                 if not me: return self._send(401, {"error": "Not logged in"})
-                ps = body.get("period_start"); pe = body.get("period_end")
-                owner = me["username"]
-                dup = db.execute("SELECT id FROM time_reports WHERE owner=? AND project_id=? AND period_start=?", (owner, body.get("project_id",""), ps)).fetchone()
-                if dup: return self._send(400, {"error": "A time report already exists for this month and contract", "id": dup["id"]})
+                pg, cid = body.get("program_id"), body.get("contract_id")
+                if not pg or not cid: return self._send(400, {"error": "program_id and contract_id are required"})
+                if not db.execute("SELECT 1 FROM program_contracts WHERE program_id=? AND contract_id=?", (pg, cid)).fetchone():
+                    return self._send(400, {"error": "Contract is not linked to this Program"})
+                ps, pe = body.get("period_start"), body.get("period_end")
+                period = body.get("period") or (ps or "")[:7]
+                if ps and pe and (ps[:7] != pe[:7]): return self._send(400, {"error": "Period must be one calendar month"})
+                worker = body.get("worker_name") or me["username"]
+                dup = db.execute("SELECT id, version FROM time_reports WHERE program_id=? AND contract_id=? AND period=? AND COALESCE(worker_name,owner)=?", (pg, cid, period, worker)).fetchone()
+                if dup and not body.get("create_new_version"):
+                    return self._send(409, {"error": "A time report already exists for this program, contract, period and worker", "id": dup["id"], "next_version": dup["version"] + 1})
+                ver = (dup["version"] + 1) if (dup and body.get("create_new_version")) else 1
                 rid = "TR-" + uuid.uuid4().hex[:6].upper()
-                db.execute("INSERT INTO time_reports (id, owner, project_id, period_start, period_end, status) VALUES (?,?,?,?,?,?)", (rid, owner, body.get("project_id",""), ps, pe, "draft"))
+                db.execute("INSERT INTO time_reports (id, owner, project_id, period, period_start, period_end, status, program_id, contract_id, worker_name, version, allocated_hours, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,datetime('now'),datetime('now'))",
+                           (rid, me["username"], "", period, ps, pe, "draft", pg, cid, worker, ver, body.get("allocated_hours")))
                 log_history(db, rid, "Created", "Report", "New report", "draft", me["username"])
-                db.commit(); return self._send(200, {"ok": True, "id": rid})
+                db.commit(); return self._send(200, {"ok": True, "id": rid, "version": ver})
             if path == "/api/timereports/status":
                 me = self._user()
                 if not me: return self._send(401, {"error": "Not logged in"})
@@ -1410,7 +1610,7 @@ async function go(){const m=document.getElementById('m');m.className='';
                     d0 = datetime.strptime(day, "%Y-%m-%d")
                     d0 = d0 - timedelta(days=(d0.weekday()))
                     week = d0.strftime("%Y-%m-%d")
-                db.execute("INSERT INTO time_entries VALUES (?,?,?,?,?,?,?,?)", (tid, body.get("deliverable_id") or None, body.get("owner"), float(body.get("hours", 0)), week, body.get("project_id", ""), day, body.get("note", "")))
+                db.execute("INSERT INTO time_entries (id, deliverable_id, owner, hours, week, project_id, day, note, time_report_id, rate_type, task_label) VALUES (?,?,?,?,?,?,?,?,?,?,?)", (tid, body.get("deliverable_id") or None, body.get("owner"), float(body.get("hours", 0)), week, body.get("project_id", ""), day, body.get("note", ""), body.get("time_report_id"), body.get("rate_type", "standard"), body.get("task_label", "")))
                 rep = db.execute("SELECT id FROM time_reports WHERE owner=? AND period_start<=? AND period_end>=? ORDER BY period_start DESC LIMIT 1", (body.get("owner"), day or week, day or week)).fetchone()
                 if rep:
                     log_history(db, rep["id"], "Hours updated", f"{body.get('project_id','?')} · {day or week}", "0 h", f"{float(body.get('hours',0))} h", body.get("owner"))

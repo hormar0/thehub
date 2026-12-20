@@ -1,0 +1,198 @@
+import { useEffect, useState } from 'react';
+import { api } from '../../lib/api';
+import { Card, inputCls } from '../ui';
+import { cn } from '../../utils';
+import MailSettings from './MailSettings';
+
+function BillingDefaults() {
+  const [v, setV] = useState<Record<string, string>>({ billing_default_currency: 'SEK', billing_pdf_max_mb: '5', allow_shared_projects: '0' });
+  const [msg, setMsg] = useState('');
+  useEffect(() => { api<any>('/settings').then(s => { const m = { ...v }; (s.program_settings || []).forEach((x: any) => { if (x.key.startsWith('billing_') || x.key === 'allow_shared_projects') m[x.key] = x.value; }); setV(m); }).catch(() => {}); }, []);
+  const save = async () => { for (const k of ['billing_default_currency', 'billing_default_notice_text', 'billing_pdf_max_mb', 'allow_shared_projects', 'billing_default_worker_name', 'billing_default_time_reporter_name']) await api('/settings/set', 'POST', { key: k, value: v[k] || '' }); setMsg('Saved ✓'); };
+  return (
+    <Card className="mb-4 p-4">
+      <div className="mb-3 text-sm font-bold text-navy">Billing Defaults (inherited by new contracts)</div>
+      <div className="grid grid-cols-1 gap-2 md:grid-cols-2">
+        <label className="block"><span className="text-[11px] font-semibold text-slate-500">Default currency</span>
+          <select value={v.billing_default_currency || 'SEK'} onChange={e => setV({ ...v, billing_default_currency: e.target.value })} className={inputCls + ' w-full py-1.5 text-xs'}><option>SEK</option><option>EUR</option><option>USD</option><option>NOK</option><option>DKK</option></select></label>
+        <label className="block"><span className="text-[11px] font-semibold text-slate-500">PDF max upload (MB)</span>
+          <input type="number" value={v.billing_pdf_max_mb || '5'} onChange={e => setV({ ...v, billing_pdf_max_mb: e.target.value })} className={inputCls + ' w-full py-1.5 text-xs'} /></label>
+        <label className="block"><span className="text-[11px] font-semibold text-slate-500">Default worker name</span>
+          <input value={v.billing_default_worker_name || ''} onChange={e => setV({ ...v, billing_default_worker_name: e.target.value })} className={inputCls + ' w-full py-1.5 text-xs'} /></label>
+        <label className="block"><span className="text-[11px] font-semibold text-slate-500">Default time reporter</span>
+          <input value={v.billing_default_time_reporter_name || ''} onChange={e => setV({ ...v, billing_default_time_reporter_name: e.target.value })} className={inputCls + ' w-full py-1.5 text-xs'} /></label>
+        <label className="block md:col-span-2"><span className="text-[11px] font-semibold text-slate-500">Default self-billing notice text</span>
+          <textarea rows={3} value={v.billing_default_notice_text || ''} onChange={e => setV({ ...v, billing_default_notice_text: e.target.value })} className={inputCls + ' w-full py-1.5 text-xs'} /></label>
+        <label className="flex items-center gap-2 md:col-span-2"><input type="checkbox" checked={v.allow_shared_projects === '1'} onChange={e => setV({ ...v, allow_shared_projects: e.target.checked ? '1' : '0' })} />
+          <span className="text-xs font-semibold text-slate-600">Allow a project to map to multiple programs</span></label>
+      </div>
+      <div className="mt-3 flex items-center gap-2"><button onClick={save} className="rounded-lg bg-navy px-3 py-1.5 text-xs font-semibold text-white">Save</button>{msg && <span className="text-[11px] font-semibold text-emerald-600">{msg}</span>}</div>
+    </Card>
+  );
+}
+
+function ProgramsTab() {
+  const [programs, setPrograms] = useState<any[]>([]);
+  const [contracts, setContracts] = useState<any[]>([]);
+  const load = () => { api<any[]>('/programs').then(setPrograms).catch(() => {}); api<any[]>('/contracts').then(setContracts).catch(() => {}); };
+  useEffect(load, []);
+  const saveContracts = async (pid: string, list: Array<[string, boolean]>) => { await api('/programs/contracts', 'POST', { program_id: pid, contracts: list }); load(); };
+  return (
+    <Card className="mb-4 p-4">
+      <div className="mb-2 flex items-center"><div className="text-sm font-bold text-navy">Programs</div><span className="flex-1" />
+        <button onClick={async () => { const name = prompt('Program name'); if (name) { await api('/programs/add', 'POST', { name }); load(); } }} className="rounded-lg bg-navy px-3 py-1.5 text-xs font-semibold text-white">+ New Program</button></div>
+      <table className="w-full text-xs">
+        <thead><tr className="border-b border-slate-200 text-left text-[10px] uppercase text-slate-400"><th className="px-2 py-1">Program</th><th className="px-2 py-1">Status</th><th className="px-2 py-1">Contracts</th><th className="px-2 py-1">Projects</th><th className="px-2 py-1">Draft periods</th><th /></tr></thead>
+        <tbody>{programs.map(p => (
+          <tr key={p.id} className="border-b border-slate-100">
+            <td className="px-2 py-2 font-bold">{p.name}<div className="text-[10px] font-normal text-slate-400">{p.id}</div></td>
+            <td className="px-2 py-2"><span className={cn('rounded-full px-2 py-0.5 text-[10px] font-semibold', p.status === 'active' ? 'bg-emerald-100 text-emerald-700' : 'bg-slate-100 text-slate-500')}>{p.status}</span></td>
+            <td className="px-2 py-2">{(p.contract_ids || []).map((cid: string) => contracts.find(c => c.id === cid)?.name || cid).join(', ') || '—'}
+              <div><button className="text-[10px] font-semibold text-blue-600 underline" onClick={() => {
+                const sel = prompt('Contract IDs (comma-separated), first = primary:\n' + contracts.map(c => c.id + ' ' + c.name).join('\n'), (p.contract_ids || []).join(','));
+                if (sel) saveContracts(p.id, sel.split(',').map(s => s.trim()).filter(Boolean).map((c, i) => [c, i === 0]));
+              }}>edit links</button></div></td>
+            <td className="px-2 py-2 tabular">{p.project_count}</td>
+            <td className="px-2 py-2 tabular">{p.draft_period_count}</td>
+            <td className="px-2 py-2 text-right">{p.status === 'active' && <button onClick={async () => { if (p.draft_period_count > 0 && !confirm(`Program has ${p.draft_period_count} draft period(s). Archive anyway?`)) return; await api('/programs/update', 'POST', { id: p.id, status: 'archived' }); load(); }} className="rounded border border-slate-200 px-1.5 py-0.5 text-[10px]">Archive</button>}</td>
+          </tr>
+        ))}</tbody>
+      </table>
+    </Card>
+  );
+}
+
+function MappingTab() {
+  const [programs, setPrograms] = useState<any[]>([]);
+  const [projects, setProjects] = useState<any[]>([]);
+  const [sel, setSel] = useState('');
+  const [q, setQ] = useState('');
+  const [msg, setMsg] = useState('');
+  const load = () => { api<any[]>('/programs').then(ps => { setPrograms(ps || []); if (!sel && ps?.length) setSel(ps[0].id); }).catch(() => {}); api<any>('/program').then(d => setProjects(d.projects || [])).catch(() => {}); };
+  useEffect(load, []);
+  const mapped = (programs.find(p => p.id === sel)?.project_ids) || [];
+  const assign = async (pid: string) => {
+    try {
+      await api('/programs/projects', 'POST', { program_id: sel, project_ids: [pid] });
+      setMsg('Assigned ✓'); load();
+    } catch (e: any) {
+      try { const j = JSON.parse(String(e).replace(/^Error: /, '')); if (j.error === 'move' && confirm(`Move ${pid} from ${j.from} to ${sel}?`)) { await api('/programs/projects', 'POST', { program_id: sel, project_ids: [pid], confirm_move: true }); setMsg('Moved ✓'); load(); } } catch { setMsg(String(e)); }
+    }
+  };
+  const filtered = projects.filter(p => !q || p.name.toLowerCase().includes(q.toLowerCase()) || p.id.toLowerCase().includes(q.toLowerCase()));
+  return (
+    <Card className="mb-4 p-4">
+      <div className="mb-2 flex flex-wrap items-center gap-2">
+        <div className="text-sm font-bold text-navy">Program–Project Mapping</div>
+        <select value={sel} onChange={e => setSel(e.target.value)} className={cn(inputCls, 'w-auto py-1.5 text-xs')}>{programs.map(p => <option key={p.id} value={p.id}>{p.name} ({p.project_count})</option>)}</select>
+        <input value={q} onChange={e => setQ(e.target.value)} placeholder="Search projects…" className={cn(inputCls, 'w-40 py-1.5 text-xs')} />
+        {msg && <span className="text-[11px] font-semibold text-emerald-600">{msg}</span>}
+      </div>
+      {projects.some(p => !programs.some(pg => (pg.project_ids || []).includes(p.id))) && <div className="mb-2 rounded bg-amber-50 p-2 text-[11px] text-amber-800">Some projects are not mapped to any program.</div>}
+      <div className="space-y-1">
+        {filtered.map(p => {
+          const mine = mapped.includes(p.id);
+          const other = programs.find(pg => pg.id !== sel && (pg.project_ids || []).includes(p.id));
+          return (
+            <div key={p.id} className="flex items-center gap-2 rounded-lg border border-slate-100 px-3 py-2 text-xs">
+              <span className="font-semibold">{p.name} <span className="text-slate-400">({p.id})</span></span>
+              {mine && <span className="rounded-full bg-blue-100 px-2 py-0.5 text-[10px] font-bold text-blue-700">✓ {programs.find(pg => pg.id === sel)?.name}</span>}
+              {other && !mine && <span className="rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-bold text-amber-800">in {other.name}</span>}
+              {!mine && !other && <span className="rounded-full bg-slate-100 px-2 py-0.5 text-[10px] font-semibold text-slate-500">unassigned</span>}
+              <span className="flex-1" />
+              {!mine && <button onClick={() => assign(p.id)} className="rounded border border-slate-200 px-2 py-0.5 text-[10px] font-semibold">Assign to {programs.find(pg => pg.id === sel)?.name}</button>}
+            </div>
+          );
+        })}
+      </div>
+    </Card>
+  );
+}
+
+const CONTRACT_FIELDS: Array<[string, string, string]> = [
+  ['name', 'Contract Name', 'text'], ['supplier_contract_id', 'Supplier Contract ID', 'text'], ['client_name', 'Client Name', 'text'], ['supplier_entity', 'Supplier / Entity', 'text'],
+  ['start_date', 'Start Date', 'date'], ['end_date', 'End Date', 'date'], ['currency', 'Currency', 'text'], ['total_budget', 'Total Budget', 'number'],
+  ['opening_remaining_budget', 'Opening Remaining Budget (optional)', 'number'], ['default_hourly_rate', 'Default Hourly Rate', 'number'], ['default_task_label', 'Default Task Label', 'text'],
+  ['default_period_hours', 'Default Period Hours', 'number'], ['overtime_rate', 'Overtime Rate', 'number'], ['standby_rate', 'Standby Rate', 'number'], ['travel_rate', 'Travel Rate', 'number'],
+  ['worker_name', 'Worker Name', 'text'], ['client_contact_name', 'Client Contact', 'text'], ['supplier_contact_name', 'Supplier Contact', 'text'],
+  ['time_reporter_name', 'Time Reporter', 'text'], ['notice_text', 'Self-Billing Notice Text', 'textarea'],
+];
+
+function ContractsTab() {
+  const [contracts, setContracts] = useState<any[]>([]);
+  const [programs, setPrograms] = useState<any[]>([]);
+  const [edit, setEdit] = useState<any | null>(null);
+  const [showArchived, setShowArchived] = useState(false);
+  const load = () => { api<any[]>('/contracts' + (showArchived ? '' : '?status=active')).then(setContracts).catch(() => {}); api<any[]>('/programs').then(setPrograms).catch(() => {}); };
+  useEffect(load, [showArchived]);
+  const save = async () => {
+    if (!edit) return;
+    await api('/contracts', 'POST', edit);
+    if (edit._programs) await api('/programs/contracts', 'POST', { program_id: edit._programs, contracts: (contracts.find(c => c.id === edit.id)?.program_ids || []).map((c: string, i: number) => [c, i === 0]) });
+    setEdit(null); load();
+  };
+  return (
+    <Card className="mb-4 p-4">
+      <div className="mb-2 flex items-center"><div className="text-sm font-bold text-navy">Contracts</div><span className="flex-1" />
+        <label className="mr-2 flex items-center gap-1 text-[11px] font-semibold text-slate-500"><input type="checkbox" checked={showArchived} onChange={e => setShowArchived(e.target.checked)} /> show archived</label>
+        <button onClick={() => setEdit({ name: '', currency: 'SEK', status: 'active', allow_pdf_attachment: 1, is_default: contracts.length === 0 ? 1 : 0 })} className="rounded-lg bg-navy px-3 py-1.5 text-xs font-semibold text-white">+ New Contract</button></div>
+      <table className="w-full text-xs">
+        <thead><tr className="border-b border-slate-200 text-left text-[10px] uppercase text-slate-400"><th className="px-2 py-1">Contract</th><th className="px-2 py-1">Client</th><th className="px-2 py-1">Supplier</th><th className="px-2 py-1">Program(s)</th><th className="px-2 py-1">Rate</th><th className="px-2 py-1">Budget</th><th className="px-2 py-1">Status</th><th /></tr></thead>
+        <tbody>{contracts.map(c => (
+          <tr key={c.id} className="border-b border-slate-100">
+            <td className="px-2 py-2 font-bold">{c.name}<div className="text-[10px] font-normal text-slate-400">{c.supplier_contract_id || c.id}{c.is_default ? ' • default' : ''}</div></td>
+            <td className="px-2 py-2">{c.client_name || '—'}</td><td className="px-2 py-2">{c.supplier_entity || '—'}</td>
+            <td className="px-2 py-2">{(c.program_ids || '').split(',').filter(Boolean).map((pid: string) => programs.find(p => p.id === pid)?.name || pid).join(', ') || '—'}</td>
+            <td className="px-2 py-2 tabular">{c.default_hourly_rate} {c.currency}/h</td>
+            <td className="px-2 py-2 tabular">{Number(c.total_budget || 0).toLocaleString('sv-SE')} {c.currency}</td>
+            <td className="px-2 py-2"><span className={cn('rounded-full px-2 py-0.5 text-[10px] font-semibold', c.status === 'active' ? 'bg-emerald-100 text-emerald-700' : 'bg-slate-100 text-slate-500')}>{c.status}</span></td>
+            <td className="px-2 py-2 text-right">
+              <button onClick={() => setEdit(c)} className="mr-1 rounded border border-slate-200 px-1.5 py-0.5 text-[10px]">Edit</button>
+              <button onClick={async () => { const st = c.status === 'active' ? 'archived' : 'active'; await api('/contracts/' + c.id + '/status', 'POST', { status: st }).catch(e => alert(String(e))); load(); }} className="rounded border border-slate-200 px-1.5 py-0.5 text-[10px]">{c.status === 'active' ? 'Archive' : 'Restore'}</button>
+            </td>
+          </tr>
+        ))}</tbody>
+      </table>
+      {edit && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4" onClick={() => setEdit(null)}>
+          <div className="max-h-[90vh] w-full max-w-2xl overflow-y-auto rounded-2xl bg-white p-5 shadow-xl" onClick={e => e.stopPropagation()}>
+            <div className="mb-3 text-sm font-bold text-navy">{edit.id ? 'Edit contract' : '+ New contract'}</div>
+            <div className="grid grid-cols-1 gap-2 md:grid-cols-2">
+              {CONTRACT_FIELDS.map(([k, label, type]) => (
+                <label key={k} className={cn('block', type === 'textarea' && 'md:col-span-2')}>
+                  <span className="text-[11px] font-semibold text-slate-500">{label}</span>
+                  {type === 'textarea'
+                    ? <textarea rows={3} value={edit[k] || ''} onChange={e => setEdit({ ...edit, [k]: e.target.value })} className={inputCls + ' w-full py-1.5 text-xs'} />
+                    : <input type={type} step={type === 'number' ? 'any' : undefined} value={edit[k] ?? ''} onChange={e => setEdit({ ...edit, [k]: e.target.value })} className={inputCls + ' w-full py-1.5 text-xs'} />}
+                </label>
+              ))}
+            </div>
+            <div className="mt-3 flex justify-end gap-2">
+              <button onClick={() => setEdit(null)} className="rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-semibold text-slate-600">Cancel</button>
+              <button onClick={save} className="rounded-lg bg-navy px-3 py-1.5 text-xs font-semibold text-white">Save</button>
+            </div>
+          </div>
+        </div>
+      )}
+    </Card>
+  );
+}
+
+export default function SettingsView() {
+  const [tab, setTab] = useState('Programs');
+  return (
+    <div>
+      <h2 className="mb-3 text-lg font-bold text-navy">Settings</h2>
+      <div className="mb-4 flex flex-wrap gap-1">
+        {['Programs', 'Mapping', 'Contracts', 'Billing Defaults', 'Mail (SMTP)'].map(t => (
+          <button key={t} onClick={() => setTab(t)} className={cn('rounded-t-lg border border-b-0 px-3 py-1.5 text-xs font-semibold', tab === t ? 'border-slate-300 bg-white text-navy' : 'border-transparent text-slate-400 hover:text-slate-600')}>{t}</button>
+        ))}
+      </div>
+      {tab === 'Programs' && <ProgramsTab />}
+      {tab === 'Mapping' && <MappingTab />}
+      {tab === 'Contracts' && <ContractsTab />}
+      {tab === 'Billing Defaults' && <BillingDefaults />}
+      {tab === 'Mail (SMTP)' && <MailSettings />}
+    </div>
+  );
+}
