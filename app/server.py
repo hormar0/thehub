@@ -68,6 +68,51 @@ def log_history(db, report_id, action, field, old, new, by):
     db.execute("INSERT INTO time_report_history (report_id, old_status, new_status, changed_by, at, action, field) VALUES (?,?,?,?,?,?,?)",
                (report_id, old, new, by, datetime.utcnow().isoformat(), action, field))
 
+
+GENERIC_OWNERS = {"", "team", "tbc", "tbd", "unassigned", "workstream", "all", "n/a", "na"}
+
+def _bdays(d1, d2):
+    """Business days (Mon-Fri) overlapping [d1, d2] inclusive."""
+    from datetime import date, timedelta
+    a = date.fromisoformat(d1); b = date.fromisoformat(d2)
+    if b < a: return 0
+    n, d = 0, a
+    while d <= b:
+        if d.weekday() < 5: n += 1
+        d += timedelta(days=1)
+    return n
+
+def _buckets(start, periods, bucket):
+    from datetime import date, timedelta
+    a = date.fromisoformat(start); out = []
+    for i in range(periods):
+        if bucket == "week":
+            s0 = a + timedelta(weeks=i); s0 = s0 - timedelta(days=s0.weekday()); e0 = s0 + timedelta(days=6); key = s0.isoformat()
+        else:
+            y, m = a.year + (a.month + i - 1) // 12, (a.month + i - 1) % 12 + 1
+            s0 = date(y, m, 1); e0 = date(y + (m == 12), (m % 12) + 1, 1) - timedelta(days=1); key = f"{y}-{m:02d}"
+        out.append((key, s0.isoformat(), e0.isoformat()))
+    return out
+
+def _res_capacity(db, r, bstart, bend):
+    cap = r["weekly_capacity_hours"] * (_bdays(bstart, bend) / 5.0)
+    off = 0.0
+    for t in db.execute("SELECT * FROM resource_time_off WHERE resource_id=? AND start_date<=? AND end_date>=?", (r["id"], bend, bstart)).fetchall():
+        ov = _bdays(max(t["start_date"], bstart), min(t["end_date"], bend))
+        off += min(t["hours_per_day"], r["weekly_capacity_hours"] / 5.0) * ov
+    planned_h = planned_s = 0.0
+    for a in db.execute("SELECT * FROM resource_allocations WHERE resource_id=? AND status='active' AND start_date<=? AND end_date>=?", (r["id"], bend, bstart)).fetchall():
+        ov_bd = _bdays(max(a["start_date"], bstart), min(a["end_date"], bend))
+        h = (a["hours_per_week"] if a["input_mode"] == "hours" and a["hours_per_week"] is not None else r["weekly_capacity_hours"] * (a["allocation_pct"] or 0) / 100.0) * (ov_bd / 5.0)
+        if a["allocation_type"] == "hard": planned_h += h
+        else: planned_s += h
+    actual = db.execute("SELECT COALESCE(SUM(hours),0) h FROM time_entries WHERE (owner=? OR lower(owner)=lower(?)) AND day BETWEEN ? AND ?", (r["username"] or "", r["full_name"], bstart, bend)).fetchone()["h"]
+    net = cap - off
+    util = round((planned_h + planned_s) / net * 100) if net > 0 else None
+    conflict = None
+    if net <= 0 and (planned_h + planned_s) > 0: conflict = "time_off_overlap"
+    return dict(capacity=round(cap, 2), time_off=round(off, 2), net=round(net, 2), hard=round(planned_h, 2), soft=round(planned_s, 2), planned=round(planned_h + planned_s, 2), actual=round(actual, 2), utilization_pct=util, conflict=conflict)
+
 def init_db():
     db = get_db()
     db = get_db()
@@ -975,6 +1020,153 @@ async function go(){const m=document.getElementById('m');m.className='';
                 except Exception:
                     v = "dev"
                 return self._send(200, {"version": v})
+            if path == "/api/resources/overview":
+                me = self._user()
+                if not me: return self._send(401, {"error": "Not logged in"})
+                q = self.path
+                def qp(k, d=None):
+                    return q.split(k + "=")[-1].split("&")[0] if (k + "=") in q else d
+                import datetime as _dt
+                d_to = qp("date_to") or (_dt.date.today() + _dt.timedelta(weeks=12)).isoformat()
+                d_from = qp("date_from") or (_dt.date.today() - _dt.timedelta(weeks=4)).isoformat()
+                bucket = qp("bucket", "week")
+                periods = 16 if bucket == "week" else 6
+                res = rows(db.execute("SELECT * FROM resources WHERE status='active'"))
+                buckets = _buckets(d_from, periods, bucket)
+                trend = []
+                for key, bs, be in buckets:
+                    tot = toff = hard = soft = act = 0.0
+                    for r in res:
+                        c = _res_capacity(db, r, bs, be)
+                        tot += c["capacity"]; toff += c["time_off"]; hard += c["hard"]; soft += c["soft"]; act += c["actual"]
+                    trend.append({"bucket_key": key, "label": key, "total_capacity": round(tot,1), "time_off_hours": round(toff,1), "net_capacity": round(tot-toff,1), "hard_planned": round(hard,1), "soft_planned": round(soft,1), "actual_hours": round(act,1)})
+                utils = [c for r in res for c in [_res_capacity(db, r, d_from, d_to)] if c["utilization_pct"] is not None]
+                kpis = {
+                    "total_active": len(res),
+                    "internal_count": sum(1 for r in res if r["resource_type"] == "internal"),
+                    "external_count": sum(1 for r in res if r["resource_type"] != "internal"),
+                    "avg_utilization_pct": round(sum(c["utilization_pct"] for c in utils) / len(utils)) if utils else 0,
+                    "over_allocated_count": sum(1 for c in utils if c["utilization_pct"] > 100),
+                    "bench_count": sum(1 for c in utils if c["utilization_pct"] <= 80),
+                    "bench_hours": round(sum(c["net"] - c["planned"] for c in utils if c["utilization_pct"] <= 80), 1),
+                    "generic_owner_items": db.execute("SELECT COUNT(*) c FROM deliverables WHERE lower(coalesce(owner,'')) IN ('','team','tbc','tbd','unassigned','workstream','all','n/a')").fetchone()["c"] + db.execute("SELECT COUNT(*) c FROM projects WHERE lower(coalesce(pm,'')) IN ('','team','tbc','tbd','unassigned','workstream','all','n/a')").fetchone()["c"],
+                }
+                dist = {t: sum(1 for r in res if r["resource_type"] == t) for t in ("internal","system_integrator","vendor","contractor")}
+                conflicts = []
+                for r in res:
+                    peak = None
+                    for key, bs, be in buckets:
+                        c = _res_capacity(db, r, bs, be)
+                        if c["utilization_pct"] is not None and c["utilization_pct"] > 100 and (peak is None or c["utilization_pct"] > peak[0]):
+                            peak = (c["utilization_pct"], key)
+                    if peak: conflicts.append({"resource_id": r["id"], "name": r["full_name"], "peak_pct": peak[0], "peak_bucket": peak[1]})
+                generic = [{"entity_type": "deliverable", "id": d["id"], "title": d["title"], "current_owner": d["owner"], "status": d["state"]} for d in rows(db.execute("SELECT * FROM deliverables WHERE lower(coalesce(owner,'')) IN ('','team','tbc','tbd','unassigned','workstream','all','n/a')"))]
+                generic += [{"entity_type": "project", "id": p["id"], "title": p["name"], "current_owner": p["pm"], "status": p["status"]} for p in rows(db.execute("SELECT * FROM projects WHERE lower(coalesce(pm,'')) IN ('','team','tbc','tbd','unassigned','workstream','all','n/a')"))]
+                return self._send(200, {"kpis": kpis, "capacity_trend": trend, "type_distribution": dist, "conflicts": conflicts, "generic_owners": generic})
+            if path == "/api/resources/capacity":
+                me = self._user()
+                if not me: return self._send(401, {"error": "Not logged in"})
+                q = self.path
+                def qp2(k, d=None): return q.split(k + "=")[-1].split("&")[0] if (k + "=") in q else d
+                import datetime as _dt
+                bucket = qp2("bucket", "week")
+                periods = int(qp2("periods", 12 if bucket == "week" else 6))
+                start = qp2("start") or _dt.date.today().isoformat()
+                res = rows(db.execute("SELECT * FROM resources WHERE status='active' ORDER BY full_name"))
+                buckets = _buckets(start, periods, bucket)
+                rowsout = []
+                for r in res:
+                    cells = []
+                    for key, bs, be in buckets:
+                        c = _res_capacity(db, r, bs, be)
+                        cells.append({"bucket": key, **c})
+                    rowsout.append({"resource_id": r["id"], "name": r["full_name"], "cells": cells,
+                                    "allocations": rows(db.execute("SELECT * FROM resource_allocations WHERE resource_id=? AND status='active'", (r["id"],))),
+                                    "time_off": rows(db.execute("SELECT * FROM resource_time_off WHERE resource_id=?", (r["id"],)))})
+                return self._send(200, {"buckets": [{"key": k, "start": bs, "end": be} for k, bs, be in buckets], "rows": rowsout})
+            if path == "/api/resources/suggestions":
+                me = self._user()
+                if not me: return self._send(401, {"error": "Not logged in"})
+                q = self.path
+                def qp3(k, d=None): return q.split(k + "=")[-1].split("&")[0] if (k + "=") in q else d
+                import datetime as _dt
+                d_from = qp3("start_date") or _dt.date.today().isoformat()
+                d_to = qp3("end_date") or ( _dt.date.today() + _dt.timedelta(weeks=4)).isoformat()
+                hpw = float(qp3("hours_per_week", 40))
+                skills = [x.strip().lower() for x in (qp3("skill") or "").split(",") if x.strip()]
+                out = []
+                for r in rows(db.execute("SELECT * FROM resources WHERE status='active'")):
+                    c = _res_capacity(db, r, d_from, d_to)
+                    free = max(0.0, c["net"] - c["planned"])
+                    sk = rows(db.execute("SELECT skill_name, proficiency FROM resource_skills WHERE resource_id=?", (r["id"],)))
+                    match = sum(2 * s["proficiency"] for s in sk if s["skill_name"].lower() in skills) if skills else 0
+                    score = match * 10 + (100 if free >= hpw else 0) + (20 if (r["department"] or "") == (qp3("department") or r["department"]) else 0)
+                    if free >= hpw * 0.5 or match > 0:
+                        out.append({"resource_id": r["id"], "name": r["full_name"], "free_hours": round(free,1), "skills": [s["skill_name"] for s in sk], "score": score,
+                                    "reasons": ([f"Expert match" if match else ""] + ([f"{round(free,0)}h/wk free"] if free >= hpw else []) + [f"{r['region']}" if r["region"] else ""])})
+                out.sort(key=lambda x: -x["score"])
+                return self._send(200, out[:5])
+            if path == "/api/resources/actuals":
+                me = self._user()
+                if not me: return self._send(401, {"error": "Not logged in"})
+                q = self.path
+                def qp4(k, d=None): return q.split(k + "=")[-1].split("&")[0] if (k + "=") in q else d
+                import datetime as _dt
+                today = _dt.date.today()
+                d_from = qp4("date_from") or f"{today.year}-{today.month:02d}-01"
+                d_to = qp4("date_to") or today.isoformat()
+                out = []
+                for r in rows(db.execute("SELECT * FROM resources WHERE status='active' ORDER BY full_name")):
+                    c = _res_capacity(db, r, d_from, d_to)
+                    actual = c["actual"]
+                    planned = c["planned"]
+                    var = round(actual - planned, 2)
+                    flag = "on_plan" if abs(var) <= max(4, planned * 0.1) and planned > 0 else ("unlogged" if actual == 0 and planned > 0 else ("unplanned_burn" if actual > 0 and planned == 0 else "over_plan"))
+                    out.append({"resource_id": r["id"], "name": r["full_name"], "net_capacity": c["net"], "planned": planned, "actual": actual, "variance": var, "attainment": round(actual / planned * 100) if planned else None, "status_flag": flag, "rate": r["hourly_bill_rate"], "currency": r["currency"]})
+                return self._send(200, out)
+            if path.startswith("/api/resources/") and path.count("/") == 3:
+                me = self._user()
+                if not me: return self._send(401, {"error": "Not logged in"})
+                rid = path.split("/api/resources/")[-1]
+                r = db.execute("SELECT * FROM resources WHERE id=?", (rid,)).fetchone()
+                if not r: return self._send(404, {"error": "not found"})
+                r = dict(r)
+                r["skills"] = rows(db.execute("SELECT * FROM resource_skills WHERE resource_id=?", (rid,)))
+                r["allocations"] = rows(db.execute("SELECT a.*, p.name AS program_name, pr.name AS project_name FROM resource_allocations a LEFT JOIN programs p ON p.id=a.program_id LEFT JOIN projects pr ON pr.id=a.project_id WHERE a.resource_id=?", (rid,)))
+                r["time_off"] = rows(db.execute("SELECT * FROM resource_time_off WHERE resource_id=?", (rid,)))
+                r["owned_deliverables"] = rows(db.execute("SELECT * FROM deliverables WHERE owner=? OR lower(owner)=lower(?)", (r["username"] or "", r["full_name"])))
+                return self._send(200, r)
+            if path == "/api/resources":
+                me = self._user()
+                if not me: return self._send(401, {"error": "Not logged in"})
+                q = self.path
+                def qp5(k, d=None): return q.split(k + "=")[-1].split("&")[0] if (k + "=") in q else d
+                import datetime as _dt
+                d_to = qp5("date_to") or (_dt.date.today() + _dt.timedelta(weeks=12)).isoformat()
+                d_from = qp5("date_from") or (_dt.date.today() - _dt.timedelta(weeks=4)).isoformat()
+                sql = "SELECT * FROM resources WHERE 1=1"; args = []
+                for k in ("resource_type","department","region","status"):
+                    v = qp5(k)
+                    if v: sql += f" AND {k}=?"; args.append(v)
+                qv = qp5("q")
+                if qv: sql += " AND (full_name LIKE ? OR role_title LIKE ? OR vendor_org LIKE ?)"; args += [f"%{qv}%"]*3
+                sk = qp5("skill")
+                if sk: sql += " AND id IN (SELECT resource_id FROM resource_skills WHERE lower(skill_name)=lower(?))"; args.append(sk)
+                sql += " ORDER BY full_name"
+                out = []
+                for r in rows(db.execute(sql, args)):
+                    r["skills"] = rows(db.execute("SELECT skill_name, proficiency FROM resource_skills WHERE resource_id=?", (r["id"],)))
+                    c = _res_capacity(db, r, d_from, d_to)
+                    r["active_allocation_pct"] = c["utilization_pct"]
+                    r["planned_hours"] = c["planned"]; r["available_hours"] = round(max(0, c["net"] - c["planned"]), 1); r["actual_hours"] = c["actual"]
+                    r["over_allocated"] = bool(c["utilization_pct"] and c["utilization_pct"] > 100)
+                    r["owned_deliverables_count"] = db.execute("SELECT COUNT(*) c FROM deliverables WHERE owner=? OR lower(owner)=lower(?)", (r["username"] or "", r["full_name"])).fetchone()["c"]
+                    out.append(r)
+                fo = {"departments": [x[0] for x in db.execute("SELECT DISTINCT department FROM resources WHERE department<>''")],
+                      "regions": [x[0] for x in db.execute("SELECT DISTINCT region FROM resources WHERE region<>''")],
+                      "skills": [x[0] for x in db.execute("SELECT DISTINCT skill_name FROM resource_skills")],
+                      "vendor_orgs": [x[0] for x in db.execute("SELECT DISTINCT vendor_org FROM resources WHERE vendor_org<>''")]}
+                return self._send(200, {"resources": out, "filter_options": fo})
             if path == "/api/programs":
                 out = []
                 for p in rows(db.execute("SELECT * FROM programs ORDER BY name")):
@@ -1539,6 +1731,97 @@ async function go(){const m=document.getElementById('m');m.className='';
                 db.execute("UPDATE time_reports SET program_id=?, contract_id=?, needs_link=0, updated_at=datetime('now') WHERE id=?", (body.get("program_id"), body.get("contract_id"), rid))
                 log_history(db, rid, "link_changed", "Program/Contract link", None, f"{body.get('program_id')} / {body.get('contract_id')}", me["username"])
                 db.commit(); return self._send(200, {"ok": True})
+            if path == "/api/resources/import-existing":
+                me = self._user()
+                if not me: return self._send(401, {"error": "Not logged in"})
+                cands = set()
+                for u in db.execute("SELECT username, name FROM users"): cands.add((u["username"], u["name"]))
+                for p in db.execute("SELECT pm FROM projects WHERE pm<>''"): cands.add((p["pm"], p["pm"]))
+                for d in db.execute("SELECT DISTINCT owner FROM deliverables WHERE owner<>''"): cands.add((d["owner"], d["owner"]))
+                for t in db.execute("SELECT DISTINCT owner FROM time_entries WHERE owner<>''"): cands.add((t["owner"], t["owner"]))
+                imported, skipped = [], 0
+                for handle, name in sorted(cands):
+                    if handle.lower() in GENERIC_OWNERS: skipped += 1; continue
+                    if db.execute("SELECT 1 FROM resources WHERE username=? OR lower(full_name)=lower(?)", (handle, name)).fetchone(): continue
+                    rid = "RES-" + uuid.uuid4().hex[:6].upper()
+                    u = db.execute("SELECT email, phone FROM users WHERE username=?", (handle,)).fetchone()
+                    db.execute("INSERT INTO resources (id, full_name, username, email, phone, weekly_capacity_hours, status, created_at, updated_at) VALUES (?,?,?,?,?,40,'active',datetime('now'),datetime('now'))",
+                               (rid, name or handle, handle if db.execute("SELECT 1 FROM users WHERE username=?", (handle,)).fetchone() else None, u["email"] if u else "", u["phone"] if u else ""))
+                    imported.append({"id": rid, "name": name or handle})
+                db.commit()
+                return self._send(200, {"imported_count": len(imported), "skipped_generic": skipped, "resources": imported})
+            if path == "/api/resources/reassign-owner":
+                me = self._user()
+                if not me: return self._send(401, {"error": "Not logged in"})
+                r = db.execute("SELECT * FROM resources WHERE id=?", (body.get("resource_id"),)).fetchone()
+                if not r: return self._send(404, {"error": "resource not found"})
+                name = r["full_name"]
+                if body.get("entity_type") == "deliverable":
+                    db.execute("UPDATE deliverables SET owner=? WHERE id=?", (name, body.get("id")))
+                else:
+                    db.execute("UPDATE projects SET pm=? WHERE id=?", (name, body.get("id")))
+                db.commit(); return self._send(200, {"ok": True})
+            if path == "/api/resources/allocations":
+                me = self._user()
+                if not me: return self._send(401, {"error": "Not logged in"})
+                if body.get("end_date") < body.get("start_date"): return self._send(400, {"error": "end_date before start_date"})
+                aid = body.get("id") or ("ALC-" + uuid.uuid4().hex[:6].upper())
+                if not db.execute("SELECT 1 FROM resources WHERE id=?", (body.get("resource_id"),)).fetchone():
+                    return self._send(400, {"error": "unknown resource_id"})
+                warn = None
+                for t in db.execute("SELECT * FROM resource_time_off WHERE resource_id=? AND start_date<=? AND end_date>=?", (body.get("resource_id"), body.get("end_date"), body.get("start_date"))):
+                    warn = "overlaps time off " + t["start_date"]
+                cols = "resource_id, program_id, project_id, role_on_project, allocation_type, input_mode, allocation_pct, hours_per_week, start_date, end_date, status, notes"
+                vals = [body.get(c) if body.get(c) not in (None, "") else ("active" if c == "status" else ("hard" if c == "allocation_type" else ("pct" if c == "input_mode" else ""))) for c in cols.split(", ")]
+                if db.execute("SELECT 1 FROM resource_allocations WHERE id=?", (aid,)).fetchone():
+                    db.execute(f"UPDATE resource_allocations SET {', '.join(c+'=?' for c in cols.split(', '))}, updated_at=datetime('now') WHERE id=?", vals + [aid])
+                else:
+                    db.execute(f"INSERT INTO resource_allocations (id, {cols}, created_at, updated_at) VALUES (?, {', '.join('?'*len(cols.split(', ')))}, datetime('now'), datetime('now'))", [aid] + vals)
+                db.commit(); return self._send(200, {"ok": True, "id": aid, "warning": warn})
+            if path.startswith("/api/resources/allocations/") and path.endswith("/delete"):
+                db.execute("DELETE FROM resource_allocations WHERE id=?", (path.split("/")[-2],)); db.commit()
+                return self._send(200, {"ok": True})
+            if path == "/api/resources/time-off":
+                me = self._user()
+                if not me: return self._send(401, {"error": "Not logged in"})
+                if body.get("end_date") < body.get("start_date"): return self._send(400, {"error": "end_date before start_date"})
+                tid = body.get("id") or ("OFF-" + uuid.uuid4().hex[:6].upper())
+                cols = "resource_id, start_date, end_date, hours_per_day, reason_type, note"
+                vals = [body.get(c) if body.get(c) not in (None, "") else (8.0 if c == "hours_per_day" else ("vacation" if c == "reason_type" else "")) for c in cols.split(", ")]
+                if db.execute("SELECT 1 FROM resource_time_off WHERE id=?", (tid,)).fetchone():
+                    db.execute(f"UPDATE resource_time_off SET {', '.join(c+'=?' for c in cols.split(', '))} WHERE id=?", vals + [tid])
+                else:
+                    db.execute(f"INSERT INTO resource_time_off (id, {cols}, created_at) VALUES (?, {', '.join('?'*len(cols.split(', ')))}, datetime('now'))", [tid] + vals)
+                db.commit(); return self._send(200, {"ok": True, "id": tid})
+            if path.startswith("/api/resources/time-off/") and path.endswith("/delete"):
+                db.execute("DELETE FROM resource_time_off WHERE id=?", (path.split("/")[-2],)); db.commit()
+                return self._send(200, {"ok": True})
+            if path.endswith("/status") and path.startswith("/api/resources/"):
+                me = self._user()
+                if not me: return self._send(401, {"error": "Not logged in"})
+                rid = path.split("/api/resources/")[-1].split("/")[0]
+                db.execute("UPDATE resources SET status=?, updated_at=datetime('now') WHERE id=?", (body.get("status"), rid))
+                db.commit(); return self._send(200, {"ok": True})
+            if path == "/api/resources":
+                me = self._user()
+                if not me: return self._send(401, {"error": "Not logged in"})
+                rid = body.get("id") or ("RES-" + uuid.uuid4().hex[:6].upper())
+                cols = "full_name, username, email, phone, role_title, resource_type, vendor_org, department, region, site_name, weekly_capacity_hours, hourly_cost_rate, hourly_bill_rate, currency, avatar_color, status, notes"
+                vals = []
+                for c in cols.split(", "):
+                    v = body.get(c)
+                    if v in (None, "") and c.endswith(("rate",)): v = None
+                    elif v in (None, "") and c not in ("username", "hourly_cost_rate", "hourly_bill_rate"): v = {"resource_type": "internal", "currency": "SEK", "status": "active", "weekly_capacity_hours": 40.0}.get(c, "")
+                    elif c == "weekly_capacity_hours" and v not in (None, ""): v = float(v)
+                    vals.append(v)
+                if db.execute("SELECT 1 FROM resources WHERE id=?", (rid,)).fetchone():
+                    db.execute(f"UPDATE resources SET {', '.join(c+'=?' for c in cols.split(', '))}, updated_at=datetime('now') WHERE id=?", vals + [rid])
+                else:
+                    db.execute(f"INSERT INTO resources (id, {cols}, created_at, updated_at) VALUES (?, {', '.join('?'*len(cols.split(', ')))}, datetime('now'), datetime('now'))", [rid] + vals)
+                db.execute("DELETE FROM resource_skills WHERE resource_id=?", (rid,))
+                for sk in body.get("skills") or []:
+                    db.execute("INSERT OR IGNORE INTO resource_skills (id, resource_id, skill_name, proficiency) VALUES (?,?,?,?)", ("SK-" + uuid.uuid4().hex[:8], rid, sk["name"], int(sk.get("proficiency", 2))))
+                db.commit(); return self._send(200, {"ok": True, "id": rid})
             if path == "/api/timereports/add":
                 me = self._user()
                 if not me: return self._send(401, {"error": "Not logged in"})

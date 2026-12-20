@@ -6,7 +6,7 @@ export type Stage = 'planning' | 'in_execution' | 'gate_review' | 'completed';
 
 export type ViewType =
   | 'home' | 'program' | 'projects' | 'work' | 'gates' | 'ledger' | 'raid'
-  | 'time' | 'expenses' | 'readiness' | 'settings'
+  | 'time' | 'resources' | 'expenses' | 'readiness' | 'settings'
   | 'list' | 'timeline' | 'board' | 'dashboard' | 'risks';
 
 export type SavedView = 'all' | 'attention' | 'thisMonth' | 'mine';

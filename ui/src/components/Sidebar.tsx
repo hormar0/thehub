@@ -16,6 +16,7 @@ const NAV: Array<{ label: string; icon: React.ElementType; view: ViewType }> = [
   { label: 'RAID', icon: TriangleAlert, view: 'raid' },
   { label: 'Time reporting', icon: Clock3, view: 'time' },
   { label: 'Expenses', icon: PiggyBank, view: 'expenses' },
+  { label: 'Resources', icon: Users, view: 'resources' },
   { label: 'Readiness', icon: Gauge, view: 'readiness' },
   { label: 'Settings', icon: Settings, view: 'settings' },
   { label: 'Portfolio views (list/timeline/board)', icon: ChartColumn, view: 'list' },

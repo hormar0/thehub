@@ -302,6 +302,61 @@ CREATE TABLE IF NOT EXISTS error_log (
     device TEXT NOT NULL DEFAULT ''
 );
 
+CREATE TABLE IF NOT EXISTS resources (
+    id TEXT PRIMARY KEY,
+    full_name TEXT NOT NULL,
+    username TEXT UNIQUE,
+    email TEXT NOT NULL DEFAULT '',
+    phone TEXT NOT NULL DEFAULT '',
+    role_title TEXT NOT NULL DEFAULT '',
+    resource_type TEXT NOT NULL DEFAULT 'internal' CHECK (resource_type IN ('internal','system_integrator','vendor','contractor')),
+    vendor_org TEXT NOT NULL DEFAULT '',
+    department TEXT NOT NULL DEFAULT '',
+    region TEXT NOT NULL DEFAULT '',
+    site_name TEXT NOT NULL DEFAULT '',
+    weekly_capacity_hours REAL NOT NULL DEFAULT 40.0,
+    hourly_cost_rate REAL,
+    hourly_bill_rate REAL,
+    currency TEXT NOT NULL DEFAULT 'SEK',
+    avatar_color TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active','onboarding','offboarded')),
+    notes TEXT NOT NULL DEFAULT '',
+    created_at TEXT, updated_at TEXT
+);
+CREATE TABLE IF NOT EXISTS resource_skills (
+    id TEXT PRIMARY KEY,
+    resource_id TEXT NOT NULL REFERENCES resources(id) ON DELETE CASCADE,
+    skill_name TEXT NOT NULL,
+    proficiency INTEGER NOT NULL DEFAULT 2 CHECK (proficiency IN (1,2,3)),
+    UNIQUE (resource_id, skill_name)
+);
+CREATE TABLE IF NOT EXISTS resource_allocations (
+    id TEXT PRIMARY KEY,
+    resource_id TEXT NOT NULL REFERENCES resources(id) ON DELETE CASCADE,
+    program_id TEXT,
+    project_id TEXT,
+    role_on_project TEXT NOT NULL DEFAULT '',
+    allocation_type TEXT NOT NULL DEFAULT 'hard' CHECK (allocation_type IN ('hard','soft')),
+    input_mode TEXT NOT NULL DEFAULT 'pct' CHECK (input_mode IN ('pct','hours')),
+    allocation_pct REAL,
+    hours_per_week REAL,
+    start_date TEXT NOT NULL,
+    end_date TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active','planned','ended')),
+    notes TEXT NOT NULL DEFAULT '',
+    created_at TEXT, updated_at TEXT
+);
+CREATE TABLE IF NOT EXISTS resource_time_off (
+    id TEXT PRIMARY KEY,
+    resource_id TEXT NOT NULL REFERENCES resources(id) ON DELETE CASCADE,
+    start_date TEXT NOT NULL,
+    end_date TEXT NOT NULL,
+    hours_per_day REAL NOT NULL DEFAULT 8.0,
+    reason_type TEXT NOT NULL DEFAULT 'vacation' CHECK (reason_type IN ('vacation','holiday','leave','training','other')),
+    note TEXT NOT NULL DEFAULT '',
+    created_at TEXT
+);
+
 CREATE TABLE IF NOT EXISTS users (
     username TEXT PRIMARY KEY,
     name TEXT NOT NULL,

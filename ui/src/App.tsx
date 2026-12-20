@@ -17,6 +17,7 @@ import SettingsView from './components/views/SettingsView';
 import DecisionsView from './components/views/DecisionsView';
 import RoadmapView from './components/views/RoadmapView';
 import TimeView from './components/views/TimeView';
+import ResourcesView from './components/views/ResourcesView';
 import InitiativeDrawer from './components/InitiativeDrawer';
 import NewInitiativeModal from './components/NewInitiativeModal';
 import RiskModal from './components/RiskModal';
@@ -48,6 +49,7 @@ export default function App() {
             {state.view === 'dashboard' && <DashboardView />}
             {state.view === 'risks' && <RisksView />}
             {state.view === 'time' && <TimeView />}
+            {state.view === 'resources' && <ResourcesView />}
             {state.view === 'home' && <ModuleView endpoint="/dashboard" title="The Hub — program overview" columns={[{key:'counts',label:'KPIs'}]} />}
             {state.view === 'program' && <RoadmapView />}
             {state.view === 'projects' && <ProjectsView />}
