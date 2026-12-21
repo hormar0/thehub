@@ -52,7 +52,7 @@ export default function App() {
             {state.view === 'risks' && <RisksView />}
             {state.view === 'time' && <TimeView />}
             {state.view === 'resources' && <ResourcesView />}
-            {state.view === 'home' && <ModuleView endpoint="/dashboard" title="The Hub — program overview" columns={[{key:'counts',label:'KPIs'}]} />}
+            {state.view === 'home' && <DashboardView />}
             {state.view === 'program' && <RoadmapView />}
             {state.view === 'projects' && <ProjectsView />}
             {state.view === 'work' && <ModuleView endpoint="/deliverables" title="Work register" columns={[{key:'id',label:'ID'},{key:'title',label:'Title'},{key:'state',label:'State'},{key:'owner',label:'Owner'},{key:'due_date',label:'Due'}]} />}
