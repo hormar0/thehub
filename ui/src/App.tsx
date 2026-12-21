@@ -3,6 +3,7 @@ import { useHub } from './store/HubContext';
 import { getToken } from './lib/api';
 import Sidebar from './components/Sidebar';
 import Login from './components/Login';
+import { ToastProvider } from './components/Dialog';
 import TopBar from './components/TopBar';
 import KpiLobby from './components/KpiLobby';
 import ViewSwitcher from './components/ViewSwitcher';
@@ -31,6 +32,7 @@ export default function App() {
   const isPortfolioView = PORTFOLIO_VIEWS.has(state.view);
 
   return (
+    <ToastProvider>
     <div className="flex h-full overflow-hidden bg-canvas font-sans text-slate-800">
       <Sidebar />
       <div className="flex min-w-0 flex-1 flex-col">
@@ -67,5 +69,6 @@ export default function App() {
       <NewInitiativeModal />
       <RiskModal />
     </div>
+    </ToastProvider>
   );
 }

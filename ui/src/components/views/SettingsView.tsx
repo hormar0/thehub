@@ -3,6 +3,7 @@ import { api } from '../../lib/api';
 import { Card, inputCls } from '../ui';
 import { cn } from '../../utils';
 import MailSettings from './MailSettings';
+import { Modal, ConfirmDialog, FormField, useToast } from '../Dialog';
 
 function BillingDefaults() {
   const [v, setV] = useState<Record<string, string>>({ billing_default_currency: 'SEK', billing_pdf_max_mb: '5', allow_shared_projects: '0' });
@@ -32,15 +33,23 @@ function BillingDefaults() {
 }
 
 function ProgramsTab() {
+  const toast = useToast();
   const [programs, setPrograms] = useState<any[]>([]);
   const [contracts, setContracts] = useState<any[]>([]);
+  const [newProg, setNewProg] = useState(false);
+  const [progForm, setProgForm] = useState({ name: '', code: '', description: '', owner: '' });
+  const [progErr, setProgErr] = useState('');
+  const [saving, setSaving] = useState(false);
+  const [archiveId, setArchiveId] = useState<any | null>(null);
+  const [linkProg, setLinkProg] = useState<any | null>(null);
+  const [linkVal, setLinkVal] = useState('');
   const load = () => { api<any[]>('/programs').then(setPrograms).catch(() => {}); api<any[]>('/contracts').then(setContracts).catch(() => {}); };
   useEffect(load, []);
   const saveContracts = async (pid: string, list: Array<[string, boolean]>) => { await api('/programs/contracts', 'POST', { program_id: pid, contracts: list }); load(); };
   return (
     <Card className="mb-4 p-4">
       <div className="mb-2 flex items-center"><div className="text-sm font-bold text-navy">Programs</div><span className="flex-1" />
-        <button onClick={async () => { const name = prompt('Program name'); if (name) { await api('/programs/add', 'POST', { name }); load(); } }} className="rounded-lg bg-navy px-3 py-1.5 text-xs font-semibold text-white">+ New Program</button></div>
+        <button onClick={() => { setProgForm({ name: '', code: '', description: '', owner: '' }); setProgErr(''); setNewProg(true); }} className="rounded-lg bg-navy px-3 py-1.5 text-xs font-semibold text-white">+ New Program</button></div>
       <table className="w-full text-xs">
         <thead><tr className="border-b border-slate-200 text-left text-[10px] uppercase text-slate-400"><th className="px-2 py-1">Program</th><th className="px-2 py-1">Status</th><th className="px-2 py-1">Contracts</th><th className="px-2 py-1">Projects</th><th className="px-2 py-1">Draft periods</th><th /></tr></thead>
         <tbody>{programs.map(p => (
@@ -48,26 +57,65 @@ function ProgramsTab() {
             <td className="px-2 py-2 font-bold">{p.name}<div className="text-[10px] font-normal text-slate-400">{p.id}</div></td>
             <td className="px-2 py-2"><span className={cn('rounded-full px-2 py-0.5 text-[10px] font-semibold', p.status === 'active' ? 'bg-emerald-100 text-emerald-700' : 'bg-slate-100 text-slate-500')}>{p.status}</span></td>
             <td className="px-2 py-2">{(p.contract_ids || []).map((cid: string) => contracts.find(c => c.id === cid)?.name || cid).join(', ') || '—'}
-              <div><button className="text-[10px] font-semibold text-blue-600 underline" onClick={() => {
-                const sel = prompt('Contract IDs (comma-separated), first = primary:\n' + contracts.map(c => c.id + ' ' + c.name).join('\n'), (p.contract_ids || []).join(','));
-                if (sel) saveContracts(p.id, sel.split(',').map(s => s.trim()).filter(Boolean).map((c, i) => [c, i === 0]));
-              }}>edit links</button></div></td>
+              <div><button className="text-[10px] font-semibold text-blue-600 underline" onClick={() => { setLinkProg(p); setLinkVal((p.contract_ids || []).join(',')); }}>edit links</button></div></td>
             <td className="px-2 py-2 tabular">{p.project_count}</td>
             <td className="px-2 py-2 tabular">{p.draft_period_count}</td>
-            <td className="px-2 py-2 text-right">{p.status === 'active' && <button onClick={async () => { if (p.draft_period_count > 0 && !confirm(`Program has ${p.draft_period_count} draft period(s). Archive anyway?`)) return; await api('/programs/update', 'POST', { id: p.id, status: 'archived' }); load(); }} className="rounded border border-slate-200 px-1.5 py-0.5 text-[10px]">Archive</button>}</td>
+            <td className="px-2 py-2 text-right">{p.status === 'active' && <button onClick={() => setArchiveId(p)} className="rounded border border-slate-200 px-1.5 py-0.5 text-[10px]">Archive</button>}</td>
           </tr>
         ))}</tbody>
       </table>
+      {newProg && (
+        <Modal title="+ New Program" onClose={() => setNewProg(false)} footer={
+          <>
+            <button onClick={() => setNewProg(false)} className="rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-semibold text-slate-600">Cancel</button>
+            <button disabled={saving || !progForm.name.trim()} onClick={async () => {
+              setSaving(true); setProgErr('');
+              try { await api('/programs/add', 'POST', progForm); setNewProg(false); toast.push('success', 'Program created ✓'); load(); }
+              catch (e) { setProgErr(String(e).replace(/^Error: /, '')); }
+              finally { setSaving(false); }
+            }} className="rounded-lg bg-navy px-3 py-1.5 text-xs font-semibold text-white disabled:opacity-40">{saving ? 'Saving…' : 'Create Program'}</button>
+          </>
+        }>
+          <form onSubmit={e => e.preventDefault()}>
+            <FormField label="Program Name *" error={progErr && !progForm.name.trim() ? 'Required' : ''}>
+              <input autoFocus value={progForm.name} onChange={e => setProgForm({ ...progForm, name: e.target.value })} className={inputCls + ' w-full py-1.5 text-xs'} />
+            </FormField>
+            <FormField label="Code (optional)"><input value={progForm.code} onChange={e => setProgForm({ ...progForm, code: e.target.value })} className={inputCls + ' w-full py-1.5 text-xs'} /></FormField>
+            <FormField label="Description"><textarea rows={2} value={progForm.description} onChange={e => setProgForm({ ...progForm, description: e.target.value })} className={inputCls + ' w-full py-1.5 text-xs'} /></FormField>
+            <FormField label="Owner"><input value={progForm.owner} onChange={e => setProgForm({ ...progForm, owner: e.target.value })} className={inputCls + ' w-full py-1.5 text-xs'} /></FormField>
+            {progErr && progForm.name.trim() && <div className="text-[11px] font-semibold text-rose-600">{progErr}</div>}
+          </form>
+        </Modal>
+      )}
+      {archiveId && (
+        <ConfirmDialog title="Archive program?" destructive confirmLabel="Archive Program"
+          message={archiveId.draft_period_count > 0 ? `"${archiveId.name}" has ${archiveId.draft_period_count} draft period(s). Archive anyway?` : `Archive "${archiveId.name}"?`}
+          onCancel={() => setArchiveId(null)}
+          onConfirm={async () => { await api('/programs/update', 'POST', { id: archiveId.id, status: 'archived' }); setArchiveId(null); toast.push('success', 'Program archived'); load(); }} />
+      )}
+      {linkProg && (
+        <Modal title={'Edit contract links — ' + linkProg.name} subtitle={'Comma-separated contract IDs; first = primary. Options: ' + contracts.map(c => c.id + ' ' + c.name).join(', ')}
+          onClose={() => setLinkProg(null)} footer={
+            <>
+              <button onClick={() => setLinkProg(null)} className="rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-semibold text-slate-600">Cancel</button>
+              <button onClick={() => { saveContracts(linkProg.id, linkVal.split(',').map(s => s.trim()).filter(Boolean).map((c, i) => [c, i === 0])); setLinkProg(null); toast.push('success', 'Links saved ✓'); }} className="rounded-lg bg-navy px-3 py-1.5 text-xs font-semibold text-white">Save links</button>
+            </>
+          }>
+          <input autoFocus value={linkVal} onChange={e => setLinkVal(e.target.value)} className={inputCls + ' w-full py-1.5 text-xs'} />
+        </Modal>
+      )}
     </Card>
   );
 }
 
 function MappingTab() {
+  const toast = useToast();
   const [programs, setPrograms] = useState<any[]>([]);
   const [projects, setProjects] = useState<any[]>([]);
   const [sel, setSel] = useState('');
   const [q, setQ] = useState('');
   const [msg, setMsg] = useState('');
+  const [moveReq, setMoveReq] = useState<any | null>(null);
   const load = () => { api<any[]>('/programs').then(ps => { setPrograms(ps || []); if (!sel && ps?.length) setSel(ps[0].id); }).catch(() => {}); api<any>('/program').then(d => setProjects(d.projects || [])).catch(() => {}); };
   useEffect(load, []);
   const mapped = (programs.find(p => p.id === sel)?.project_ids) || [];
@@ -76,7 +124,7 @@ function MappingTab() {
       await api('/programs/projects', 'POST', { program_id: sel, project_ids: [pid] });
       setMsg('Assigned ✓'); load();
     } catch (e: any) {
-      try { const j = JSON.parse(String(e).replace(/^Error: /, '')); if (j.error === 'move' && confirm(`Move ${pid} from ${j.from} to ${sel}?`)) { await api('/programs/projects', 'POST', { program_id: sel, project_ids: [pid], confirm_move: true }); setMsg('Moved ✓'); load(); } } catch { setMsg(String(e)); }
+      try { const j = JSON.parse(String(e).replace(/^Error: /, '')); if (j.error === 'move') setMoveReq({ ...j, pid }); } catch { setMsg(String(e)); }
     }
   };
   const filtered = projects.filter(p => !q || p.name.toLowerCase().includes(q.toLowerCase()) || p.id.toLowerCase().includes(q.toLowerCase()));
@@ -105,6 +153,12 @@ function MappingTab() {
           );
         })}
       </div>
+      {moveReq && (
+        <ConfirmDialog title="Move project?" confirmLabel={`Move to ${moveReq.to}`}
+          message={`${moveReq.pid}: move from ${moveReq.from} to ${moveReq.to}?`}
+          onCancel={() => setMoveReq(null)}
+          onConfirm={async () => { await api('/programs/projects', 'POST', { program_id: moveReq.to, project_ids: [moveReq.pid], confirm_move: true }); setMoveReq(null); setMsg('Moved ✓'); toast.push('success', 'Project moved ✓'); load(); }} />
+      )}
     </Card>
   );
 }
@@ -119,6 +173,7 @@ const CONTRACT_FIELDS: Array<[string, string, string]> = [
 ];
 
 function ContractsTab() {
+  const toast = useToast();
   const [contracts, setContracts] = useState<any[]>([]);
   const [programs, setPrograms] = useState<any[]>([]);
   const [edit, setEdit] = useState<any | null>(null);
@@ -148,7 +203,7 @@ function ContractsTab() {
             <td className="px-2 py-2"><span className={cn('rounded-full px-2 py-0.5 text-[10px] font-semibold', c.status === 'active' ? 'bg-emerald-100 text-emerald-700' : 'bg-slate-100 text-slate-500')}>{c.status}</span></td>
             <td className="px-2 py-2 text-right">
               <button onClick={() => setEdit(c)} className="mr-1 rounded border border-slate-200 px-1.5 py-0.5 text-[10px]">Edit</button>
-              <button onClick={async () => { const st = c.status === 'active' ? 'archived' : 'active'; await api('/contracts/' + c.id + '/status', 'POST', { status: st }).catch(e => alert(String(e))); load(); }} className="rounded border border-slate-200 px-1.5 py-0.5 text-[10px]">{c.status === 'active' ? 'Archive' : 'Restore'}</button>
+              <button onClick={async () => { const st = c.status === 'active' ? 'archived' : 'active'; await api('/contracts/' + c.id + '/status', 'POST', { status: st }).then(() => toast.push('success', 'Status updated ✓')).catch(e => toast.push('error', String(e).replace(/^Error: /, ''))); load(); }} className="rounded border border-slate-200 px-1.5 py-0.5 text-[10px]">{c.status === 'active' ? 'Archive' : 'Restore'}</button>
             </td>
           </tr>
         ))}</tbody>

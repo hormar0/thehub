@@ -1,11 +1,14 @@
 import { useEffect, useState } from 'react';
 import { api } from '../../lib/api';
 import { Card, inputCls } from '../ui';
+import { ConfirmDialog, useToast } from '../Dialog';
 
 export default function DecisionsView() {
+  const toast = useToast();
   const [rows, setRows] = useState<any[] | null>(null);
   const [err, setErr] = useState('');
   const [edit, setEdit] = useState<any | null>(null);
+  const [delId, setDelId] = useState<string | null>(null);
   const load = () => api<any[]>('/ledger').then(setRows).catch(e => setErr(String(e)));
   useEffect(() => { load(); }, []);
   const save = async () => {
@@ -13,7 +16,7 @@ export default function DecisionsView() {
     if (edit.id) await api('/ledger/update', 'POST', edit); else await api('/ledger/add', 'POST', edit);
     setEdit(null); load();
   };
-  const del = async (id: string) => { if (confirm('Delete this decision?')) { await api('/ledger/delete', 'POST', { id }); load(); } };
+  const del = async (id: string) => setDelId(id);
   return (
     <div>
       <div className="mb-3 flex items-center">
@@ -45,6 +48,11 @@ export default function DecisionsView() {
           </tbody>
         </table>
       </Card>
+      {delId && (
+        <ConfirmDialog title="Delete decision?" destructive confirmLabel="Delete" message="This decision will be permanently removed."
+          onCancel={() => setDelId(null)}
+          onConfirm={async () => { await api('/ledger/delete', 'POST', { id: delId }); setDelId(null); toast.push('success', 'Decision deleted'); load(); }} />
+      )}
       {edit && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4" onClick={() => setEdit(null)}>
           <div className="w-full max-w-lg rounded-2xl border border-slate-200 bg-white p-5 shadow-xl" onClick={e => e.stopPropagation()}>
