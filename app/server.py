@@ -243,6 +243,10 @@ def init_db():
     db.commit()
 
 
+    for c, ddl in [("department","ALTER TABLE projects ADD COLUMN department TEXT NOT NULL DEFAULT ''"),("region","ALTER TABLE projects ADD COLUMN region TEXT NOT NULL DEFAULT ''"),("site_name","ALTER TABLE projects ADD COLUMN site_name TEXT NOT NULL DEFAULT ''"),("site_lat","ALTER TABLE projects ADD COLUMN site_lat REAL"),("site_lng","ALTER TABLE projects ADD COLUMN site_lng REAL"),("budget","ALTER TABLE projects ADD COLUMN budget REAL"),("planned_hours","ALTER TABLE projects ADD COLUMN planned_hours REAL")]:
+        if c not in [r[1] for r in db.execute("PRAGMA table_info(projects)")]: db.execute(ddl)
+    for c, ddl in [("completed_at","ALTER TABLE deliverables ADD COLUMN completed_at TEXT"),("status_updated_at","ALTER TABLE deliverables ADD COLUMN status_updated_at TEXT")]:
+        if c not in [r[1] for r in db.execute("PRAGMA table_info(deliverables)")]: db.execute(ddl)
     # --- v10 rework: contracts / mappings / time report links (idempotent) ---
     def _cols(t): return [r[1] for r in db.execute(f"PRAGMA table_info({t})")]
     for c, ddl in [("code","ALTER TABLE programs ADD COLUMN code TEXT"),
@@ -411,6 +415,164 @@ def mrf_compute(db, gate_id, stale_days=7):
             "dimensions": dim_out, "stale_count": stale_count, "oldest_as_at": oldest,
             "computed_at": today.isoformat()}
 
+
+
+def build_program_dashboard(db, rawpath):
+    from datetime import date as _date, timedelta as _td
+    q = rawpath
+    def qp(k, d=None): return q.split(k + "=")[-1].split("&")[0] if (k + "=") in q else d
+    today = _date.today()
+    year = today.year
+    d_from = qp("date_from") or f"{year}-01-01"
+    d_to = qp("date_to") or f"{year}-12-31"
+    program_id = qp("program_id") or ""
+    region = qp("region") or ""
+    lead = qp("lead") or ""
+    phase_id = qp("phase_id") or ""
+    dept = qp("department") or ""
+    strict = qp("strict_governance", "0") == "1"
+    tables = {r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+    has_contracts = "contracts" in tables
+    pcols = [r[1] for r in db.execute("PRAGMA table_info(projects)")]
+    # projects scoped
+    sql = "SELECT p.* FROM projects p"
+    args = []
+    if "program_projects" in tables and program_id:
+        sql += " JOIN program_projects pp ON pp.project_id = p.id AND pp.program_id=?"
+        args.append(program_id)
+    sql += " WHERE 1=1"
+    if region: sql += " AND p.region=?"; args.append(region)
+    if lead: sql += " AND p.pm=?"; args.append(lead)
+    if dept: sql += " AND p.department=?"; args.append(dept)
+    if phase_id: sql += " AND p.program_phase_id=?"; args.append(phase_id)
+    projs = rows(db.execute(sql + " ORDER BY p.start_date", args))
+    pids = [p["id"] for p in projs]
+    # deliverables for these projects
+    dsql = "SELECT * FROM deliverables WHERE 1=1"
+    dargs = []
+    if pids: dsql += " AND project_id IN (%s)" % ",".join("?" * len(pids)); dargs += pids
+    dels = rows(db.execute(dsql + " ORDER BY due_date", dargs))
+    dcols = [r[1] for r in db.execute("PRAGMA table_info(deliverables)")]
+    def dget(d, k): return d.get(k) if k in dcols else None
+    total_d = len(dels)
+    completed = sum(1 for d in dels if d["state"] in ("completed", "accepted", "approved"))
+    delayed = sum(1 for d in dels if d["state"] not in ("completed", "accepted", "approved") and d.get("due_date") and d["due_date"] < today.isoformat())
+    # budget
+    total_budget = None; total_actual = 0.0
+    if has_contracts and program_id:
+        r = db.execute("SELECT SUM(total_budget) b FROM program_contracts pc JOIN contracts c ON c.id=pc.contract_id WHERE pc.program_id=?", (program_id,)).fetchone()
+        total_budget = r["b"] if r and r["b"] else None
+    if total_budget is None and pids and "budget" in pcols:
+        total_budget = sum(p.get("budget") or 0 for p in projs) or None
+    total_actual = db.execute("SELECT COALESCE(SUM(amount),0) a FROM expenses" + (" WHERE project_id IN (%s)" % ",".join("?" * len(pids)) if pids else ""), pids).fetchone()["a"]
+    # hours
+    te_where = "day BETWEEN ? AND ?"; te_args = [d_from, d_to]
+    if pids: te_where += " AND project_id IN (%s)" % ",".join("?" * len(pids)); te_args += pids
+    actual_hours = db.execute("SELECT COALESCE(SUM(hours),0) h FROM time_entries WHERE " + te_where, te_args).fetchone()["h"]
+    planned_hours = 0.0
+    if has_contracts and program_id:
+        planned_hours = db.execute("SELECT COALESCE(SUM(allocated_hours),0) h FROM time_reports WHERE program_id=? AND period_start BETWEEN ? AND ?", (program_id, d_from, d_to)).fetchone()["h"]
+    if not planned_hours and pids and "planned_hours" in pcols:
+        planned_hours = sum(p.get("planned_hours") or 0 for p in projs)
+    # risks
+    raid = rows(db.execute("SELECT * FROM raid"))
+    open_risks = [r for r in raid if r["status"] != "closed"]
+    crit = sum(1 for r in open_risks if r["severity"] in ("very_high", "critical", "high"))
+    # phases
+    phases = rows(db.execute("SELECT * FROM program_phases ORDER BY position"))
+    if not phases:
+        phases = [{"id": sp, "name": sp, "position": i} for i, sp in enumerate(sorted({p.get("sap_phase") or "Discover" for p in projs}))]
+    gates = rows(db.execute("SELECT * FROM gates ORDER BY scheduled_date"))
+    # burndown with snapshots
+    snaps = rows(db.execute("SELECT * FROM deliverable_snapshots WHERE program_id IS NULL OR program_id=? ORDER BY snapshot_date", (program_id or "",)))
+    db.execute("INSERT OR IGNORE INTO deliverable_snapshots (id, snapshot_date, program_id, total_count, completed_count, remaining_count, unverified_count) VALUES (?,?,?,?,?,?,?)",
+               ("SNAP-" + today.isoformat(), today.isoformat(), program_id or None, total_d, completed, total_d - completed, 0))
+    db.commit()
+    snap_map = {s["snapshot_date"]: s["remaining_count"] for s in snaps}
+    snap_map[today.isoformat()] = total_d - completed
+    # weekly buckets
+    def week_start(d): return d - _td(days=d.weekday())
+    a = _date.fromisoformat(d_from); b = _date.fromisoformat(d_to)
+    series = []
+    cur = week_start(a)
+    total_span = max((b - a).days, 1)
+    while cur <= b:
+        key = cur.isoformat()
+        ideal = total_d * max(0, 1 - (cur - a).days / total_span)
+        act = snap_map.get(key)
+        series.append({"date": key, "label": key[5:], "ideal_remaining": round(ideal, 1), "actual_remaining": act, "is_projected": act is None})
+        cur += _td(weeks=1)
+    elapsed_w = max((today - a).days / 7, 0)
+    velocity = round(completed / elapsed_w, 1) if elapsed_w >= 1 else None
+    # status distribution & rag
+    def rag_of(p):
+        if p.get("status") == "completed": return "completed"
+        if p.get("end_date") and p["end_date"] < today.isoformat() and p.get("status") != "completed": return "delayed"
+        return "on_track"
+    dist = {"on_track": 0, "at_risk": 0, "delayed": 0, "completed": 0}
+    proj_rows = []
+    for p in projs:
+        rag = rag_of(p)
+        if p.get("light") == "amber" and rag == "on_track": rag = "at_risk"
+        dist[rag] += 1
+        proj_rows.append({"id": p["id"], "name": p["name"], "phase_name": p.get("sap_phase"), "lead": p.get("pm"), "department": p.get("department") if "department" in pcols else "", "region": p.get("region") if "region" in pcols else "", "progress_pct": 0, "status": rag, "budget": p.get("budget") if "budget" in pcols else None})
+    # sites
+    sites = []
+    for p in projs:
+        if ("site_lat" in pcols and p.get("site_lat") is not None) or ("site_name" in pcols and p.get("site_name")):
+            sites.append({"site_name": p.get("site_name") or p["name"], "region": p.get("region") if "region" in pcols else "", "lat": p.get("site_lat"), "lng": p.get("site_lng"), "status": rag_of(p), "project_ids": [p["id"]]})
+    # workstream
+    ws = {}
+    for p in projs:
+        k = (p.get("department") if "department" in pcols else "") or p.get("project_type") or "Unassigned"
+        ws.setdefault(k, {"name": k, "deliverable_count": 0, "completed_count": 0, "budget": 0.0, "actual_cost": 0.0})
+    for d in dels:
+        k = next((p.get("department") or p.get("project_type") or "Unassigned" for p in projs if p["id"] == d["project_id"]), "Unassigned")
+        if k in ws:
+            ws[k]["deliverable_count"] += 1
+            if d["state"] in ("completed", "accepted", "approved"): ws[k]["completed_count"] += 1
+    # hours trend monthly
+    htrend = []
+    m = a.replace(day=1)
+    while m <= b:
+        key = f"{m.year}-{m.month:02d}"
+        pa = db.execute("SELECT COALESCE(SUM(hours),0) h FROM time_entries WHERE strftime('%Y-%m', day)=?" + (" AND project_id IN (%s)" % ",".join("?" * len(pids)) if pids else ""), [key] + pids).fetchone()["h"]
+        htrend.append({"label": key, "period_key": key, "planned_hours": 0, "actual_hours": pa})
+        m = _date(m.year + (m.month == 12), (m.month % 12) + 1, 1)
+    # resource utilization
+    util = []
+    for u in rows(db.execute("SELECT username, name FROM users")):
+        ah = db.execute("SELECT COALESCE(SUM(hours),0) h FROM time_entries WHERE owner=? AND day BETWEEN ? AND ?", (u["username"], d_from, d_to)).fetchone()["h"]
+        util.append({"person": u["name"], "actual_hours": ah, "capacity_hours": None, "utilization_pct": None, "is_generic_owner": u["username"].lower() in ("team", "tbc", "tbd", "unassigned")})
+    cfg = {r["key"]: r["value"] for r in db.execute("SELECT key, value FROM app_settings")}
+    progs = rows(db.execute("SELECT id, name FROM programs"))
+    return {
+        "meta": {"as_of": today.isoformat(), "date_from": d_from, "date_to": d_to, "currency": cfg.get("billing_default_currency", "SEK"),
+                  "program_name": next((p["name"] for p in progs if p["id"] == program_id), "All Programs") if program_id else "All Programs",
+                  "calculated_status": "ON TRACK" if dist["delayed"] == 0 else "DELAYED",
+                  "filter_options": {"programs": [{"id": p["id"], "name": p["name"]} for p in progs],
+                                      "regions": sorted({p.get("region") for p in projs if "region" in pcols and p.get("region")}),
+                                      "leads": sorted({p.get("pm") for p in projs if p.get("pm")}),
+                                      "phases": [{"id": ph["id"], "name": ph["name"]} for ph in phases],
+                                      "departments": sorted({p.get("department") for p in projs if "department" in pcols and p.get("department")})},
+                  "has_geo_data": any(s["lat"] is not None for s in sites)},
+        "kpis": {"total_programs": len(progs), "active_projects": sum(1 for p in projs if p.get("status") != "completed"),
+                  "completed_deliverables": completed, "total_deliverables": total_d, "delayed_items": delayed,
+                  "total_budget": total_budget, "total_actual_cost": round(total_actual, 2),
+                  "budget_variance": round(total_budget - total_actual, 2) if total_budget is not None else None,
+                  "deliverables_progress_pct": round(completed / total_d * 100) if total_d else 0,
+                  "resource_utilization_pct": None, "open_risks": len(open_risks), "critical_risks": crit,
+                  "planned_hours": planned_hours, "actual_hours": actual_hours, "hours_variance": round(actual_hours - planned_hours, 1),
+                  "governance_flags": {"stale_over_10bd": 0, "approved_without_evidence": 0, "generic_owners": sum(1 for u in util if u["is_generic_owner"]), "forecast_slippage_over_7d": 0}},
+        "roadmap": {"phases": phases, "gates": [{"id": g["id"], "name": g["name"], "date": g["scheduled_date"], "status": g["status"]} for g in gates], "sites": sites, "connections": []},
+        "burndown": {"series": series, "gates": [{"label": g["name"], "date": g["scheduled_date"]} for g in gates], "summary": {"total": total_d, "completed": completed, "remaining": total_d - completed, "velocity_per_week": velocity, "on_track_status": "ON TRACK" if dist["delayed"] == 0 else "DELAYED", "unverified_completed": 0}},
+        "projects_overview": proj_rows,
+        "status_distribution": {"total": len(proj_rows), "counts": dist},
+        "risk_summary": {"total": len(open_risks), "counts": {"critical": crit, "high": sum(1 for r in open_risks if r["severity"] == "high"), "medium": sum(1 for r in open_risks if r["severity"] == "medium"), "low": sum(1 for r in open_risks if r["severity"] == "low")}},
+        "by_workstream": list(ws.values()),
+        "hours_trend": htrend,
+        "resource_utilization": util,
+    }
 
 def build_dashboard(db):
     today = date.today().isoformat()
@@ -869,6 +1031,10 @@ async function go(){const m=document.getElementById('m');m.className='';
 
     def _do_get(self, path, db):
         try:
+            if path == "/api/program-dashboard":
+                me = self._user()
+                if not me: return self._send(401, {"error": "Not logged in"})
+                return self._send(200, build_program_dashboard(db, self.path))
             if path == "/api/dashboard":
                 return self._send(200, build_dashboard(db))
             if path == "/api/briefing":

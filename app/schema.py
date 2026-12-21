@@ -263,6 +263,17 @@ CREATE TABLE IF NOT EXISTS time_reports (
     comment TEXT NOT NULL DEFAULT ''
 );
 
+CREATE TABLE IF NOT EXISTS deliverable_snapshots (
+    id TEXT PRIMARY KEY,
+    snapshot_date TEXT NOT NULL,
+    program_id TEXT,
+    total_count INTEGER NOT NULL,
+    completed_count INTEGER NOT NULL,
+    remaining_count INTEGER NOT NULL,
+    unverified_count INTEGER NOT NULL DEFAULT 0,
+    UNIQUE (snapshot_date, program_id)
+);
+
 CREATE TABLE IF NOT EXISTS app_settings (
     key TEXT PRIMARY KEY,
     value TEXT NOT NULL DEFAULT ''

@@ -11,6 +11,7 @@ import ListView from './components/views/ListView';
 import TimelineView from './components/views/TimelineView';
 import BoardView from './components/views/BoardView';
 import DashboardView from './components/views/DashboardView';
+import ProgramDashboard from './components/views/ProgramDashboard';
 import RisksView from './components/views/RisksView';
 import ModuleView from './components/ModuleView';
 import ProjectsView from './components/views/ProjectsView';
@@ -52,7 +53,7 @@ export default function App() {
             {state.view === 'risks' && <RisksView />}
             {state.view === 'time' && <TimeView />}
             {state.view === 'resources' && <ResourcesView />}
-            {state.view === 'home' && <DashboardView />}
+            {state.view === 'home' && <ProgramDashboard />}
             {state.view === 'program' && <RoadmapView />}
             {state.view === 'projects' && <ProjectsView />}
             {state.view === 'work' && <ModuleView endpoint="/deliverables" title="Work register" columns={[{key:'id',label:'ID'},{key:'title',label:'Title'},{key:'state',label:'State'},{key:'owner',label:'Owner'},{key:'due_date',label:'Due'}]} />}
