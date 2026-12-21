@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { Eye, EyeOff } from 'lucide-react';
 import { api, setToken } from '../lib/api';
 import { Card, inputCls } from './ui';
 
@@ -7,6 +8,7 @@ export default function Login({ onLogin }: { onLogin: () => void }) {
   const [name, setName] = useState('');
   const [email, setEmail] = useState('');
   const [tempPw, setTempPw] = useState('');
+  const [showPw, setShowPw] = useState(false);
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
   const [err, setErr] = useState('');
@@ -46,8 +48,16 @@ export default function Login({ onLogin }: { onLogin: () => void }) {
         {mode === 'register' && <input value={name} onChange={(e) => setName(e.target.value)} placeholder="Full name" className={inputCls + ' mb-2 w-full py-2 text-sm'} autoFocus />}
         {mode === 'register' && <input value={email} onChange={(e) => setEmail(e.target.value)} placeholder="Email" className={inputCls + ' mb-2 w-full py-2 text-sm'} />}
         <input value={username} onChange={(e) => setUsername(e.target.value)} placeholder="Username" className={inputCls + ' mb-2 w-full py-2 text-sm'} autoFocus={mode !== 'register'} />
-        {mode !== 'forgot' && <input type="password" value={password} onChange={(e) => setPassword(e.target.value)} placeholder="Password"
-          onKeyDown={(e) => e.key === 'Enter' && submit()} className={inputCls + ' mb-2 w-full py-2 text-sm'} />}
+        {mode !== 'forgot' && (
+          <div className="relative mb-2">
+            <input type={showPw ? 'text' : 'password'} value={password} onChange={(e) => setPassword(e.target.value)} placeholder="Password"
+              onKeyDown={(e) => e.key === 'Enter' && submit()} className={inputCls + ' w-full py-2 pr-9 text-sm'} />
+            <button type="button" onClick={() => setShowPw(!showPw)} aria-label="Show password"
+              className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600">
+              {showPw ? <EyeOff size={16} /> : <Eye size={16} />}
+            </button>
+          </div>
+        )}
         {mode === 'forgot' && !tempPw && <div className="mb-2 text-[11px] text-slate-500">Enter your username — a new temporary password will be issued.</div>}
         {tempPw && <div className="mb-2 rounded bg-emerald-50 px-2 py-1.5 text-[11px] font-semibold text-emerald-700">{tempPw} — the reset link is in the mail (demo: app/mail_outbox.log).</div>}
         {err && <div className="mb-2 text-xs font-semibold text-rose-600">{err}</div>}
