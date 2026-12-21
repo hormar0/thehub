@@ -12,7 +12,9 @@ git fetch origin --tags
 
 echo "==> Switching to $BRANCH and pulling"
 git checkout "$BRANCH"
-git checkout -- app/milestonehub.db 2>/dev/null || true   # runtime DB never blocks updates
+rm -f app/milestonehub.db                                    # runtime DB never blocks updates
+git rm -q --cached app/milestonehub.db 2>/dev/null || true
+grep -q 'app/milestonehub.db' .gitignore 2>/dev/null || echo 'app/milestonehub.db' >> .gitignore
 git pull origin "$BRANCH"
 
 echo "==> Ensuring 'update' command"
