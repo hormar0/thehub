@@ -48,10 +48,10 @@ export default function Login({ onLogin }: { onLogin: () => void }) {
       </div>
         {mode === 'register' && <input value={name} onChange={(e) => setName(e.target.value)} name="name" autoComplete="name" placeholder="Full name" className={inputCls + ' mb-2 w-full py-2 text-sm'} autoFocus />}
         {mode === 'register' && <input value={email} onChange={(e) => setEmail(e.target.value)} name="email" type="email" autoComplete="email" placeholder="Email" className={inputCls + ' mb-2 w-full py-2 text-sm'} />}
-        <input value={username} onChange={(e) => setUsername(e.target.value)} name="username" autoComplete="username" placeholder="Username" className={inputCls + ' mb-2 w-full py-2 text-sm'} autoFocus={mode !== 'register'} />
+        <input value={username} onChange={(e) => setUsername(e.target.value)} onInput={(e) => setUsername((e.target as HTMLInputElement).value)} onPaste={(e) => setUsername((e.target as HTMLInputElement).value + e.clipboardData.getData('text'))} name="username" autoComplete="username" placeholder="Username" className={inputCls + ' mb-2 w-full py-2 text-sm'} autoFocus={mode !== 'register'} />
         {mode !== 'forgot' && (
           <div className="relative mb-2">
-            <input type={showPw ? 'text' : 'password'} value={password} onChange={(e) => setPassword(e.target.value)} placeholder="Password" name="password" autoComplete={mode === 'login' ? 'current-password' : 'new-password'}
+            <input type={showPw ? 'text' : 'password'} value={password} onChange={(e) => setPassword(e.target.value)} onInput={(e) => setPassword((e.target as HTMLInputElement).value)} onPaste={(e) => setPassword((e.target as HTMLInputElement).value + e.clipboardData.getData('text'))} placeholder="Password" name="password" autoComplete={mode === 'login' ? 'current-password' : 'new-password'}
               onKeyDown={(e) => e.key === 'Enter' && submit()} className={inputCls + ' w-full py-2 pr-9 text-sm'} />
             <button type="button" onClick={() => setShowPw(!showPw)} aria-label="Show password"
               className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600">
