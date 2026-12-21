@@ -247,6 +247,10 @@ def init_db():
         if c not in [r[1] for r in db.execute("PRAGMA table_info(projects)")]: db.execute(ddl)
     for c, ddl in [("completed_at","ALTER TABLE deliverables ADD COLUMN completed_at TEXT"),("status_updated_at","ALTER TABLE deliverables ADD COLUMN status_updated_at TEXT")]:
         if c not in [r[1] for r in db.execute("PRAGMA table_info(deliverables)")]: db.execute(ddl)
+    for t, c, ddl in [("programs","color","ALTER TABLE programs ADD COLUMN color TEXT NOT NULL DEFAULT '#0a6ed1'"),("programs","sort_order","ALTER TABLE programs ADD COLUMN sort_order INTEGER NOT NULL DEFAULT 0"),("projects","kanban_order","ALTER TABLE projects ADD COLUMN kanban_order INTEGER NOT NULL DEFAULT 0"),("deliverables","kanban_order","ALTER TABLE deliverables ADD COLUMN kanban_order INTEGER NOT NULL DEFAULT 0"),("deliverables","status_change_reason","ALTER TABLE deliverables ADD COLUMN status_change_reason TEXT NOT NULL DEFAULT ''")]:
+        if c not in [r[1] for r in db.execute(f"PRAGMA table_info({t})")]: db.execute(ddl)
+    for k, v in [("kanban_wip_limit_default","6"),("kanban_autosave_mapping","1")]:
+        db.execute("INSERT OR IGNORE INTO app_settings (key, value) VALUES (?,?)", (k, v))
     # --- v10 rework: contracts / mappings / time report links (idempotent) ---
     def _cols(t): return [r[1] for r in db.execute(f"PRAGMA table_info({t})")]
     for c, ddl in [("code","ALTER TABLE programs ADD COLUMN code TEXT"),
@@ -1031,6 +1035,76 @@ async function go(){const m=document.getElementById('m');m.className='';
 
     def _do_get(self, path, db):
         try:
+            if path == "/api/kanban/setup":
+                me = self._user()
+                if not me: return self._send(401, {"error": "Not logged in"})
+                tables = {r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+                progs = rows(db.execute("SELECT * FROM programs ORDER BY sort_order, name"))
+                projects = rows(db.execute("SELECT * FROM projects ORDER BY kanban_order, name"))
+                mapped = {r["project_id"]: r["program_id"] for r in db.execute("SELECT project_id, program_id FROM program_projects")} if "program_projects" in tables else {p["id"]: p["program_id"] for p in projects}
+                pids_mapped = set(mapped)
+                contracts = []
+                contracts_enabled = "contracts" in tables
+                if contracts_enabled:
+                    contracts = rows(db.execute("SELECT id, name, supplier_contract_id, client_name, total_budget, default_hourly_rate, currency, status, is_default FROM contracts ORDER BY is_default DESC, name"))
+                pc = {}
+                if "program_contracts" in tables:
+                    for r in db.execute("SELECT * FROM program_contracts"):
+                        pc.setdefault(r["program_id"], []).append({"contract_id": r["contract_id"], "is_primary": r["is_primary"]})
+                out_p = []
+                for p in progs:
+                    p["contract_ids"] = [c["contract_id"] for c in pc.get(p["id"], [])]
+                    p["primary_contract_id"] = next((c["contract_id"] for c in pc.get(p["id"], []) if c["is_primary"]), None)
+                    p["project_ids"] = [pid for pid, pg in mapped.items() if pg == p["id"]]
+                    p["active_period_count"] = db.execute("SELECT COUNT(*) c FROM time_reports WHERE program_id=? AND status IN ('submitted','approved')", (p["id"],)).fetchone()["c"]
+                    p["progress_pct"] = 0
+                    p["calculated_rag"] = "on_track"
+                    out_p.append(p)
+                shared = db.execute("SELECT value FROM app_settings WHERE key='allow_shared_projects'").fetchone()["value"] == "1"
+                return self._send(200, {"programs": out_p, "projects": projects, "unassigned_project_ids": [p["id"] for p in projects if p["id"] not in pids_mapped],
+                    "contracts": contracts, "contracts_enabled": contracts_enabled, "allow_shared_projects": shared,
+                    "setup_steps": {"has_contracts": contracts_enabled and len(contracts) > 0, "has_programs": len(progs) > 0, "has_mapped_projects": len(pids_mapped) > 0, "has_periods": db.execute("SELECT COUNT(*) c FROM time_reports").fetchone()["c"] > 0}})
+            if path == "/api/kanban/program-flow":
+                me = self._user()
+                if not me: return self._send(401, {"error": "Not logged in"})
+                q = self.path
+                def qp(k, d=None): return q.split(k + "=")[-1].split("&")[0] if (k + "=") in q else d
+                mode = qp("mode", "phases")
+                program_id = qp("program_id") or ""
+                dept = qp("department") or ""
+                owner = qp("owner") or ""
+                ragf = qp("rag") or ""
+                qv = qp("q") or ""
+                strict = qp("strict_governance", "0") == "1"
+                tables = {r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+                phases = rows(db.execute("SELECT * FROM program_phases ORDER BY position"))
+                if not phases:
+                    phases = [{"id": sp, "name": sp, "position": i} for i, sp in enumerate(sorted({p.get("sap_phase") or "Discover" for p in rows(db.execute("SELECT sap_phase FROM projects"))}))]
+                gates = rows(db.execute("SELECT * FROM gates ORDER BY scheduled_date"))
+                wip = db.execute("SELECT value FROM app_settings WHERE key='kanban_wip_limit_default'").fetchone()["value"]
+                dcols = [r[1] for r in db.execute("PRAGMA table_info(deliverables)")]
+                STATUSES = ["not_started", "in_progress", "in_review", "blocked", "completed", "accepted", "approved"]
+                present = {r[0] for r in db.execute("SELECT DISTINCT state FROM deliverables")}
+                deliverable_columns = [st for st in STATUSES if st in present] or STATUSES
+                dsql = "SELECT * FROM deliverables WHERE 1=1"; dargs = []
+                if program_id:
+                    pids = [r[0] for r in db.execute("SELECT project_id FROM program_projects WHERE program_id=?", (program_id,))] if "program_projects" in tables else [r[0] for r in db.execute("SELECT id FROM projects WHERE program_id=?", (program_id,))]
+                    dsql += " AND project_id IN (%s)" % ",".join("?" * len(pids)); dargs += pids
+                if dept: dsql += " AND project_id IN (SELECT id FROM projects WHERE department=?)"; dargs.append(dept)
+                if owner: dsql += " AND owner=?"; dargs.append(owner)
+                if qv: dsql += " AND (id LIKE ? OR title LIKE ?)"; dargs += [f"%{qv}%"] * 2
+                dels = rows(db.execute(dsql + " ORDER BY kanban_order, due_date", dargs))
+                cards = []
+                for d in dels:
+                    is_generic = (d.get("owner") or "").lower() in ("", "team", "tbc", "tbd", "unassigned", "workstream")
+                    rag = "delayed" if d.get("due_date") and d["due_date"] < date.today().isoformat() and d["state"] not in ("completed", "accepted", "approved") else ("completed" if d["state"] in ("completed", "accepted", "approved") else "on_track")
+                    if strict and d["state"] in ("completed", "accepted", "approved") and not d.get("evidence_ref"): rag = "at_risk"
+                    cards.append({"id": d["id"], "title": d["title"], "column_id": d["state"], "sort_order": d.get("kanban_order", 0), "project_id": d.get("project_id"), "owner": d.get("owner"), "is_generic_owner": is_generic, "target_date": d.get("due_date"), "evidence_link": d.get("evidence_ref"), "is_unverified": strict and d["state"] in ("completed", "accepted", "approved") and not d.get("evidence_ref"), "calculated_rag": rag, "open_risk_count": db.execute("SELECT COUNT(*) c FROM raid WHERE status!='closed'").fetchone()["c"]})
+                if ragf: cards = [c for c in cards if c["calculated_rag"] == ragf]
+                projs = rows(db.execute("SELECT id, name, sap_phase, program_phase_id, pm, department, light, status, kanban_order FROM projects ORDER BY kanban_order, name"))
+                pcards = [{"id": p["id"], "title": p["name"], "column_id": p.get("sap_phase") or "Discover", "sort_order": p.get("kanban_order", 0), "owner": p.get("pm"), "calculated_rag": "delayed" if p.get("status") not in ("completed",) and p.get("end_date") and p["end_date"] < date.today().isoformat() else ("completed" if p.get("status") == "completed" else ("at_risk" if p.get("light") == "amber" else "on_track"))} for p in projs]
+                return self._send(200, {"phases": phases, "gates": gates, "deliverable_columns": deliverable_columns, "cards": cards if mode == "deliverables" else pcards,
+                    "wip_limit": int(wip), "filter_options": {"programs": [{"id": p["id"], "name": p["name"]} for p in rows(db.execute("SELECT id, name FROM programs"))], "departments": sorted({p.get("department") for p in projs if p.get("department")}), "owners": sorted({p.get("pm") for p in projs if p.get("pm")})}})
             if path == "/api/program-dashboard":
                 me = self._user()
                 if not me: return self._send(401, {"error": "Not logged in"})
@@ -1991,6 +2065,71 @@ async function go(){const m=document.getElementById('m');m.className='';
                 for sk in body.get("skills") or []:
                     db.execute("INSERT OR IGNORE INTO resource_skills (id, resource_id, skill_name, proficiency) VALUES (?,?,?,?)", ("SK-" + uuid.uuid4().hex[:8], rid, sk["name"], int(sk.get("proficiency", 2))))
                 db.commit(); return self._send(200, {"ok": True, "id": rid})
+            if path == "/api/kanban/move-project-program":
+                me = self._user()
+                if not me: return self._send(401, {"error": "Not logged in"})
+                pid, tgt = body.get("project_id"), body.get("target_program_id")
+                tables = {r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+                shared = db.execute("SELECT value FROM app_settings WHERE key='allow_shared_projects'").fetchone()["value"] == "1"
+                if "program_projects" in tables:
+                    cur = db.execute("SELECT program_id FROM program_projects WHERE project_id=? LIMIT 1", (pid,)).fetchone()
+                    if tgt and cur and cur["program_id"] != tgt and not shared and not body.get("confirm_move"):
+                        cp = db.execute("SELECT name FROM programs WHERE id=?", (cur["program_id"],)).fetchone()
+                        return self._send(409, {"conflict": True, "current_program_id": cur["program_id"], "current_program_name": cp["name"] if cp else cur["program_id"]})
+                    if cur and cur["program_id"] != tgt:
+                        db.execute("DELETE FROM program_projects WHERE project_id=?", (pid,))
+                    if tgt:
+                        db.execute("INSERT OR IGNORE INTO program_projects (id, program_id, project_id, created_at) VALUES (?,?,?,datetime('now'))", ("PP-" + pid, tgt, pid))
+                    db.execute("UPDATE projects SET program_id=COALESCE(?, program_id) WHERE id=?", (tgt or None, pid))
+                else:
+                    db.execute("UPDATE projects SET program_id=? WHERE id=?", (tgt or "PRG-01", pid))
+                db.commit(); return self._send(200, {"ok": True})
+            if path == "/api/kanban/link-contract-program":
+                me = self._user()
+                if not me: return self._send(401, {"error": "Not logged in"})
+                tables = {r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+                if "program_contracts" not in tables:
+                    return self._send(400, {"error": "multi-contract tables not initialized yet"})
+                cid, pg, act = body.get("contract_id"), body.get("program_id"), body.get("action", "attach")
+                if act == "detach":
+                    db.execute("DELETE FROM program_contracts WHERE program_id=? AND contract_id=?", (pg, cid))
+                elif act == "set_primary":
+                    db.execute("UPDATE program_contracts SET is_primary=0 WHERE program_id=?", (pg,))
+                    db.execute("UPDATE program_contracts SET is_primary=1 WHERE program_id=? AND contract_id=?", (pg, cid))
+                else:
+                    db.execute("INSERT OR IGNORE INTO program_contracts (program_id, contract_id, is_primary) VALUES (?,?,0)", (pg, cid))
+                db.commit(); return self._send(200, {"ok": True})
+            if path == "/api/kanban/move-card":
+                me = self._user()
+                if not me: return self._send(401, {"error": "Not logged in"})
+                et, cid, tcol = body.get("entity_type"), body.get("id"), body.get("target_column")
+                if et == "project":
+                    db.execute("UPDATE projects SET sap_phase=?, program_phase_id=COALESCE(?, sap_phase), kanban_order=? WHERE id=?", (tcol, tcol, body.get("target_order", 0), cid))
+                    db.commit(); return self._send(200, {"ok": True})
+                STATUSES = {"not_started", "in_progress", "in_review", "blocked", "completed", "accepted", "approved"}
+                if tcol not in STATUSES: return self._send(400, {"error": "invalid status " + str(tcol)})
+                d = db.execute("SELECT * FROM deliverables WHERE id=?", (cid,)).fetchone()
+                if not d: return self._send(404, {"error": "not found"})
+                done = tcol in ("completed", "accepted", "approved")
+                if done and not (body.get("evidence_link") or d["evidence_ref"]) and not body.get("confirm_unverified"):
+                    return self._send(409, {"needs_evidence": True, "missing_evidence": True, "missing_criterion": not (d.get("description") or "")})
+                db.execute("UPDATE deliverables SET state=?, kanban_order=?, status_updated_at=datetime('now'), completed_at=?, evidence_ref=COALESCE(?, evidence_ref), status_change_reason=? WHERE id=?",
+                           (tcol, body.get("target_order", 0), datetime.utcnow().isoformat() if done else None, body.get("evidence_link"), body.get("reason", ""), cid))
+                tables = {r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+                if "deliverable_snapshots" in tables:
+                    tot = db.execute("SELECT COUNT(*) c FROM deliverables").fetchone()["c"]
+                    comp = db.execute("SELECT COUNT(*) c FROM deliverables WHERE state IN ('completed','accepted','approved')").fetchone()["c"]
+                    db.execute("INSERT OR REPLACE INTO deliverable_snapshots (id, snapshot_date, program_id, total_count, completed_count, remaining_count, unverified_count) VALUES (?,?,NULL,?,?,?,?)",
+                               ("SNAP-" + date.today().isoformat(), date.today().isoformat(), tot, comp, tot - comp, 0))
+                db.commit(); return self._send(200, {"ok": True})
+            if path == "/api/kanban/reorder":
+                me = self._user()
+                if not me: return self._send(401, {"error": "Not logged in"})
+                for i, cid in enumerate(body.get("ids", [])):
+                    t = body.get("entity_type", "deliverable")
+                    tbl = t if t in ("deliverables", "projects") else "deliverables"
+                    db.execute(f"UPDATE {tbl} SET kanban_order=? WHERE id=?", (i, cid))
+                db.commit(); return self._send(200, {"ok": True})
             if path == "/api/timereports/add":
                 me = self._user()
                 if not me: return self._send(401, {"error": "Not logged in"})

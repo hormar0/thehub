@@ -19,7 +19,10 @@ def call(p, body=None, tok=None):
             raw = r.read()
             try: return r.status, json.loads(raw)
             except Exception: return r.status, raw[:200]
-    except urllib.error.HTTPError as e: return e.code, e.read().decode()[:200]
+    except urllib.error.HTTPError as e:
+        raw = e.read().decode()[:400]
+        try: return e.code, json.loads(raw)
+        except Exception: return e.code, raw
 
 results = []
 def chk(name, cond): results.append((name, bool(cond))); print(("PASS" if cond else "FAIL"), name)
@@ -136,6 +139,18 @@ try:
     chk("program-dashboard payload", s == 200 and all(k in pd for k in ("meta","kpis","roadmap","burndown","projects_overview","status_distribution","risk_summary","by_workstream","hours_trend","resource_utilization")))
     s, pd2 = call("/program-dashboard?program_id=PRG-01&date_from=2026-01-01&date_to=2026-12-31", tok=tok)
     chk("dashboard filters+no div0", s == 200 and pd2["kpis"]["deliverables_progress_pct"] is not None)
+    s, ks = call("/kanban/setup", tok=tok)
+    chk("kanban/setup", s == 200 and "unassigned_project_ids" in ks and ks["contracts_enabled"] == True and "setup_steps" in ks)
+    s, mv = call("/kanban/move-project-program", {"project_id": "PRJ-C1", "target_program_id": _pg2}, tok=tok)
+    chk("move conflict 409", s == 409 and mv.get("conflict"))
+    chk("move with confirm", call("/kanban/move-project-program", {"project_id": "PRJ-C1", "target_program_id": _pg2, "confirm_move": True}, tok=tok)[0] == 200)
+    s, pf = call("/kanban/program-flow?mode=deliverables", tok=tok)
+    chk("program-flow deliverables", s == 200 and "deliverable_columns" in pf and "cards" in pf and "phases" in pf)
+    s, mc = call("/kanban/move-card", {"entity_type": "deliverable", "id": "DEL-006", "target_column": "completed"}, tok=tok)
+    chk("move-card needs evidence 409", s == 409 and mc.get("needs_evidence"))
+    chk("move-card with evidence", call("/kanban/move-card", {"entity_type": "deliverable", "id": "DEL-006", "target_column": "completed", "evidence_link": "http://x"}, tok=tok)[0] == 200)
+    chk("move-card project phase", call("/kanban/move-card", {"entity_type": "project", "id": "PRJ-C1", "target_column": "Realize"}, tok=tok)[0] == 200)
+    chk("reorder", call("/kanban/reorder", {"entity_type": "deliverable", "ids": ["DEL-006", "DEL-002"]}, tok=tok)[0] == 200)
     chk("mail/test (outbox fallback)", call("/mail/test", {"to": "t@localhost"}, tok=tok)[1].get("via") == "outbox")
     call("/settings/set", {"key": "smtp_host", "value": ""}, tok=tok)
     s, r3 = call("/register", {"username": "newuser1", "password": "secret1", "name": "New User"}, tok=tok)
