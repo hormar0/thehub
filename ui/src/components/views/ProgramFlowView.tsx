@@ -55,7 +55,7 @@ export default function ProgramFlowView() {
                     <KanbanCard rag={c.calculated_rag} title={`${c.id} · ${c.title}`} sub={c.owner || ''}
                       meta={<div className="flex flex-wrap gap-1">{c.is_generic_owner && <span className="rounded bg-amber-100 px-1 text-[9px] font-bold text-amber-700">Generic owner</span>}{c.is_unverified && <span className="rounded bg-amber-100 px-1 text-[9px] font-bold text-amber-700">Unverified</span>}{c.target_date && <span className="text-[9px] tabular text-slate-400">{c.target_date}</span>}</div>}
                       onMove={() => null} />
-                    <div className="mt-0.5 flex flex-wrap gap-1 pl-2">{cols.filter(x => x !== col).slice(0, 4).map(cc => <button key={cc} onClick={() => move(c, cc)} className="rounded border border-slate-200 bg-white px-1 py-0.5 text-[9px] font-semibold text-slate-500 hover:border-blue-400">{cc}</button>)}</div>
+                    <div className="mt-0.5 flex flex-wrap gap-1 pl-2">{cols.filter((x: string) => x !== col).slice(0, 4).map((cc: string) => <button key={cc} onClick={() => move(c, cc)} className="rounded border border-slate-200 bg-white px-1 py-0.5 text-[9px] font-semibold text-slate-500 hover:border-blue-400">{cc}</button>)}</div>
                   </div>
                 ))}
               </KanbanColumn>
