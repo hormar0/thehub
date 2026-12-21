@@ -40,17 +40,18 @@ export default function Login({ onLogin }: { onLogin: () => void }) {
             <div className="text-[11px] font-medium text-champagne">The Milestone Hub</div>
           </div>
         </div>
+        <form onSubmit={(e) => { e.preventDefault(); submit(); }} autoComplete="on">
         <div className="mb-3 flex items-center">
         <div className="text-sm font-bold text-navy">{mode === 'login' ? 'Sign in' : mode === 'register' ? 'Create account' : 'Forgot password'}</div>
         <span className="flex-1" />
         {mode !== 'login' && <button onClick={() => { setMode('login'); setErr(''); setTempPw(''); }} className="text-[11px] font-semibold text-blue-600 hover:underline">← Back to sign in</button>}
       </div>
-        {mode === 'register' && <input value={name} onChange={(e) => setName(e.target.value)} placeholder="Full name" className={inputCls + ' mb-2 w-full py-2 text-sm'} autoFocus />}
-        {mode === 'register' && <input value={email} onChange={(e) => setEmail(e.target.value)} placeholder="Email" className={inputCls + ' mb-2 w-full py-2 text-sm'} />}
-        <input value={username} onChange={(e) => setUsername(e.target.value)} placeholder="Username" className={inputCls + ' mb-2 w-full py-2 text-sm'} autoFocus={mode !== 'register'} />
+        {mode === 'register' && <input value={name} onChange={(e) => setName(e.target.value)} name="name" autoComplete="name" placeholder="Full name" className={inputCls + ' mb-2 w-full py-2 text-sm'} autoFocus />}
+        {mode === 'register' && <input value={email} onChange={(e) => setEmail(e.target.value)} name="email" type="email" autoComplete="email" placeholder="Email" className={inputCls + ' mb-2 w-full py-2 text-sm'} />}
+        <input value={username} onChange={(e) => setUsername(e.target.value)} name="username" autoComplete="username" placeholder="Username" className={inputCls + ' mb-2 w-full py-2 text-sm'} autoFocus={mode !== 'register'} />
         {mode !== 'forgot' && (
           <div className="relative mb-2">
-            <input type={showPw ? 'text' : 'password'} value={password} onChange={(e) => setPassword(e.target.value)} placeholder="Password"
+            <input type={showPw ? 'text' : 'password'} value={password} onChange={(e) => setPassword(e.target.value)} placeholder="Password" name="password" autoComplete={mode === 'login' ? 'current-password' : 'new-password'}
               onKeyDown={(e) => e.key === 'Enter' && submit()} className={inputCls + ' w-full py-2 pr-9 text-sm'} />
             <button type="button" onClick={() => setShowPw(!showPw)} aria-label="Show password"
               className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600">
@@ -71,6 +72,7 @@ export default function Login({ onLogin }: { onLogin: () => void }) {
           </div>
         )}
         <div className="mt-3 text-[10px] text-slate-400">Demo: any username from Settings → users, password <span className="font-mono">hub123</span></div>
+        </form>
       </Card>
     </div>
   );
