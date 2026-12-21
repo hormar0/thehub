@@ -2109,10 +2109,11 @@ async function go(){const m=document.getElementById('m');m.className='';
                 STATUSES = {"not_started", "in_progress", "in_review", "blocked", "completed", "accepted", "approved"}
                 if tcol not in STATUSES: return self._send(400, {"error": "invalid status " + str(tcol)})
                 d = db.execute("SELECT * FROM deliverables WHERE id=?", (cid,)).fetchone()
+                if d: d = dict(d)
                 if not d: return self._send(404, {"error": "not found"})
                 done = tcol in ("completed", "accepted", "approved")
                 if done and not (body.get("evidence_link") or d["evidence_ref"]) and not body.get("confirm_unverified"):
-                    return self._send(409, {"needs_evidence": True, "missing_evidence": True, "missing_criterion": not (d.get("description") or "")})
+                    return self._send(409, {"needs_evidence": True, "missing_evidence": True, "missing_criterion": not (d["description"] if "description" in d.keys() else "")})
                 db.execute("UPDATE deliverables SET state=?, kanban_order=?, status_updated_at=datetime('now'), completed_at=?, evidence_ref=COALESCE(?, evidence_ref), status_change_reason=? WHERE id=?",
                            (tcol, body.get("target_order", 0), datetime.utcnow().isoformat() if done else None, body.get("evidence_link"), body.get("reason", ""), cid))
                 tables = {r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}

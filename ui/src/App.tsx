@@ -17,7 +17,7 @@ import ModuleView from './components/ModuleView';
 import ProjectsView from './components/views/ProjectsView';
 import SettingsView from './components/views/SettingsView';
 import DecisionsView from './components/views/DecisionsView';
-import RoadmapView from './components/views/RoadmapView';
+import ProgramFlowView from './components/views/ProgramFlowView';
 import TimeView from './components/views/TimeView';
 import ResourcesView from './components/views/ResourcesView';
 import InitiativeDrawer from './components/InitiativeDrawer';
@@ -54,7 +54,7 @@ export default function App() {
             {state.view === 'time' && <TimeView />}
             {state.view === 'resources' && <ResourcesView />}
             {state.view === 'home' && <ProgramDashboard />}
-            {state.view === 'program' && <RoadmapView />}
+            {state.view === 'program' && <ProgramFlowView />}
             {state.view === 'projects' && <ProjectsView />}
             {state.view === 'work' && <ModuleView endpoint="/deliverables" title="Work register" columns={[{key:'id',label:'ID'},{key:'title',label:'Title'},{key:'state',label:'State'},{key:'owner',label:'Owner'},{key:'due_date',label:'Due'}]} />}
             {state.view === 'gates' && <ModuleView endpoint="/gates" title="Gates" columns={[{key:'id',label:'Gate'},{key:'name',label:'Name'},{key:'scheduled_date',label:'Date'},{key:'status',label:'Status'},{key:'chair',label:'Chair'}]} />}
