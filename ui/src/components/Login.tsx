@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { Eye, EyeOff } from 'lucide-react';
 import { api, setToken } from '../lib/api';
 import { Card, inputCls } from './ui';
@@ -10,20 +10,24 @@ export default function Login({ onLogin }: { onLogin: () => void }) {
   const [tempPw, setTempPw] = useState('');
   const [showPw, setShowPw] = useState(false);
   const [username, setUsername] = useState('');
+  const userRef = useRef<HTMLInputElement>(null);
+  const passRef = useRef<HTMLInputElement>(null);
   const [password, setPassword] = useState('');
+  const readCreds = () => ({ u: userRef.current?.value ?? username, p: passRef.current?.value ?? password });
   const [err, setErr] = useState('');
   const [busy, setBusy] = useState(false);
   const submit = async () => {
     setBusy(true); setErr('');
     try {
       if (mode === 'login') {
-        const r = await api<any>('/login', 'POST', { username, password });
+        const { u, p } = readCreds();
+        const r = await api<any>('/login', 'POST', { username: u, password: p });
         setToken(r.token); onLogin();
       } else if (mode === 'register') {
         const r = await api<any>('/register', 'POST', { username, password, name, email });
         setToken(r.token); onLogin();
       } else {
-        const r = await api<any>('/forgot', 'POST', { username });
+        const r = await api<any>('/forgot', 'POST', { username: userRef.current?.value ?? username });
         setTempPw(r.message);
       }
     } catch (e) {
@@ -48,10 +52,10 @@ export default function Login({ onLogin }: { onLogin: () => void }) {
       </div>
         {mode === 'register' && <input value={name} onChange={(e) => setName(e.target.value)} name="name" autoComplete="name" placeholder="Full name" className={inputCls + ' mb-2 w-full py-2 text-sm'} autoFocus />}
         {mode === 'register' && <input value={email} onChange={(e) => setEmail(e.target.value)} name="email" type="email" autoComplete="email" placeholder="Email" className={inputCls + ' mb-2 w-full py-2 text-sm'} />}
-        <input value={username} onChange={(e) => setUsername(e.target.value)} onInput={(e) => setUsername((e.target as HTMLInputElement).value)} onPaste={(e) => setUsername((e.target as HTMLInputElement).value + e.clipboardData.getData('text'))} name="username" autoComplete="username" placeholder="Username" className={inputCls + ' mb-2 w-full py-2 text-sm'} autoFocus={mode !== 'register'} />
+        <input value={username} onChange={(e) => setUsername(e.target.value)} onInput={(e) => setUsername((e.target as HTMLInputElement).value)} onPaste={(e) => setUsername((e.target as HTMLInputElement).value + e.clipboardData.getData('text'))} ref={userRef} name="username" autoComplete="username" placeholder="Username" className={inputCls + ' mb-2 w-full py-2 text-sm'} autoFocus={mode !== 'register'} />
         {mode !== 'forgot' && (
           <div className="relative mb-2">
-            <input type={showPw ? 'text' : 'password'} value={password} onChange={(e) => setPassword(e.target.value)} onInput={(e) => setPassword((e.target as HTMLInputElement).value)} onPaste={(e) => setPassword((e.target as HTMLInputElement).value + e.clipboardData.getData('text'))} placeholder="Password" name="password" autoComplete={mode === 'login' ? 'current-password' : 'new-password'}
+            <input type={showPw ? 'text' : 'password'} value={password} onChange={(e) => setPassword(e.target.value)} onInput={(e) => setPassword((e.target as HTMLInputElement).value)} onPaste={(e) => setPassword((e.target as HTMLInputElement).value + e.clipboardData.getData('text'))} placeholder="Password" ref={passRef} name="password" autoComplete={mode === 'login' ? 'current-password' : 'new-password'}
               onKeyDown={(e) => e.key === 'Enter' && submit()} className={inputCls + ' w-full py-2 pr-9 text-sm'} />
             <button type="button" onClick={() => setShowPw(!showPw)} aria-label="Show password"
               className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600">
@@ -62,7 +66,7 @@ export default function Login({ onLogin }: { onLogin: () => void }) {
         {mode === 'forgot' && !tempPw && <div className="mb-2 text-[11px] text-slate-500">Enter your username — a new temporary password will be issued.</div>}
         {tempPw && <div className="mb-2 rounded bg-emerald-50 px-2 py-1.5 text-[11px] font-semibold text-emerald-700">{tempPw} — the reset link is in the mail (demo: app/mail_outbox.log).</div>}
         {err && <div className="mb-2 text-xs font-semibold text-rose-600">{err}</div>}
-        <button onClick={submit} disabled={busy || !username || (mode !== 'forgot' && !password)} className="w-full rounded-lg bg-navy py-2 text-sm font-semibold text-white hover:bg-navy-deep disabled:opacity-40">
+        <button type="submit" onClick={submit} disabled={busy || (mode !== 'forgot' && !password)} className="w-full rounded-lg bg-navy py-2 text-sm font-semibold text-white hover:bg-navy-deep disabled:opacity-40">
           {busy ? '…' : mode === 'login' ? 'Sign in' : mode === 'register' ? 'Create account' : 'Reset password'}
         </button>
         {mode === 'login' && (
