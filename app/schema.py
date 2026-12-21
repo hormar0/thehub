@@ -154,7 +154,11 @@ CREATE TABLE IF NOT EXISTS program_projects (
 
 CREATE TABLE IF NOT EXISTS programs (
     id TEXT PRIMARY KEY,
-    name TEXT NOT NULL
+    name TEXT NOT NULL,
+    code TEXT,
+    description TEXT NOT NULL DEFAULT '',
+    owner TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL DEFAULT 'active'
 );
 
 CREATE TABLE IF NOT EXISTS projects (

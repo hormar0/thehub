@@ -156,6 +156,9 @@ def init_db():
         db.execute("ALTER TABLE time_entries ADD COLUMN day TEXT NOT NULL DEFAULT ''")
     seed(db)
     db.execute("CREATE TABLE IF NOT EXISTS programs (id TEXT PRIMARY KEY, name TEXT NOT NULL)")
+    pgcols = [r[1] for r in db.execute("PRAGMA table_info(programs)")]
+    for c, ddl in [("code","ALTER TABLE programs ADD COLUMN code TEXT"),("description","ALTER TABLE programs ADD COLUMN description TEXT NOT NULL DEFAULT ''"),("owner","ALTER TABLE programs ADD COLUMN owner TEXT NOT NULL DEFAULT ''"),("status","ALTER TABLE programs ADD COLUMN status TEXT NOT NULL DEFAULT 'active'")]:
+        if c not in pgcols: db.execute(ddl)
     pcols = [r[1] for r in db.execute("PRAGMA table_info(projects)")]
     if "program_id" not in pcols:
         db.execute("ALTER TABLE projects ADD COLUMN program_id TEXT NOT NULL DEFAULT 'PRG-01'")
