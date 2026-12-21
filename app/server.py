@@ -147,7 +147,7 @@ def init_db():
     pcols4 = [r[1] for r in db.execute("PRAGMA table_info(projects)")]
     if "program_id" not in pcols4:
         db.execute("ALTER TABLE projects ADD COLUMN program_id TEXT NOT NULL DEFAULT 'PRG-01'")
-    db.execute("INSERT OR IGNORE INTO programs VALUES ('PRG-01', 'Core Transformation Program')")
+    db.execute("INSERT OR IGNORE INTO programs (id, name, status) VALUES ('PRG-01', 'Core Transformation Program', 'active')")
     db.execute("CREATE TABLE IF NOT EXISTS app_settings (key TEXT PRIMARY KEY, value TEXT NOT NULL DEFAULT '')")
     db.execute("CREATE TABLE IF NOT EXISTS week_status (owner TEXT NOT NULL, week TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'draft', PRIMARY KEY (owner, week))")
     # per-day time entries: add day column on existing DBs before seeding
@@ -159,7 +159,7 @@ def init_db():
     pcols = [r[1] for r in db.execute("PRAGMA table_info(projects)")]
     if "program_id" not in pcols:
         db.execute("ALTER TABLE projects ADD COLUMN program_id TEXT NOT NULL DEFAULT 'PRG-01'")
-    db.execute("INSERT OR IGNORE INTO programs VALUES ('PRG-01', 'Core Transformation Program')")
+    db.execute("INSERT OR IGNORE INTO programs (id, name, status) VALUES ('PRG-01', 'Core Transformation Program', 'active')")
     db.execute("CREATE TABLE IF NOT EXISTS sessions (token TEXT PRIMARY KEY, username TEXT NOT NULL, created TEXT NOT NULL)")
     db.execute("CREATE TABLE IF NOT EXISTS password_resets (token TEXT PRIMARY KEY, username TEXT NOT NULL, expires TEXT NOT NULL, used TEXT NOT NULL DEFAULT '0')")
     db.execute("CREATE TABLE IF NOT EXISTS time_report_history (id INTEGER PRIMARY KEY AUTOINCREMENT, report_id TEXT NOT NULL, old_status TEXT, new_status TEXT, changed_by TEXT, at TEXT NOT NULL)")

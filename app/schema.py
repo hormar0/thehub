@@ -615,7 +615,7 @@ def seed(db: sqlite3.Connection):
         ("PH-DISSOLVE", "Dissolution", "2027-04-01", "2027-06-30", 4),
     ])
 
-    cur.execute("INSERT OR REPLACE INTO programs VALUES (?,?)", ("PRG-01", "Core Transformation Program"))
+    cur.execute("INSERT OR REPLACE INTO programs (id, name, status) VALUES (?,?,?)", ("PRG-01", "Core Transformation Program", "active"))
     cur.executemany("INSERT INTO projects (id, name, program_phase_id, sap_phase, start_date, end_date, status, light, project_type, charter_scope, description, quality, cost, time_kpi, pm, trend, program_id) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", [
         ('PRJ-R1', 'Factory China', 'PH-FORMULATE', 'Explore', '2026-02-01', '2026-08-31', 'active', 'green', 'rollout', '', '', 'green', 'green', 'green', '', 'stable', 'PRG-01'),
         ('PRJ-R2', 'Planning Gallin', 'PH-ORGANIZE', 'Realize', '2026-03-01', '2026-10-30', 'active', 'amber', 'rollout', '', '', 'green', 'green', 'green', '', 'stable', 'PRG-01'),
