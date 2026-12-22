@@ -251,6 +251,8 @@ def init_db():
         if c not in [r[1] for r in db.execute(f"PRAGMA table_info({t})")]: db.execute(ddl)
     for k, v in [("kanban_wip_limit_default","6"),("kanban_autosave_mapping","1")]:
         db.execute("INSERT OR IGNORE INTO app_settings (key, value) VALUES (?,?)", (k, v))
+    for t, c, ddl in [("users","labels","ALTER TABLE users ADD COLUMN labels TEXT NOT NULL DEFAULT ''"),("programs","customer","ALTER TABLE programs ADD COLUMN customer TEXT NOT NULL DEFAULT ''")]:
+        if c not in [r[1] for r in db.execute(f"PRAGMA table_info({t})")]: db.execute(ddl)
     # --- v10 rework: contracts / mappings / time report links (idempotent) ---
     def _cols(t): return [r[1] for r in db.execute(f"PRAGMA table_info({t})")]
     for c, ddl in [("code","ALTER TABLE programs ADD COLUMN code TEXT"),
@@ -1613,7 +1615,7 @@ async function go(){const m=document.getElementById('m');m.className='';
                 db.execute("INSERT INTO programs (id, name, status) VALUES (?,?,?)", (pid, body.get("name") or "New Program", "active"))
                 db.commit(); return self._send(200, {"ok": True, "id": pid})
             if path == "/api/programs/update":
-                db.execute("UPDATE programs SET name=? WHERE id=?", (body.get("name"), body.get("id")))
+                db.execute("UPDATE programs SET name=?, owner=COALESCE(?, owner), customer=COALESCE(?, customer), status=COALESCE(?, status) WHERE id=?", (body.get("name"), body.get("owner"), body.get("customer"), body.get("status"), body.get("id")))
                 db.commit(); return self._send(200, {"ok": True})
             if path == "/api/programs/delete":
                 db.execute("UPDATE projects SET program_id='PRG-01' WHERE program_id=?", (body.get("id"),))

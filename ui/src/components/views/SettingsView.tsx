@@ -37,24 +37,25 @@ function ProgramsTab() {
   const [programs, setPrograms] = useState<any[]>([]);
   const [contracts, setContracts] = useState<any[]>([]);
   const [newProg, setNewProg] = useState(false);
-  const [progForm, setProgForm] = useState({ name: '', code: '', description: '', owner: '' });
+  const [progForm, setProgForm] = useState({ name: '', code: '', description: '', owner: '', customer: '' });
   const [progErr, setProgErr] = useState('');
   const [saving, setSaving] = useState(false);
   const [archiveId, setArchiveId] = useState<any | null>(null);
   const [linkProg, setLinkProg] = useState<any | null>(null);
   const [linkVal, setLinkVal] = useState('');
-  const load = () => { api<any[]>('/programs').then(setPrograms).catch(() => {}); api<any[]>('/contracts').then(setContracts).catch(() => {}); };
+  const [users, setUsers] = useState<any[]>([]);
+  const load = () => { api<any[]>('/users').then(setUsers).catch(() => {}); api<any[]>('/programs').then(setPrograms).catch(() => {}); api<any[]>('/contracts').then(setContracts).catch(() => {}); };
   useEffect(load, []);
   const saveContracts = async (pid: string, list: Array<[string, boolean]>) => { await api('/programs/contracts', 'POST', { program_id: pid, contracts: list }); load(); };
   return (
     <Card className="mb-4 p-4">
       <div className="mb-2 flex items-center"><div className="text-sm font-bold text-navy">Programs</div><span className="flex-1" />
-        <button onClick={() => { setProgForm({ name: '', code: '', description: '', owner: '' }); setProgErr(''); setNewProg(true); }} className="rounded-lg bg-navy px-3 py-1.5 text-xs font-semibold text-white">+ New Program</button></div>
+        <button onClick={() => { setProgForm({ name: '', code: '', description: '', owner: '', customer: '' }); setProgErr(''); setNewProg(true); }} className="rounded-lg bg-navy px-3 py-1.5 text-xs font-semibold text-white">+ New Program</button></div>
       <table className="w-full text-xs">
         <thead><tr className="border-b border-slate-200 text-left text-[10px] uppercase text-slate-400"><th className="px-2 py-1">Program</th><th className="px-2 py-1">Status</th><th className="px-2 py-1">Contracts</th><th className="px-2 py-1">Projects</th><th className="px-2 py-1">Draft periods</th><th /></tr></thead>
         <tbody>{programs.map(p => (
           <tr key={p.id} className="border-b border-slate-100">
-            <td className="px-2 py-2 font-bold">{p.name}<div className="text-[10px] font-normal text-slate-400">{p.id}</div></td>
+            <td className="px-2 py-2 font-bold">{p.name}<div className="text-[10px] font-normal text-slate-400">{p.id}{p.owner ? ' · 👤 ' + p.owner : ''}{p.customer ? ' · 🏢 ' + p.customer : ''}</div></td>
             <td className="px-2 py-2"><span className={cn('rounded-full px-2 py-0.5 text-[10px] font-semibold', p.status === 'active' ? 'bg-emerald-100 text-emerald-700' : 'bg-slate-100 text-slate-500')}>{p.status}</span></td>
             <td className="px-2 py-2">{(p.contract_ids || []).map((cid: string) => contracts.find(c => c.id === cid)?.name || cid).join(', ') || '—'}
               <div><button className="text-[10px] font-semibold text-blue-600 underline" onClick={() => { setLinkProg(p); setLinkVal((p.contract_ids || []).join(',')); }}>edit links</button></div></td>
@@ -82,7 +83,18 @@ function ProgramsTab() {
             </FormField>
             <FormField label="Code (optional)"><input value={progForm.code} onChange={e => setProgForm({ ...progForm, code: e.target.value })} className={inputCls + ' w-full py-1.5 text-xs'} /></FormField>
             <FormField label="Description"><textarea rows={2} value={progForm.description} onChange={e => setProgForm({ ...progForm, description: e.target.value })} className={inputCls + ' w-full py-1.5 text-xs'} /></FormField>
-            <FormField label="Owner"><input value={progForm.owner} onChange={e => setProgForm({ ...progForm, owner: e.target.value })} className={inputCls + ' w-full py-1.5 text-xs'} /></FormField>
+            <FormField label="Owner (Program Management / PSG)">
+              <select value={progForm.owner} onChange={e => setProgForm({ ...progForm, owner: e.target.value })} className={inputCls + ' w-full py-1.5 text-xs'}>
+                <option value="">— none —</option>
+                {users.filter(u => (u.labels || '').toLowerCase().includes('program management') || (u.labels || '').toLowerCase().includes('psg')).map(u => <option key={u.username} value={u.username}>{u.name} ({u.username})</option>)}
+              </select>
+            </FormField>
+            <FormField label="Customer">
+              <select value={progForm.customer} onChange={e => setProgForm({ ...progForm, customer: e.target.value })} className={inputCls + ' w-full py-1.5 text-xs'}>
+                <option value="">— none —</option>
+                {Array.from(new Set(contracts.map(c => c.client_name).filter(Boolean))).map(cn2 => <option key={cn2}>{cn2}</option>)}
+              </select>
+            </FormField>
             {progErr && progForm.name.trim() && <div className="text-[11px] font-semibold text-rose-600">{progErr}</div>}
           </form>
         </Modal>

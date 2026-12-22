@@ -409,3 +409,22 @@ The link is valid for 1 hour. If you did not request this, ignore this email.
 
 — The Hub
 ---
+To: t@localhost
+From: thehub@localhost
+Subject: The Hub — SMTP test
+
+SMTP works. — The Hub
+---
+To: m.okafor@example.com
+From: thehub@localhost
+Subject: The Hub — password reset
+
+Hello M. Okafor,
+
+Reset your The Hub password:
+http://127.0.0.1:8099/reset?token=ff337a9277ba4c9681201e0bbeec9bfd
+
+The link is valid for 1 hour. If you did not request this, ignore this email.
+
+— The Hub
+---
