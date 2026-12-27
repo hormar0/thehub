@@ -5,6 +5,14 @@ import { cn } from '../../utils';
 import { Send, Plus } from 'lucide-react';
 import InvoiceBasisModal from './InvoiceBasisModal';
 
+const BAR_STYLE: Record<string, React.CSSProperties> = {
+  paid: { background: 'linear-gradient(90deg,#0F766E 0%,#14B8A6 100%)', color: '#fff', boxShadow: '0 4px 12px -3px rgba(15,118,110,0.5)' },
+  invoiced: { background: 'linear-gradient(90deg,#4F46E5 0%,#7C3AED 100%)', color: '#fff', boxShadow: '0 4px 12px -3px rgba(79,70,229,0.5)' },
+  approved: { background: 'linear-gradient(90deg,#059669 0%,#10B981 100%)', color: '#fff', boxShadow: '0 4px 12px -3px rgba(5,150,105,0.5)' },
+  submitted: { background: 'linear-gradient(90deg,#D97706 0%,#F59E0B 100%)', color: '#fff', boxShadow: '0 4px 12px -3px rgba(217,119,6,0.5)' },
+  draft: { background: 'linear-gradient(90deg,#0284C7 0%,#38BDF8 100%)', color: '#fff', boxShadow: '0 4px 12px -3px rgba(2,132,199,0.5)' },
+  empty: { background: 'rgba(226,236,249,0.55)', border: '1px dashed rgba(100,116,139,0.35)', color: '#475569' },
+};
 const STATUS_STYLE: Record<string, { bar: string; pill: string; label: string }> = {
   paid: { bar: 'linear-gradient(90deg,#0F766E,#14B8A6)', pill: 'bg-teal-100 text-teal-800', label: 'Paid ✓' },
   invoiced: { bar: 'linear-gradient(90deg,#4F46E5,#7C3AED)', pill: 'bg-indigo-100 text-indigo-800', label: 'Invoiced' },
@@ -13,6 +21,17 @@ const STATUS_STYLE: Record<string, { bar: string; pill: string; label: string }>
   draft: { bar: 'linear-gradient(90deg,#0284C7,#38BDF8)', pill: 'bg-sky-100 text-sky-700', label: 'Entered' },
   empty: { bar: '', pill: 'bg-slate-100 text-slate-400', label: '—' },
 };
+function WeekGanttBar({ w, st, onClick }: { w: any; st: string; onClick: () => void }) {
+  const style = BAR_STYLE[st] || BAR_STYLE.empty;
+  return (
+    <button onClick={onClick} title={`${w.week_start} → ${w.week_end} · ${w.logged_hours}h · ${w.expected_amount}`}
+      className="relative flex h-[30px] w-full min-w-[118px] items-center justify-between overflow-hidden rounded-full px-2.5 text-left transition-all hover:-translate-y-[1px] hover:brightness-105"
+      style={style}>
+      {st !== 'empty' && <span className="absolute inset-y-0 left-0 rounded-full bg-white/25" style={{ width: Math.max(w.fill_pct, w.logged_hours > 0 ? 18 : 0) + '%' }} />}
+      <span className="relative z-10 text-[10px] font-bold tabular">{w.iso_week} · {w.logged_hours}h</span>
+    </button>
+  );
+}
 const money = (n: any, cur: string) => n == null ? '—' : n.toLocaleString('sv-SE', { maximumFractionDigits: 0 }) + ' ' + cur;
 
 export default function GanttOverview({ onOpenPeriod, onNewPeriod }: { onOpenPeriod: (rid: string, tab?: string, week?: string) => void; onNewPeriod: (year: number, month: number, week?: string) => void }) {
@@ -77,14 +96,14 @@ export default function GanttOverview({ onOpenPeriod, onNewPeriod }: { onOpenPer
       {/* status legend */}
       <div className="flex flex-wrap gap-2">
         {Object.entries(d.status_totals).map(([st, v]: any) => (
-          <button key={st} onClick={() => setStatusF(statusF === st ? '' : st)} className={cn('glass rounded-full px-3 py-1 text-[11px] font-semibold', statusF === st && 'ring-2 ring-blue-400')}>
-            <span className={cn('mr-1 inline-block h-2 w-2 rounded-full', STATUS_STYLE[st]?.pill)} /> {STATUS_STYLE[st]?.label || st} · {v.hours}h
+          <button key={st} onClick={() => setStatusF(statusF === st ? '' : st)} className={cn('glass-panel flex items-center rounded-full px-3 py-1.5 text-[11px] font-semibold', statusF === st && 'ring-2 ring-blue-400')}>
+            <span className={cn('mr-1.5 inline-block h-2 w-2 rounded-full', STATUS_STYLE[st]?.pill)} /> {STATUS_STYLE[st]?.label || st} · {v.hours}h
           </button>
         ))}
       </div>
       {/* gantt grid */}
       <Card className="hidden overflow-x-auto p-0 md:block">
-        <table className="w-full min-w-[900px] text-xs">
+        <table className="w-full min-w-[980px] text-xs">
           <thead><tr className="border-b border-slate-200 text-left text-[10px] uppercase text-slate-400">
             {['Month', 'Logged', 'Expected', 'Week 1', 'Week 2', 'Week 3', 'Week 4', 'Week 5', 'Status', 'Invoice Basis'].map(h => <th key={h} className="px-2 py-2">{h}</th>)}
           </tr></thead>
@@ -93,7 +112,7 @@ export default function GanttOverview({ onOpenPeriod, onNewPeriod }: { onOpenPer
               const st = STATUS_STYLE[m.status] || STATUS_STYLE.empty;
               return (
                 <tr key={m.period} className="border-b border-slate-100">
-                  <td className="cursor-pointer px-2 py-2 font-bold text-navy hover:underline" onClick={() => m.report_id ? onOpenPeriod(m.report_id, 'Overview') : onNewPeriod(year, +m.period.slice(5))}>{m.label}</td>
+                  <td className="sticky left-0 z-10 cursor-pointer bg-white/70 px-2 py-2 font-bold text-navy backdrop-blur hover:underline" onClick={() => m.report_id ? onOpenPeriod(m.report_id, 'Overview') : onNewPeriod(year, +m.period.slice(5))}>{m.label}</td>
                   <td className="px-2 py-2 tabular">{m.logged_hours}h</td>
                   <td className="px-2 py-2 tabular">{money(m.expected_amount, cur)}</td>
                   {[0, 1, 2, 3, 4].map(i => {
@@ -101,12 +120,7 @@ export default function GanttOverview({ onOpenPeriod, onNewPeriod }: { onOpenPer
                     if (!w) return <td key={i} />;
                     return (
                       <td key={i} className="px-1 py-1.5">
-                        <button title={`${w.week_start} → ${w.month_week_end} · ${w.logged_hours}h · ${money(w.expected_amount, cur)}`} onClick={() => m.report_id ? onOpenPeriod(m.report_id, 'Time Entries', w.week_start) : onNewPeriod(year, +m.period.slice(5), w.week_start)}
-                          className={cn('relative block h-7 w-full min-w-16 overflow-hidden rounded-lg border', m.status === 'empty' ? 'border-dashed border-slate-300 text-slate-300' : 'border-white/40 text-white')}
-                          style={m.status !== 'empty' ? { background: st.bar } : {}}>
-                          <span className={cn('absolute inset-y-0 left-0', m.status !== 'empty' && 'bg-white/25')} style={{ width: (m.status === 'empty' ? 0 : w.fill_pct) + '%' }} />
-                          <span className="relative z-10 px-1 text-[9px] font-bold leading-7">{w.iso_week} · {w.logged_hours}h</span>
-                        </button>
+                        <WeekGanttBar w={w} st={m.status === 'empty' ? 'empty' : m.status} onClick={() => m.report_id ? onOpenPeriod(m.report_id, 'Time Entries', w.week_start) : onNewPeriod(year, +m.period.slice(5), w.week_start)} />
                       </td>
                     );
                   })}
@@ -136,9 +150,7 @@ export default function GanttOverview({ onOpenPeriod, onNewPeriod }: { onOpenPer
               </div>
               <div className="mt-2 flex gap-1 overflow-x-auto">
                 {m.weeks.map((w: any) => (
-                  <button key={w.iso_week} onClick={() => m.report_id ? onOpenPeriod(m.report_id, 'Time Entries', w.week_start) : onNewPeriod(year, +m.period.slice(5), w.week_start)}
-                    className={cn('h-6 shrink-0 rounded-full px-2 text-[9px] font-bold', m.status === 'empty' ? 'border border-dashed border-slate-300 text-slate-400' : 'text-white')}
-                    style={m.status !== 'empty' ? { background: st.bar } : {}}>{w.iso_week} {w.logged_hours}h</button>
+                  <div key={w.iso_week} className="w-[118px] shrink-0"><WeekGanttBar w={w} st={m.status === 'empty' ? 'empty' : m.status} onClick={() => m.report_id ? onOpenPeriod(m.report_id, 'Time Entries', w.week_start) : onNewPeriod(year, +m.period.slice(5), w.week_start)} /></div>
                 ))}
               </div>
             </Card>
