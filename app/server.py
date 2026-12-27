@@ -1061,14 +1061,11 @@ async function go(){const m=document.getElementById('m');m.className='';
                 me = self._user()
                 if not me: return self._send(401, {"error": "Not logged in"})
                 tables = {r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+                customers = rows(db.execute("SELECT c.*, (SELECT COUNT(*) FROM contracts ct WHERE ct.customer_id=c.id) AS contract_count, (SELECT COUNT(*) FROM programs p WHERE p.customer_id=c.id) AS program_count FROM customers c ORDER BY c.name")) if "customers" in tables else []
                 progs = rows(db.execute("SELECT * FROM programs ORDER BY sort_order, name"))
-                projects = rows(db.execute("SELECT * FROM projects ORDER BY kanban_order, name"))
+                projects = rows(db.execute("SELECT p.*, (SELECT COUNT(*) FROM deliverables d WHERE d.project_id=p.id) AS deliverable_count, (SELECT COUNT(*) FROM deliverables d WHERE d.project_id=p.id AND d.state IN ('completed','accepted','approved','verified')) AS completed_deliverable_count FROM projects p ORDER BY p.kanban_order, p.name"))
                 mapped = {r["project_id"]: r["program_id"] for r in db.execute("SELECT project_id, program_id FROM program_projects")} if "program_projects" in tables else {p["id"]: p["program_id"] for p in projects}
-                pids_mapped = set(mapped)
-                contracts = []
-                contracts_enabled = "contracts" in tables
-                if contracts_enabled:
-                    contracts = rows(db.execute("SELECT id, name, supplier_contract_id, client_name, total_budget, default_hourly_rate, currency, status, is_default FROM contracts ORDER BY is_default DESC, name"))
+                contracts = rows(db.execute("SELECT c.*, (SELECT GROUP_CONCAT(program_id) FROM program_contracts pc WHERE pc.contract_id=c.id) AS program_ids FROM contracts c ORDER BY c.is_default DESC, c.name")) if "contracts" in tables else []
                 pc = {}
                 if "program_contracts" in tables:
                     for r in db.execute("SELECT * FROM program_contracts"):
@@ -1078,14 +1075,28 @@ async function go(){const m=document.getElementById('m');m.className='';
                     p["contract_ids"] = [c["contract_id"] for c in pc.get(p["id"], [])]
                     p["primary_contract_id"] = next((c["contract_id"] for c in pc.get(p["id"], []) if c["is_primary"]), None)
                     p["project_ids"] = [pid for pid, pg in mapped.items() if pg == p["id"]]
-                    p["active_period_count"] = db.execute("SELECT COUNT(*) c FROM time_reports WHERE program_id=? AND status IN ('submitted','approved')", (p["id"],)).fetchone()["c"]
-                    p["progress_pct"] = 0
+                    p["deliverable_count"] = db.execute("SELECT COUNT(*) c FROM deliverables d JOIN projects pr ON pr.id=d.project_id WHERE pr.program_id=?", (p["id"],)).fetchone()["c"]
+                    p["completed_deliverable_count"] = db.execute("SELECT COUNT(*) c FROM deliverables d JOIN projects pr ON pr.id=d.project_id WHERE pr.program_id=? AND d.state IN ('completed','accepted','approved','verified')", (p["id"],)).fetchone()["c"]
+                    p["active_period_count"] = db.execute("SELECT COUNT(*) c FROM time_reports WHERE program_id=? AND status IN ('submitted','approved','invoiced','paid')", (p["id"],)).fetchone()["c"]
+                    p["draft_period_count"] = db.execute("SELECT COUNT(*) c FROM time_reports WHERE program_id=? AND status='draft'", (p["id"],)).fetchone()["c"]
+                    p["progress_pct"] = round(p["completed_deliverable_count"] / p["deliverable_count"] * 100) if p["deliverable_count"] else 0
                     p["calculated_rag"] = "on_track"
                     out_p.append(p)
+                for pr in projects:
+                    pr["program_id"] = mapped.get(pr["id"], pr["program_id"])
+                    pr["progress_pct"] = round(pr["completed_deliverable_count"] / pr["deliverable_count"] * 100) if pr["deliverable_count"] else 0
+                    pr["calculated_rag"] = "delayed" if pr.get("end_date") and pr["end_date"] < date.today().isoformat() and pr.get("status") != "completed" else ("completed" if pr.get("status") == "completed" else ("at_risk" if pr.get("light") == "amber" else "on_track"))
+                for c in contracts:
+                    c["program_ids"] = (c["program_ids"] or "").split(",") if c["program_ids"] else []
                 shared = db.execute("SELECT value FROM app_settings WHERE key='allow_shared_projects'").fetchone()["value"] == "1"
-                return self._send(200, {"programs": out_p, "projects": projects, "unassigned_project_ids": [p["id"] for p in projects if p["id"] not in pids_mapped],
-                    "contracts": contracts, "contracts_enabled": contracts_enabled, "allow_shared_projects": shared,
-                    "setup_steps": {"has_contracts": contracts_enabled and len(contracts) > 0, "has_programs": len(progs) > 0, "has_mapped_projects": len(pids_mapped) > 0, "has_periods": db.execute("SELECT COUNT(*) c FROM time_reports").fetchone()["c"] > 0}})
+                wip = int(db.execute("SELECT value FROM app_settings WHERE key='kanban_wip_limit_default'").fetchone()["value"] or 6)
+                auto = db.execute("SELECT value FROM app_settings WHERE key='kanban_autosave_mapping'").fetchone()["value"] == "1"
+                pids_mapped = set(mapped)
+                linked_c = {c["contract_id"] for v in pc.values() for c in v}
+                return self._send(200, {"customers": customers, "programs": out_p, "projects": projects, "unassigned_project_ids": [p["id"] for p in projects if p["id"] not in pids_mapped],
+                    "contracts": contracts, "unlinked_contract_ids": [c["id"] for c in contracts if c["id"] not in linked_c], "contracts_enabled": "contracts" in tables,
+                    "allow_shared_projects": shared, "wip_limit_default": wip, "autosave_mapping": auto,
+                    "setup_steps": {"has_customers": len(customers) > 0, "has_contracts": len(contracts) > 0, "has_programs": len(progs) > 0, "has_mapped_projects": len(pids_mapped) > 0, "has_periods": db.execute("SELECT COUNT(*) c FROM time_reports").fetchone()["c"] > 0}})
             if path == "/api/kanban/program-flow":
                 me = self._user()
                 if not me: return self._send(401, {"error": "Not logged in"})
@@ -1105,7 +1116,7 @@ async function go(){const m=document.getElementById('m');m.className='';
                 gates = rows(db.execute("SELECT * FROM gates ORDER BY scheduled_date"))
                 wip = db.execute("SELECT value FROM app_settings WHERE key='kanban_wip_limit_default'").fetchone()["value"]
                 dcols = [r[1] for r in db.execute("PRAGMA table_info(deliverables)")]
-                STATUSES = ["not_started", "in_progress", "in_review", "blocked", "completed", "accepted", "approved"]
+                STATUSES = ["not_started", "in_progress", "in_review", "blocked", "completed", "accepted", "approved", "verified"]
                 present = {r[0] for r in db.execute("SELECT DISTINCT state FROM deliverables")}
                 deliverable_columns = [st for st in STATUSES if st in present] or STATUSES
                 dsql = "SELECT * FROM deliverables WHERE 1=1"; dargs = []
@@ -1123,8 +1134,10 @@ async function go(){const m=document.getElementById('m');m.className='';
                     if strict and d["state"] in ("completed", "accepted", "approved") and not d.get("evidence_ref"): rag = "at_risk"
                     cards.append({"id": d["id"], "title": d["title"], "column_id": d["state"], "sort_order": d.get("kanban_order", 0), "project_id": d.get("project_id"), "owner": d.get("owner"), "is_generic_owner": is_generic, "target_date": d.get("due_date"), "evidence_link": d.get("evidence_ref"), "is_unverified": strict and d["state"] in ("completed", "accepted", "approved") and not d.get("evidence_ref"), "calculated_rag": rag, "open_risk_count": db.execute("SELECT COUNT(*) c FROM raid WHERE status!='closed'").fetchone()["c"]})
                 if ragf: cards = [c for c in cards if c["calculated_rag"] == ragf]
-                projs = rows(db.execute("SELECT id, name, sap_phase, program_phase_id, pm, department, light, status, kanban_order FROM projects ORDER BY kanban_order, name"))
-                pcards = [{"id": p["id"], "title": p["name"], "column_id": p.get("sap_phase") or "Discover", "sort_order": p.get("kanban_order", 0), "owner": p.get("pm"), "calculated_rag": "delayed" if p.get("status") not in ("completed",) and p.get("end_date") and p["end_date"] < date.today().isoformat() else ("completed" if p.get("status") == "completed" else ("at_risk" if p.get("light") == "amber" else "on_track"))} for p in projs]
+                projs = rows(db.execute("SELECT id, name, sap_phase, program_phase_id, pm, department, light, status, end_date, kanban_order FROM projects ORDER BY kanban_order, name"))
+                ph_by_id = {ph["id"]: ph["id"] for ph in phases}
+                ph_by_name = {str(ph.get("name") or ""): ph["id"] for ph in phases}
+                pcards = [{"id": p["id"], "title": p["name"], "column_id": ph_by_id.get(p.get("program_phase_id")) or ph_by_name.get(p.get("sap_phase")) or (phases[0]["id"] if phases else "Discover"), "sap_phase": p.get("sap_phase"), "sort_order": p.get("kanban_order", 0), "owner": p.get("pm"), "calculated_rag": "delayed" if p.get("status") not in ("completed",) and p.get("end_date") and p["end_date"] < date.today().isoformat() else ("completed" if p.get("status") == "completed" else ("at_risk" if p.get("light") == "amber" else "on_track"))} for p in projs]
                 return self._send(200, {"phases": phases, "gates": gates, "deliverable_columns": deliverable_columns, "cards": cards if mode == "deliverables" else pcards,
                     "wip_limit": int(wip), "filter_options": {"programs": [{"id": p["id"], "name": p["name"]} for p in rows(db.execute("SELECT id, name FROM programs"))], "departments": sorted({p.get("department") for p in projs if p.get("department")}), "owners": sorted({p.get("pm") for p in projs if p.get("pm")})}})
             if path == "/api/program-dashboard":
@@ -1671,15 +1684,6 @@ async function go(){const m=document.getElementById('m');m.className='';
                 return self._send(200, {"ok": True})
             if path == "/api/decisions/update":
                 db.execute("UPDATE decisions SET status=?, decision=?, decided_date=? WHERE id=?", (body.get("status", "open"), body.get("decision"), date.today().isoformat(), body.get("id")))
-                db.commit()
-                return self._send(200, {"ok": True})
-            if path == "/api/deliverables/update":
-                d = db.execute("SELECT * FROM deliverables WHERE id=?", (body.get("id"),)).fetchone()
-                if not d:
-                    return self._send(404, {"error": "deliverable not found"})
-                db.execute("UPDATE deliverables SET state=?, due_date=?, priority=?, tags=?, planned_hours=?, dtype=? WHERE id=?",
-                           (body.get("state", d["state"]), body.get("due_date", d["due_date"]), body.get("priority", d["priority"]),
-                            body.get("tags", d["tags"]), float(body.get("planned_hours", d["planned_hours"])), body.get("dtype", d["dtype"]), body.get("id")))
                 db.commit()
                 return self._send(200, {"ok": True})
             if path == "/api/deliverables/assign":
@@ -2232,12 +2236,14 @@ async function go(){const m=document.getElementById('m');m.className='';
                     cur = db.execute("SELECT program_id FROM program_projects WHERE project_id=? LIMIT 1", (pid,)).fetchone()
                     if tgt and cur and cur["program_id"] != tgt and not shared and not body.get("confirm_move"):
                         cp = db.execute("SELECT name FROM programs WHERE id=?", (cur["program_id"],)).fetchone()
-                        return self._send(409, {"conflict": True, "current_program_id": cur["program_id"], "current_program_name": cp["name"] if cp else cur["program_id"]})
+                        return self._send(409, {"conflict": True, "project_id": pid, "current_program_id": cur["program_id"], "current_program_name": cp["name"] if cp else cur["program_id"], "target_program_id": tgt})
                     if cur and cur["program_id"] != tgt:
                         db.execute("DELETE FROM program_projects WHERE project_id=?", (pid,))
                     if tgt:
                         db.execute("INSERT OR IGNORE INTO program_projects (id, program_id, project_id, created_at) VALUES (?,?,?,datetime('now'))", ("PP-" + pid, tgt, pid))
-                    db.execute("UPDATE projects SET program_id=COALESCE(?, program_id) WHERE id=?", (tgt or None, pid))
+                    else:
+                        db.execute("DELETE FROM program_projects WHERE project_id=?", (pid,))
+                    db.execute("UPDATE projects SET program_id=? WHERE id=?", (tgt or "PRG-01", pid))
                 else:
                     db.execute("UPDATE projects SET program_id=? WHERE id=?", (tgt or "PRG-01", pid))
                 db.commit(); return self._send(200, {"ok": True})
@@ -2261,14 +2267,14 @@ async function go(){const m=document.getElementById('m');m.className='';
                 if not me: return self._send(401, {"error": "Not logged in"})
                 et, cid, tcol = body.get("entity_type"), body.get("id"), body.get("target_column")
                 if et == "project":
-                    db.execute("UPDATE projects SET sap_phase=?, program_phase_id=COALESCE(?, sap_phase), kanban_order=? WHERE id=?", (tcol, tcol, body.get("target_order", 0), cid))
+                    db.execute("UPDATE projects SET program_phase_id=?, kanban_order=? WHERE id=?", (tcol, body.get("target_order", 0), cid))
                     db.commit(); return self._send(200, {"ok": True})
-                STATUSES = {"not_started", "in_progress", "in_review", "blocked", "completed", "accepted", "approved"}
+                STATUSES = {"not_started", "in_progress", "in_review", "blocked", "completed", "accepted", "approved", "verified"}
                 if tcol not in STATUSES: return self._send(400, {"error": "invalid status " + str(tcol)})
                 d = db.execute("SELECT * FROM deliverables WHERE id=?", (cid,)).fetchone()
                 if d: d = dict(d)
                 if not d: return self._send(404, {"error": "not found"})
-                done = tcol in ("completed", "accepted", "approved")
+                done = tcol in ("completed", "accepted", "approved", "verified")
                 if done and not (body.get("evidence_link") or d["evidence_ref"]) and not body.get("confirm_unverified"):
                     return self._send(409, {"needs_evidence": True, "missing_evidence": True, "missing_criterion": not (d["description"] if "description" in d.keys() else "")})
                 db.execute("UPDATE deliverables SET state=?, kanban_order=?, status_updated_at=datetime('now'), completed_at=?, evidence_ref=COALESCE(?, evidence_ref), status_change_reason=? WHERE id=?",
@@ -2276,9 +2282,21 @@ async function go(){const m=document.getElementById('m');m.className='';
                 tables = {r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
                 if "deliverable_snapshots" in tables:
                     tot = db.execute("SELECT COUNT(*) c FROM deliverables").fetchone()["c"]
-                    comp = db.execute("SELECT COUNT(*) c FROM deliverables WHERE state IN ('completed','accepted','approved')").fetchone()["c"]
+                    comp = db.execute("SELECT COUNT(*) c FROM deliverables WHERE state IN ('completed','accepted','approved','verified')").fetchone()["c"]
                     db.execute("INSERT OR REPLACE INTO deliverable_snapshots (id, snapshot_date, program_id, total_count, completed_count, remaining_count, unverified_count) VALUES (?,?,NULL,?,?,?,?)",
                                ("SNAP-" + date.today().isoformat(), date.today().isoformat(), tot, comp, tot - comp, 0))
+                db.commit(); return self._send(200, {"ok": True})
+            if path == "/api/deliverables/update":
+                me = self._user()
+                if not me: return self._send(401, {"error": "Not logged in"})
+                cols = [c for c in ("title","description","acceptance_criterion","evidence_ref","owner","due_date","forecast_date","state","status_change_reason","priority","kanban_order") if c in [r[1] for r in db.execute("PRAGMA table_info(deliverables)")] and body.get(c) is not None]
+                if body.get("state"):
+                    done = body["state"] in ("completed","accepted","approved","verified")
+                    if done and not (body.get("evidence_ref") or db.execute("SELECT evidence_ref FROM deliverables WHERE id=?", (body.get("id"),)).fetchone()[0]) and not body.get("confirm_unverified"):
+                        return self._send(409, {"needs_evidence": True, "missing_evidence": True})
+                    db.execute("UPDATE deliverables SET status_updated_at=datetime('now'), completed_at=COALESCE(completed_at, ?) WHERE id=?", (datetime.utcnow().isoformat() if done else None, body.get("id")))
+                if cols:
+                    db.execute(f"UPDATE deliverables SET {', '.join(c+'=?' for c in cols)} WHERE id=?", [body.get(c) for c in cols] + [body.get("id")])
                 db.commit(); return self._send(200, {"ok": True})
             if path == "/api/kanban/reorder":
                 me = self._user()

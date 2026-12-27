@@ -180,6 +180,13 @@ try:
     chk("invoice-basis send + log", s == 200 and sn["sent"][0]["invoice_basis_ref"].startswith("IB-"))
     s, bad = call("/timereports/invoice-basis/send", {"report_ids": [r2["id"]], "to": "not-an-email"}, tok=tok)
     chk("send rejects bad email", bad if isinstance(bad, int) else s == 400)
+    s, ks2 = call("/kanban/setup", tok=tok)
+    chk("setup enriched", s == 200 and "customers" in ks2 and "unlinked_contract_ids" in ks2 and "wip_limit_default" in ks2 and ks2["setup_steps"]["has_programs"])
+    s, pf2 = call("/kanban/program-flow?mode=phases", tok=tok)
+    ph_ids = {p["id"] for p in pf2["phases"]}
+    chk("phase flow column_id matches phases[].id", all(c["column_id"] in ph_ids for c in pf2["cards"]))
+    chk("unassign via null target", call("/kanban/move-project-program", {"project_id": "PRJ-C1", "target_program_id": None}, tok=tok)[0] == 200)
+    chk("deliverables/update evidence guard", call("/deliverables/update", {"id": "DEL-007", "state": "completed"}, tok=tok)[0] == 409)
     chk("mail/test (outbox fallback)", call("/mail/test", {"to": "t@localhost"}, tok=tok)[1].get("via") == "outbox")
     call("/settings/set", {"key": "smtp_host", "value": ""}, tok=tok)
     s, r3 = call("/register", {"username": "newuser1", "password": "secret1", "name": "New User"}, tok=tok)

@@ -1,24 +1,34 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { cn } from '../../utils';
 
-export const RAG_BAR: Record<string, string> = { on_track: '#10B981', completed: '#0EA5E9', at_risk: '#F59E0B', delayed: '#EF4444', unverified: '#F59E0B' };
+export const RAG_BAR: Record<string, string> = { on_track: '#10B981', completed: '#64748B', verified: '#059669', at_risk: '#F59E0B', unverified: '#F59E0B', delayed: '#EF4444', blocked: '#EF4444' };
 
 export function KanbanBoard({ children, className }: { children: React.ReactNode; className?: string }) {
   return <div className={cn('flex gap-3 overflow-x-auto pb-2 snap-x snap-mandatory', className)}>{children}</div>;
 }
 
-export function KanbanColumn({ title, accent, count, wip, onDrop, children, sub }: {
-  title: string; accent?: string; count: number; wip?: number | null; onDrop?: (e: React.DragEvent) => void; children: React.ReactNode; sub?: string;
+export function KanbanColumn({ title, accent, count, wip, onDropCard, onAdd, children, sub, collapsed, onToggleCollapse }: {
+  title: string; accent?: string; count: number; wip?: number | null; onDropCard?: (cardId: string) => void; onAdd?: () => void; children: React.ReactNode; sub?: string; collapsed?: boolean; onToggleCollapse?: () => void;
 }) {
   const [over, setOver] = useState(false);
   const overLimit = wip != null && wip > 0 && count > wip;
+  if (collapsed) return (
+    <div className="glass-panel flex w-10 shrink-0 cursor-pointer flex-col items-center rounded-2xl py-3" onClick={onToggleCollapse} title={title}>
+      <span className="text-[10px] font-bold text-navy" style={{ writingMode: 'vertical-rl' }}>{title}</span>
+      <span className="mt-2 rounded-full bg-slate-200 px-1.5 py-0.5 text-[9px] font-bold">{count}</span>
+    </div>
+  );
   return (
-    <div className={cn('flex w-64 shrink-0 snap-start flex-col rounded-xl border bg-slate-50/60', over && 'border-blue-400 border-dashed bg-blue-50')}
-      onDragOver={(e) => { e.preventDefault(); setOver(true); }} onDragLeave={() => setOver(false)} onDrop={(e) => { setOver(false); onDrop?.(e); }}>
-      <div className="rounded-t-xl border-b border-slate-200 bg-white px-3 py-2" style={accent ? { borderTop: `3px solid ${accent}` } : undefined}>
+    <div className={cn('glass-panel flex w-64 shrink-0 snap-start flex-col rounded-2xl transition', over && 'border-blue-400 border-dashed bg-blue-50/70')}
+      onDragOver={(e) => { e.preventDefault(); e.dataTransfer.dropEffect = 'move'; setOver(true); }} onDragLeave={() => setOver(false)}
+      onDrop={(e) => { e.preventDefault(); setOver(false); const id = e.dataTransfer.getData('text/plain'); if (id) onDropCard?.(id); }}>
+      <div className="rounded-t-2xl border-b border-white/60 px-3 py-2" style={accent ? { borderTop: `3px solid ${accent}` } : {}}>
         <div className="flex items-center gap-1.5">
           <span className="truncate text-xs font-bold text-navy">{title}</span>
-          <span className={cn('rounded-full px-1.5 py-0.5 text-[10px] font-bold tabular', overLimit ? 'bg-rose-100 text-rose-700' : 'bg-slate-100 text-slate-500')}>{count}{wip ? `/${wip}` : ''}</span>
+          <span className={cn('rounded-full px-1.5 py-0.5 text-[10px] font-bold tabular', overLimit ? 'bg-amber-100 text-amber-800' : 'bg-slate-200/70 text-slate-500')}>{count}{wip ? `/${wip}` : ''}</span>
+          <span className="flex-1" />
+          {onAdd && <button onClick={onAdd} className="rounded px-1 text-[11px] font-bold text-slate-400 hover:bg-white/60">+</button>}
+          {onToggleCollapse && <button onClick={onToggleCollapse} className="rounded px-1 text-[11px] text-slate-400 hover:bg-white/60">–</button>}
         </div>
         {sub && <div className="text-[10px] text-slate-400">{sub}</div>}
       </div>
@@ -27,29 +37,70 @@ export function KanbanColumn({ title, accent, count, wip, onDrop, children, sub 
   );
 }
 
-export function KanbanCard({ rag, title, sub, meta, draggable = true, onMove, onClick, accent }: {
-  rag?: string; title: string; sub?: string; meta?: React.ReactNode; draggable?: boolean; onMove?: () => void; onClick?: () => void; accent?: string;
+export function KanbanCard({ cardId, rag, title, sub, meta, onMoveTargets, onMove, onClick }: {
+  cardId: string; rag?: string; title: string; sub?: string; meta?: React.ReactNode; onMoveTargets?: string[]; onMove?: (col: string) => void; onClick?: () => void;
 }) {
   const [drag, setDrag] = useState(false);
   const [menu, setMenu] = useState(false);
+  const menuRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const h = (e: MouseEvent) => { if (menuRef.current && !menuRef.current.contains(e.target as Node)) setMenu(false); };
+    const k = (e: KeyboardEvent) => { if (e.key === 'Escape') setMenu(false); };
+    document.addEventListener('mousedown', h); document.addEventListener('keydown', k);
+    return () => { document.removeEventListener('mousedown', h); document.removeEventListener('keydown', k); };
+  }, []);
   return (
-    <div draggable={draggable} onDragStart={(e) => { e.dataTransfer.setData('text/plain', title); setDrag(true); }} onDragEnd={() => setDrag(false)}
+    <div draggable onDragStart={(e) => { e.dataTransfer.setData('text/plain', cardId); e.dataTransfer.effectAllowed = 'move'; setDrag(true); }} onDragEnd={() => setDrag(false)}
       onClick={onClick}
-      className={cn('cursor-pointer rounded-lg border border-slate-200 bg-white p-2.5 shadow-sm transition hover:shadow-md', drag && 'opacity-50')}>
+      className={cn('glass-panel cursor-grab rounded-xl p-2.5 transition hover:shadow-md active:cursor-grabbing', drag && 'opacity-40')}>
       <div className="flex items-start gap-1.5">
-        <span className="mt-1 h-8 w-1 shrink-0 rounded-full" style={{ background: (rag && RAG_BAR[rag]) || accent || '#0a6ed1' }} />
+        <span className="mt-1 h-8 w-[3px] shrink-0 rounded-full" style={{ background: (rag && RAG_BAR[rag]) || '#2563EB' }} />
         <div className="min-w-0 flex-1">
           <div className="truncate text-xs font-bold text-navy" title={title}>{title}</div>
           {sub && <div className="truncate text-[10px] text-slate-400">{sub}</div>}
           {meta && <div className="mt-1">{meta}</div>}
         </div>
-        {onMove && (
-          <div className="relative">
-            <button onClick={(e) => { e.stopPropagation(); setMenu(!menu); }} className="rounded px-1 text-[10px] font-bold text-slate-400 hover:bg-slate-100" aria-label="Move">→</button>
-            {menu && <div className="absolute right-0 z-20 mt-1 rounded-lg border border-slate-200 bg-white py-1 shadow-lg">{typeof onMove === 'function' ? null : onMove}</div>}
+        {onMoveTargets && onMove && (
+          <div className="relative" ref={menuRef}>
+            <button onClick={(e) => { e.stopPropagation(); setMenu(!menu); }} className="rounded px-1 text-[10px] font-bold text-slate-400 hover:bg-white/70" aria-label="Move">→</button>
+            {menu && (
+              <div className="glass-menu absolute right-0 z-30 mt-1 w-44 p-1 text-white">
+                {onMoveTargets.map(t => <button key={t} onClick={(e) => { e.stopPropagation(); setMenu(false); onMove(t); }} className="menu-item block w-full rounded-full px-3 py-1.5 text-left text-[11px]">{t}</button>)}
+              </div>
+            )}
           </div>
         )}
       </div>
+    </div>
+  );
+}
+
+export function SetupFlowStepper({ steps, active, onJump }: { steps: Array<{ label: string; count?: string | number; done?: boolean }>; active: number; onJump?: (i: number) => void }) {
+  return (
+    <div className="glass-panel flex flex-wrap items-center gap-1 rounded-2xl px-3 py-2">
+      {steps.map((s, i) => (
+        <div key={i} className="flex items-center gap-1">
+          <button onClick={() => onJump?.(i)} className={cn('flex items-center gap-1.5 rounded-full px-3 py-1.5 text-[11px] font-bold transition',
+            i === active ? 'bg-navy text-white shadow' : s.done ? 'bg-emerald-50 text-emerald-700 hover:bg-emerald-100' : 'text-slate-500 hover:bg-white/70')}>
+            <span className={cn('flex h-4 w-4 items-center justify-center rounded-full text-[9px]', i === active ? 'bg-white/25' : 'bg-slate-200')}>{s.done ? '✓' : i + 1}</span>
+            {s.label}{s.count != null && <span className="tabular opacity-80">({s.count})</span>}
+          </button>
+          {i < steps.length - 1 && <span className="text-slate-300">→</span>}
+        </div>
+      ))}
+    </div>
+  );
+}
+
+export function LineageRibbon({ chain }: { chain: Array<{ label: string; missing?: boolean }> }) {
+  return (
+    <div className="glass-panel flex flex-wrap items-center gap-1 rounded-2xl px-3 py-2 text-[11px]">
+      {chain.map((n, i) => (
+        <div key={i} className="flex items-center gap-1">
+          <span className={cn('rounded-full border px-2.5 py-1 font-semibold', n.missing ? 'border-dashed border-amber-400 bg-amber-50 text-amber-700' : 'border-white/70 bg-white/60 text-navy')}>{n.label}</span>
+          {i < chain.length - 1 && <svg width="14" height="8" viewBox="0 0 14 8"><path d="M0 4h11M8 1l3 3-3 3" stroke="#94a3b8" fill="none" strokeWidth="1.5" /></svg>}
+        </div>
+      ))}
     </div>
   );
 }

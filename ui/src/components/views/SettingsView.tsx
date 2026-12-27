@@ -4,6 +4,8 @@ import { Card, inputCls } from '../ui';
 import { cn } from '../../utils';
 import MailSettings from './MailSettings';
 import { Modal, ConfirmDialog, FormField, useToast } from '../Dialog';
+import { SetupFlowStepper, LineageRibbon, KanbanBoard, KanbanColumn, KanbanCard } from '../kanban/Kanban';
+import { ApiError } from '../../lib/api';
 
 function BillingDefaults() {
   const [v, setV] = useState<Record<string, string>>({ billing_default_currency: 'SEK', billing_pdf_max_mb: '5', allow_shared_projects: '0' });
@@ -109,6 +111,9 @@ function ProgramsTab() {
 }
 
 function MappingTab() {
+  const [board, setBoard] = useState(true);
+  const [setup, setSetup] = useState<any>(null);
+  const [chain, setChain] = useState<Array<{ label: string; missing?: boolean }>>([]);
   const toast = useToast();
   const [programs, setPrograms] = useState<any[]>([]);
   const [projects, setProjects] = useState<any[]>([]);
@@ -118,7 +123,17 @@ function MappingTab() {
   const [moveReq, setMoveReq] = useState<any | null>(null);
   const load = () => { api<any[]>('/programs').then(ps => { setPrograms(ps || []); if (!sel && ps?.length) setSel(ps[0].id); }).catch(() => {}); api<any>('/program').then(d => setProjects(d.projects || [])).catch(() => {}); };
   useEffect(load, []);
+  useEffect(() => { api<any>('/kanban/setup').then(setSetup).catch(() => {}); }, []);
   const mapped = (programs.find(p => p.id === sel)?.project_ids) || [];
+  const assignTo = async (pid: string, target: string | null) => {
+    try {
+      await api('/kanban/move-project-program', 'POST', { project_id: pid, target_program_id: target });
+      setMsg('Moved ✓'); toast.push('success', 'Mapping saved ✓'); load();
+    } catch (e: any) {
+      if (e instanceof ApiError && e.data?.conflict) { setMoveReq({ ...e.data, pid, to: target }); return; }
+      setMsg(String(e));
+    }
+  };
   const assign = async (pid: string) => {
     try {
       await api('/programs/projects', 'POST', { program_id: sel, project_ids: [pid] });
@@ -132,11 +147,42 @@ function MappingTab() {
     <Card className="mb-4 p-4">
       <div className="mb-2 flex flex-wrap items-center gap-2">
         <div className="text-sm font-bold text-navy">Program–Project Mapping</div>
+        <div className="flex rounded-full border border-white/60 bg-white/40 p-0.5 text-[10px] font-semibold">
+          <button onClick={() => setBoard(true)} className={cn('rounded-full px-2.5 py-1', board && 'bg-navy text-white')}>Kanban</button>
+          <button onClick={() => setBoard(false)} className={cn('rounded-full px-2.5 py-1', !board && 'bg-navy text-white')}>List</button>
+        </div>
         <select value={sel} onChange={e => setSel(e.target.value)} className={cn(inputCls, 'w-auto py-1.5 text-xs')}>{programs.map(p => <option key={p.id} value={p.id}>{p.name} ({p.project_count})</option>)}</select>
         <input value={q} onChange={e => setQ(e.target.value)} placeholder="Search projects…" className={cn(inputCls, 'w-40 py-1.5 text-xs')} />
         {msg && <span className="text-[11px] font-semibold text-emerald-600">{msg}</span>}
       </div>
       {projects.some(p => !programs.some(pg => (pg.project_ids || []).includes(p.id))) && <div className="mb-2 rounded bg-amber-50 p-2 text-[11px] text-amber-800">Some projects are not mapped to any program.</div>}
+      {chain.length > 0 && <div className="mb-2"><LineageRibbon chain={chain} /></div>}
+      {board && setup && (
+        <div className="mb-3">
+          <KanbanBoard>
+            <KanbanColumn title="Unassigned" accent={setup.unassigned_project_ids?.length ? '#F59E0B' : '#94a3b8'} count={setup.unassigned_project_ids?.length || 0} onDropCard={(id) => assignTo(id, null)}>
+              {(setup.projects || []).filter((p: any) => (setup.unassigned_project_ids || []).includes(p.id)).map((p: any) => (
+                <KanbanCard key={p.id} cardId={p.id} rag={p.calculated_rag} title={`${p.id} · ${p.name}`} sub={p.pm || ''}
+                  onMoveTargets={programs.map((pg: any) => pg.name)} onMove={(t) => assignTo(p.id, programs.find((pg: any) => pg.name === t)?.id)} />
+              ))}
+            </KanbanColumn>
+            {(setup.programs || []).map((pg: any) => {
+              const lane = (setup.projects || []).filter((p: any) => p.program_id === pg.id);
+              return (
+                <KanbanColumn key={pg.id} title={`${pg.name}`} accent={pg.color || '#2563EB'} sub={`${pg.program_type || ''} · ${pg.customer || 'no customer'}`} count={lane.length} onDropCard={(id) => assignTo(id, pg.id)}>
+                  {lane.map((p: any) => (
+                    <KanbanCard key={p.id} cardId={p.id} rag={p.calculated_rag} title={`${p.id} · ${p.name}`} sub={p.pm || ''}
+                      meta={<div className="h-1 w-full rounded bg-slate-200"><div className="h-1 rounded bg-blue-500" style={{ width: (p.progress_pct || 0) + '%' }} /></div>}
+                      onMoveTargets={['Unassigned', ...programs.filter((x: any) => x.id !== pg.id).map((x: any) => x.name)]} onMove={(t) => assignTo(p.id, t === 'Unassigned' ? null : programs.find((x: any) => x.name === t)?.id)}
+                      onClick={() => setChain([{ label: pg.customer || 'No customer', missing: !pg.customer }, { label: (pg.contract_ids || []).length ? pg.contract_ids.join(', ') : 'No contract', missing: !(pg.contract_ids || []).length }, { label: `${pg.name} (${pg.program_type || 'transformation'})` }, { label: `${lane.length} projects` }])} />
+                  ))}
+                </KanbanColumn>
+              );
+            })}
+          </KanbanBoard>
+        </div>
+      )}
+      {!board && (
       <div className="space-y-1">
         {filtered.map(p => {
           const mine = mapped.includes(p.id);
@@ -153,6 +199,7 @@ function MappingTab() {
           );
         })}
       </div>
+      )}
       {moveReq && (
         <ConfirmDialog title="Move project?" confirmLabel={`Move to ${moveReq.to}`}
           message={`${moveReq.pid}: move from ${moveReq.from} to ${moveReq.to}?`}
@@ -238,6 +285,9 @@ export default function SettingsView() {
   return (
     <div>
       <h2 className="mb-3 text-lg font-bold text-navy">Settings</h2>
+      <div className="mb-3"><SetupFlowStepper active={['Programs','Mapping','Contracts','Billing Defaults','Mail (SMTP)'].indexOf(tab) >= 0 ? ['Programs','Mapping','Contracts','Billing Defaults','Mail (SMTP)'].indexOf(tab) : 0} steps={[
+        { label: 'Customers', count: 0, done: false }, { label: 'Contracts', done: true }, { label: 'Programs', done: true }, { label: 'Map Projects', done: true }, { label: 'Launch Period', done: false },
+      ]} onJump={(i) => setTab(['Programs', 'Mapping', 'Contracts', 'Billing Defaults', 'Mail (SMTP)'][i] || 'Programs')} /></div>
       <div className="mb-4 flex flex-wrap gap-1">
         {['Programs', 'Mapping', 'Contracts', 'Billing Defaults', 'Mail (SMTP)'].map(t => (
           <button key={t} onClick={() => setTab(t)} className={cn('rounded-t-lg border border-b-0 px-3 py-1.5 text-xs font-semibold', tab === t ? 'border-slate-300 bg-white text-navy' : 'border-transparent text-slate-400 hover:text-slate-600')}>{t}</button>
