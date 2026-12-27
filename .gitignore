@@ -1,1 +1,6 @@
 app/milestonehub.db
+
+app/milestonehub.db
+app/server.log
+app/mail_outbox.log
+.github_token

@@ -111,6 +111,19 @@ CREATE TABLE IF NOT EXISTS program_phases (
     position INTEGER NOT NULL DEFAULT 0
 );
 
+CREATE TABLE IF NOT EXISTS customers (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL UNIQUE,
+    code TEXT NOT NULL DEFAULT '',
+    industry TEXT NOT NULL DEFAULT '',
+    country TEXT NOT NULL DEFAULT '',
+    primary_contact_name TEXT NOT NULL DEFAULT '',
+    primary_contact_email TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active','archived')),
+    notes TEXT NOT NULL DEFAULT '',
+    created_at TEXT, updated_at TEXT
+);
+
 CREATE TABLE IF NOT EXISTS contracts (
     id TEXT PRIMARY KEY,
     name TEXT NOT NULL,
@@ -231,16 +244,6 @@ CREATE TABLE IF NOT EXISTS project_sap_phases (
     PRIMARY KEY (project_id, phase)
 );
 
-CREATE TABLE IF NOT EXISTS expenses (
-    id TEXT PRIMARY KEY,
-    owner TEXT NOT NULL,
-    date TEXT NOT NULL,
-    project_id TEXT NOT NULL DEFAULT '',
-    category TEXT NOT NULL DEFAULT 'other',
-    amount REAL NOT NULL DEFAULT 0,
-    currency TEXT NOT NULL DEFAULT 'EUR',
-    description TEXT NOT NULL DEFAULT ''
-);
 
 CREATE TABLE IF NOT EXISTS expenses (
     id TEXT PRIMARY KEY,
