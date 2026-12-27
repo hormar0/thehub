@@ -502,7 +502,7 @@ def build_program_dashboard(db, rawpath):
         planned_hours = sum(p.get("planned_hours") or 0 for p in projs)
     # risks
     raid = rows(db.execute("SELECT * FROM raid"))
-    open_risks = [r for r in raid if r["status"] != "closed"]
+    open_risks = [r for r in raid if r["status"] not in ("closed", "mitigated", "resolved")]
     crit = sum(1 for r in open_risks if r["severity"] in ("very_high", "critical", "high"))
     # phases
     phases = rows(db.execute("SELECT * FROM program_phases ORDER BY position"))
@@ -594,7 +594,7 @@ def build_program_dashboard(db, rawpath):
         "burndown": {"series": series, "gates": [{"label": g["name"], "date": g["scheduled_date"]} for g in gates], "summary": {"total": total_d, "completed": completed, "remaining": total_d - completed, "velocity_per_week": velocity, "on_track_status": "ON TRACK" if dist["delayed"] == 0 else "DELAYED", "unverified_completed": 0}},
         "projects_overview": proj_rows,
         "status_distribution": {"total": len(proj_rows), "counts": dist},
-        "risk_summary": {"total": len(open_risks), "counts": {"critical": crit, "high": sum(1 for r in open_risks if r["severity"] == "high"), "medium": sum(1 for r in open_risks if r["severity"] == "medium"), "low": sum(1 for r in open_risks if r["severity"] == "low")}},
+        "risk_summary": {"total": len(open_risks), "counts": {"critical": sum(1 for r in open_risks if r["severity"] in ("very_high","critical")), "high": sum(1 for r in open_risks if r["severity"] == "high"), "medium": sum(1 for r in open_risks if r["severity"] == "medium"), "low": sum(1 for r in open_risks if r["severity"] == "low")}},
         "by_workstream": list(ws.values()),
         "hours_trend": htrend,
         "resource_utilization": util,
@@ -1260,8 +1260,15 @@ async function go(){const m=document.getElementById('m');m.className='';
                     weeks = []
                     w = first - _dt.timedelta(days=first.weekday())
                     slot = 1
+                    seen_weeks = set()
                     while w <= last:
                         we = w + _dt.timedelta(days=6)
+                        thursday = w + _dt.timedelta(days=3)
+                        if thursday.year != year or thursday.month != m:  # ISO week belongs to month of its Thursday
+                            w += _dt.timedelta(weeks=1); continue
+                        if w.isocalendar()[1] in seen_weeks:
+                            w += _dt.timedelta(weeks=1); continue
+                        seen_weeks.add(w.isocalendar()[1])
                         mw_s, mw_e = max(w, first), min(we, last)
                         bd = sum(1 for i in range((mw_e - mw_s).days + 1) if (mw_s + _dt.timedelta(days=i)).weekday() < 5)
                         lh = db.execute("SELECT COALESCE(SUM(hours),0) h FROM time_entries WHERE owner=? AND day BETWEEN ? AND ?", (me["username"], mw_s.isoformat(), mw_e.isoformat())).fetchone()["h"] if r else 0.0

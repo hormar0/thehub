@@ -1,5 +1,5 @@
 import React from 'react';
-import { CalendarDays, ChartColumn, ChevronRight, Clock3, Command, Flag, Gauge, Hexagon, Layers, ListChecks, PanelLeftClose, PiggyBank, Settings, ShieldAlert, TriangleAlert, Users, Workflow } from 'lucide-react';
+import { CalendarDays, ChartColumn, ChevronRight, Clock3, Command, Flag, Gauge, Hexagon, Layers, ListChecks, PanelLeftClose, PanelLeftOpen, PiggyBank, Settings, ShieldAlert, TriangleAlert, Users, Workflow } from 'lucide-react';
 import { useHub } from '../store/HubContext';
 import type { SavedView, ViewType } from '../types';
 import { cn } from '../utils';
@@ -31,28 +31,32 @@ const SAVED_VIEWS: Array<{ label: string; icon: React.ElementType; value: SavedV
 ];
 
 export default function Sidebar() {
+  React.useEffect(() => { if (window.innerWidth < 1024 && !state.sidebarCollapsed) dispatch({ type: 'toggleSidebar' }); }, []);
   const { state, dispatch } = useHub();
   const collapsed = state.sidebarCollapsed;
 
   return (
     <aside
       className={cn(
-        'glass-elevated m-2.5 flex h-auto shrink-0 flex-col self-stretch sm:m-3 rounded-[26px]',
+        'glass-elevated m-2.5 flex shrink-0 flex-col rounded-[26px] sticky top-2.5 h-[calc(100dvh-1.25rem)]', collapsed ? '' : 'max-md:fixed max-md:left-2.5 max-md:top-2.5 max-md:z-50 max-md:w-64',
         collapsed ? 'w-[68px]' : 'w-60',
       )}
     >
-      <div
+      <div className="flex items-center gap-2"
                 onClick={() => collapsed && dispatch({ type: 'toggleSidebar' })}
         title={collapsed ? 'Expand menu' : undefined}
         style={{ cursor: collapsed ? 'pointer' : undefined }}
       >
-        <span className="btn-glass-primary flex h-[34px] w-[34px] items-center justify-center rounded-full text-[17px] font-bold text-white shadow-lg">H</span>
+        <span className="flex h-[34px] w-[34px] items-center justify-center rounded-full text-[17px] font-bold text-white" style={{ background: 'linear-gradient(145deg,#F8D5CC 0%,#DF9B8F 48%,#B76E79 100%)', border: '1.5px solid rgba(255,240,236,0.85)', boxShadow: '0 8px 20px -4px rgba(183,110,121,0.45), inset 0 1.5px 1px rgba(255,255,255,0.78), inset 0 -2px 4px rgba(122,60,72,0.25)' }}>H</span>
         {!collapsed && (
-          <div className="min-w-0">
-            <div className="truncate text-[15px] font-bold leading-tight">The Hub</div>
+          <div className="min-w-0 flex-1">
+            <div className="truncate text-[15px] font-bold leading-tight text-slate-900">The Hub</div>
             <div className="truncate text-[11px] font-medium text-slate-400">The Milestone Hub</div>
           </div>
         )}
+        <button onClick={() => dispatch({ type: 'toggleSidebar' })} title={collapsed ? 'Expand' : 'Collapse'} className="glass-recess rounded-full p-1.5 text-slate-500 hover:text-slate-900">
+          {collapsed ? <PanelLeftOpen size={14} /> : <PanelLeftClose size={14} />}
+        </button>
       </div>
 
       <div className={cn('px-3 pt-3', collapsed && 'px-2')}>

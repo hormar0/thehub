@@ -187,6 +187,12 @@ try:
     chk("phase flow column_id matches phases[].id", all(c["column_id"] in ph_ids for c in pf2["cards"]))
     chk("unassign via null target", call("/kanban/move-project-program", {"project_id": "PRJ-C1", "target_program_id": None}, tok=tok)[0] == 200)
     chk("deliverables/update evidence guard", call("/deliverables/update", {"id": "DEL-007", "state": "completed"}, tok=tok)[0] == 409)
+    s, pd3 = call("/program-dashboard", tok=tok)
+    rs = pd3["risk_summary"]
+    chk("risk donut math consistent", rs["total"] == sum(rs["counts"].values()) == pd3["kpis"]["open_risks"])
+    s, gt2 = call("/timereports/overview-gantt?year=2026", tok=tok)
+    weeks = [w["iso_week"] for m in gt2["months"] for w in m["weeks"]]
+    chk("52 unique non-duplicated gantt weeks", len(weeks) == len(set(weeks)) and len(set(weeks)) >= 50)
     chk("mail/test (outbox fallback)", call("/mail/test", {"to": "t@localhost"}, tok=tok)[1].get("via") == "outbox")
     call("/settings/set", {"key": "smtp_host", "value": ""}, tok=tok)
     s, r3 = call("/register", {"username": "newuser1", "password": "secret1", "name": "New User"}, tok=tok)

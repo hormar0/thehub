@@ -151,14 +151,6 @@ export default function ProgramDashboard() {
                 })}
                 <defs><marker id="arr" markerWidth="6" markerHeight="6" refX="6" orient="auto"><path d="M0,0 L6,3 L0,6 z" fill="#94a3b8" /></marker></defs>
               </svg>
-              <div className="mt-2 flex flex-wrap gap-1">
-                {phases.map((ph: any, i: number) => (
-                  <button key={ph.id} onClick={() => setF({ ...f, phase_id: f.phase_id === ph.id ? '' : ph.id })}
-                    className={cn('rounded-full border px-2.5 py-1 text-[10px] font-semibold', f.phase_id === ph.id ? 'border-navy bg-navy text-white' : 'border-slate-200 text-slate-600')}>
-                    {i + 1}. {ph.name}
-                  </button>
-                ))}
-              </div>
             </div>
           ) : d.meta.has_geo_data ? (
             <svg viewBox="0 0 400 260" className="w-full">
@@ -204,7 +196,7 @@ export default function ProgramDashboard() {
       </div>
       {/* middle row */}
       <div className="grid gap-4 lg:grid-cols-2 xl:grid-cols-[50%_25%_25%]">
-        <Card className="overflow-x-auto p-0">
+        <Card className="overflow-x-auto -mx-2 px-2 p-0">
           <div className="border-b border-slate-200 px-4 py-2 text-sm font-bold text-navy">Programs & Projects Overview</div>
           <table className="w-full min-w-[720px] text-xs">
             <thead><tr className="border-b border-slate-200 text-left text-[10px] uppercase text-slate-400">{['ID', 'Project', 'Phase', 'Lead', 'Dept', 'Progress', 'Status'].map(h => <th key={h} className="px-3 py-2">{h}</th>)}</tr></thead>
@@ -238,7 +230,7 @@ export default function ProgramDashboard() {
           <svg ref={refHours} viewBox="0 0 300 120" className="w-full">
             {(() => { const m = Math.max(...d.hours_trend.map((h: any) => h.actual_hours), 1); return d.hours_trend.map((h: any, i: number) => {
               const x = 15 + (i / Math.max(d.hours_trend.length - 1, 1)) * 270, y = 105 - (h.actual_hours / m) * 90;
-              return <g key={h.period_key}>{i > 0 && <line x1={15 + ((i - 1) / Math.max(d.hours_trend.length - 1, 1)) * 270} y1={105 - (d.hours_trend[i - 1].actual_hours / m) * 90} x2={x} y2={y} stroke="#0a6ed1" strokeWidth="2" />}<circle cx={x} cy={y} r="2.5" fill="#0a6ed1" /><text x={x} y={116} textAnchor="middle" fontSize="7" fill="#6b7280">{h.label}</text></g>;
+              return <g key={h.period_key}>{i > 0 && <line x1={15 + ((i - 1) / Math.max(d.hours_trend.length - 1, 1)) * 270} y1={105 - (d.hours_trend[i - 1].actual_hours / m) * 90} x2={x} y2={y} stroke="#0a6ed1" strokeWidth="2" />}<circle cx={x} cy={y} r="2.5" fill="#0a6ed1" /><text x={x} y={116} textAnchor="middle" fontSize="9" fill="#64748B">{new Date(h.period_key + "-02T12:00").toLocaleDateString("en-GB", { month: "short" })}</text></g>;
             }); })()}
           </svg>
         </Card>
