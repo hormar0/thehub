@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { api } from '../../lib/api';
+import { api, ApiError } from '../../lib/api';
 import { Card, inputCls } from '../ui';
 import { cn } from '../../utils';
 import MailSettings from './MailSettings';
@@ -124,7 +124,7 @@ function MappingTab() {
       await api('/programs/projects', 'POST', { program_id: sel, project_ids: [pid] });
       setMsg('Assigned ✓'); load();
     } catch (e: any) {
-      try { const j = JSON.parse(String(e).replace(/^Error: /, '')); if (j.error === 'move') setMoveReq({ ...j, pid }); } catch { setMsg(String(e)); }
+      if (e instanceof ApiError && e.data?.error === 'move') setMoveReq({ ...e.data, pid }); else setMsg(String(e));
     }
   };
   const filtered = projects.filter(p => !q || p.name.toLowerCase().includes(q.toLowerCase()) || p.id.toLowerCase().includes(q.toLowerCase()));

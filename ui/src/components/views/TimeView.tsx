@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
-import { api } from '../../lib/api';
+import { api, ApiError } from '../../lib/api';
 import { Card, inputCls } from '../ui';
 import { cn } from '../../utils';
 import PeriodOverview from './PeriodOverview';
@@ -37,8 +37,7 @@ function NewPeriodModal({ onClose, onCreated }: { onClose: () => void; onCreated
       const r = await api<any>('/timereports/add', 'POST', { program_id: programId, contract_id: contractId, period, period_start: ps, period_end: pe, worker_name: worker || undefined, allocated_hours: alloc ? parseFloat(alloc) : undefined, create_new_version: newVersion });
       onCreated(r.id);
     } catch (e: any) {
-      try { const j = JSON.parse(String(e).replace(/^Error: /, '')); if (j.id) setDup(j); else setErr(j.error || String(e)); }
-      catch { setErr(String(e)); }
+      if (e instanceof ApiError && e.data?.id) setDup(e.data); else setErr((e instanceof ApiError && e.data?.error) || String(e));
     }
   };
   return (

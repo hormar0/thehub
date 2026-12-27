@@ -69,6 +69,18 @@ def log_history(db, report_id, action, field, old, new, by):
                (report_id, old, new, by, datetime.utcnow().isoformat(), action, field))
 
 
+import hashlib as _hl, secrets as _sec
+def hash_pw(pw):
+    salt = _sec.token_hex(8)
+    return "pbkdf2$" + salt + "$" + _hl.pbkdf2_hmac("sha256", pw.encode(), bytes.fromhex(salt), 60000).hex()
+def verify_pw(pw, stored):
+    if stored.startswith("pbkdf2$"):
+        try:
+            _, salt, hexh = stored.split("$")
+            return _hl.pbkdf2_hmac("sha256", pw.encode(), bytes.fromhex(salt), 60000).hex() == hexh
+        except Exception: return False
+    return stored == pw  # legacy plaintext
+
 GENERIC_OWNERS = {"", "team", "tbc", "tbd", "unassigned", "workstream", "all", "n/a", "na"}
 
 def _bdays(d1, d2):
@@ -114,7 +126,6 @@ def _res_capacity(db, r, bstart, bend):
     return dict(capacity=round(cap, 2), time_off=round(off, 2), net=round(net, 2), hard=round(planned_h, 2), soft=round(planned_s, 2), planned=round(planned_h + planned_s, 2), actual=round(actual, 2), utilization_pct=util, conflict=conflict)
 
 def init_db():
-    db = get_db()
     db = get_db()
     db.executescript(SCHEMA)
     tcols = [r[1] for r in db.execute("PRAGMA table_info(time_entries)")]
@@ -251,6 +262,8 @@ def init_db():
         if c not in [r[1] for r in db.execute(f"PRAGMA table_info({t})")]: db.execute(ddl)
     for k, v in [("kanban_wip_limit_default","6"),("kanban_autosave_mapping","1")]:
         db.execute("INSERT OR IGNORE INTO app_settings (key, value) VALUES (?,?)", (k, v))
+    for t, c, ddl in [("users","labels","ALTER TABLE users ADD COLUMN labels TEXT NOT NULL DEFAULT ''"),("programs","customer","ALTER TABLE programs ADD COLUMN customer TEXT NOT NULL DEFAULT ''"),("programs","program_type","ALTER TABLE programs ADD COLUMN program_type TEXT NOT NULL DEFAULT 'transformation'"),("programs","customer_id","ALTER TABLE programs ADD COLUMN customer_id TEXT"),("contracts","customer_id","ALTER TABLE contracts ADD COLUMN customer_id TEXT")]:
+        if c not in [r[1] for r in db.execute(f"PRAGMA table_info({t})")]: db.execute(ddl)
     # --- v10 rework: contracts / mappings / time report links (idempotent) ---
     def _cols(t): return [r[1] for r in db.execute(f"PRAGMA table_info({t})")]
     for c, ddl in [("code","ALTER TABLE programs ADD COLUMN code TEXT"),
@@ -285,6 +298,13 @@ def init_db():
     if not db.execute("SELECT 1 FROM contracts").fetchone() and any(k in cfg for k in ("client_name","contract_name","total_budget","hourly_rate")):
         db.execute("INSERT OR IGNORE INTO contracts (id, name, supplier_contract_id, client_name, start_date, end_date, currency, total_budget, opening_remaining_budget, default_hourly_rate, default_task_label, default_period_hours, worker_name, client_contact_name, supplier_contact_name, time_reporter_name, notice_text, allow_pdf_attachment, status, is_default, created_at, updated_at) VALUES ('CTR-DEFAULT',?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,1,'active',1,datetime('now'),datetime('now'))",
             (cfg.get("contract_name","Default Contract"), cfg.get("supplier_contract_id",""), cfg.get("client_name",""), cfg.get("contract_start") or None, cfg.get("contract_end") or None, cfg.get("currency","SEK"), float(cfg.get("total_budget") or 0), float(cfg["opening_remaining_budget"]) if cfg.get("opening_remaining_budget") else None, float(cfg.get("hourly_rate") or 0), cfg.get("task_label",""), float(cfg.get("period_target_hours") or 0), cfg.get("contact_worker",""), cfg.get("contact_client",""), cfg.get("contact_supplier",""), cfg.get("contact_reporter",""), cfg.get("selfbilling_text","")))
+    # backfill customers from contract client names + program customers
+    for nm in [r[0] for r in db.execute("SELECT DISTINCT client_name FROM contracts WHERE client_name<>'' UNION SELECT DISTINCT customer FROM programs WHERE customer<>''")]:
+        db.execute("INSERT OR IGNORE INTO customers (id, name, created_at, updated_at) VALUES (?,?,datetime('now'),datetime('now'))", ("CUST-" + _hl.md5(nm.encode()).hexdigest()[:6].upper(), nm))
+        db.execute("UPDATE contracts SET customer_id=(SELECT id FROM customers WHERE name=?) WHERE client_name=? AND customer_id IS NULL", (nm, nm))
+        db.execute("UPDATE programs SET customer_id=(SELECT id FROM customers WHERE name=?) WHERE customer=? AND customer_id IS NULL", (nm, nm))
+    # seed labels for program management users on first seed
+    db.execute("UPDATE users SET labels='program management,psg' WHERE username IN ('areinhart','rcastellanos') AND (labels IS NULL OR labels='')")
     # default billing keys
     for k, v in [("billing_default_currency","SEK"),("billing_pdf_max_mb","5"),("allow_shared_projects","0")]:
         db.execute("INSERT OR IGNORE INTO app_settings (key, value) VALUES (?,?)", (k, v))
@@ -1161,6 +1181,15 @@ async function go(){const m=document.getElementById('m');m.className='';
                 u = self._user()
                 if not u: return self._send(401, {"error": "Not logged in"})
                 return self._send(200, {"username": u["username"], "name": u["name"], "role": u["role"]})
+            if path == "/api/customers":
+                me = self._user()
+                if not me: return self._send(401, {"error": "Not logged in"})
+                st = ""
+                if "status=" in self.path: st = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query).get("status", [""])[0]
+                q = "SELECT c.*, (SELECT COUNT(*) FROM contracts ct WHERE ct.customer_id=c.id) AS contract_count, (SELECT COUNT(*) FROM programs p WHERE p.customer_id=c.id) AS program_count, (SELECT COUNT(*) FROM projects pr JOIN program_projects pp ON pp.project_id=pr.id JOIN programs p2 ON p2.id=pp.program_id WHERE p2.customer_id=c.id) AS project_count FROM customers c"
+                args = ()
+                if st in ("active","archived"): q += " WHERE c.status=?"; args = (st,)
+                return self._send(200, rows(db.execute(q + " ORDER BY c.name", args)))
             if path == "/api/contracts":
                 me = self._user()
                 if not me: return self._send(401, {"error": "Not logged in"})
@@ -1193,6 +1222,7 @@ async function go(){const m=document.getElementById('m');m.className='';
                         if key == "q": flt.append("(r.id LIKE ? OR pg.name LIKE ? OR c.name LIKE ? OR r.period LIKE ?)"); args += [f"%{v}%"]*4
                         elif key == "worker": flt.append("(r.worker_name LIKE ? OR r.owner LIKE ?)"); args += [f"%{v}%"]*2
                         elif key == "client_name": flt.append("c.client_name LIKE ?"); args.append(f"%{v}%")
+                        elif key == "supplier_entity": flt.append("c.supplier_entity=?"); args.append(v)
                         else: flt.append(f"r.{key}=?"); args.append(v)
                 if "unlinked_only=1" in qs: flt.append("r.needs_link=1")
                 if flt: q += " WHERE " + " AND ".join(flt)
@@ -1436,7 +1466,7 @@ async function go(){const m=document.getElementById('m');m.className='';
                 rps = db.execute("SELECT report_on FROM program_settings WHERE id=1").fetchone()
                 return self._send(200, {"phases": phases, "projects": projects, "doc_repo": dict(repo) if repo else None, "program_light": ps["light"] if ps else "green", "report_on": rps["report_on"] if rps else "deliverables"})
             if path == "/api/users":
-                return self._send(200, rows(db.execute("SELECT u.*, p.name AS project_name FROM users u LEFT JOIN projects p ON p.id = u.project_id ORDER BY u.username")))
+                return self._send(200, rows(db.execute("SELECT u.username, u.name, u.email, u.phone, u.project_id, u.skills, u.role, u.labels, p.name AS project_name FROM users u LEFT JOIN projects p ON p.id = u.project_id ORDER BY u.username")))
             if path == "/api/roadmap":
                 return self._send(200, {
                     "workstreams": rows(db.execute("SELECT * FROM workstreams ORDER BY id")),
@@ -1847,12 +1877,15 @@ async function go(){const m=document.getElementById('m');m.className='';
                 db.commit()
                 return self._send(200, {"ok": True, "name": name, "enabled": enabled})
             if path == "/api/login":
-                u = db.execute("SELECT username, name, role FROM users WHERE username=? AND password=?", (body.get("username",""), body.get("password",""))).fetchone()
-                if not u: return self._send(401, {"error": "Invalid username or password"})
-                tok = uuid.uuid4().hex
-                db.execute("INSERT INTO sessions VALUES (?,?,?)", (tok, u["username"], datetime.utcnow().isoformat()))
+                u = db.execute("SELECT * FROM users WHERE username=?", (body.get("username"),)).fetchone()
+                if not u or not verify_pw(body.get("password") or "", u["password"] if "password" in u.keys() else ""):
+                    return self._send(401, {"error": "Invalid username or password"})
+                if not (u["password"] if "password" in u.keys() else "").startswith("pbkdf2$"):
+                    db.execute("UPDATE users SET password=? WHERE username=?", (hash_pw(body.get("password")), u["username"])); db.commit()
+                tok = _sec.token_hex(24)
+                db.execute("INSERT INTO sessions (token, username, created) VALUES (?,?,datetime('now'))", (tok, u["username"]))
                 db.commit()
-                return self._send(200, {"token": tok, "username": u["username"], "name": u["name"], "role": u["role"]})
+                return self._send(200, {"token": tok, "username": u["username"], "role": u["role"], "name": u["name"]})
             if path == "/api/register":
                 un = (body.get("username") or "").strip()
                 pw = body.get("password") or ""
@@ -1973,6 +2006,28 @@ async function go(){const m=document.getElementById('m');m.className='';
                 rid = path.split("/api/timereport/")[-1].split("/")[0]
                 db.execute("UPDATE time_reports SET program_id=?, contract_id=?, needs_link=0, updated_at=datetime('now') WHERE id=?", (body.get("program_id"), body.get("contract_id"), rid))
                 log_history(db, rid, "link_changed", "Program/Contract link", None, f"{body.get('program_id')} / {body.get('contract_id')}", me["username"])
+                db.commit(); return self._send(200, {"ok": True})
+            if path == "/api/customers":
+                me = self._user()
+                if not me: return self._send(401, {"error": "Not logged in"})
+                cid = body.get("id") or ("CUST-" + uuid.uuid4().hex[:6].upper())
+                cols = "name, code, industry, country, primary_contact_name, primary_contact_email, status, notes"
+                vals = [body.get(c) if body.get(c) not in (None, "") else ("active" if c == "status" else "") for c in cols.split(", ")]
+                if db.execute("SELECT 1 FROM customers WHERE id=?", (cid,)).fetchone():
+                    old = db.execute("SELECT name FROM customers WHERE id=?", (cid,)).fetchone()["name"]
+                    db.execute(f"UPDATE customers SET {', '.join(c+'=?' for c in cols.split(', '))}, updated_at=datetime('now') WHERE id=?", vals + [cid])
+                    if body.get("name") and body.get("name") != old:
+                        db.execute("UPDATE contracts SET client_name=? WHERE customer_id=?", (body.get("name"), cid))
+                        db.execute("UPDATE programs SET customer=? WHERE customer_id=?", (body.get("name"), cid))
+                else:
+                    db.execute(f"INSERT INTO customers (id, {cols}, created_at, updated_at) VALUES (?, {', '.join('?'*len(cols.split(', ')))}, datetime('now'), datetime('now'))", [cid] + vals)
+                db.commit(); return self._send(200, {"ok": True, "id": cid})
+            if path.endswith("/status") and path.startswith("/api/customers/"):
+                me = self._user()
+                if not me: return self._send(401, {"error": "Not logged in"})
+                cid = path.split("/api/customers/")[-1].split("/")[0]
+                if body.get("status") not in ("active", "archived"): return self._send(400, {"error": "invalid status"})
+                db.execute("UPDATE customers SET status=?, updated_at=datetime('now') WHERE id=?", (body.get("status"), cid))
                 db.commit(); return self._send(200, {"ok": True})
             if path == "/api/resources/import-existing":
                 me = self._user()

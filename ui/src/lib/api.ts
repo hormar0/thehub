@@ -2,6 +2,14 @@ const TOKEN_KEY = 'hub_token';
 export const getToken = () => localStorage.getItem(TOKEN_KEY) || '';
 export const setToken = (t: string) => { t ? localStorage.setItem(TOKEN_KEY, t) : localStorage.removeItem(TOKEN_KEY); };
 
+export class ApiError extends Error {
+  status: number; data: any;
+  constructor(status: number, data: any, path: string, method: string) {
+    super(`API ${method} ${path} -> HTTP ${status}`);
+    this.status = status; this.data = data;
+  }
+}
+
 export async function api<T>(path: string, method = 'GET', body?: unknown): Promise<T> {
   const res = await fetch('/api' + path, {
     method,
@@ -10,9 +18,14 @@ export async function api<T>(path: string, method = 'GET', body?: unknown): Prom
   });
   if (res.status === 401) { setToken(''); location.reload(); }
   const ct = res.headers.get('Content-Type') || '';
-  if (!res.ok || !ct.includes('application/json')) {
+  if (!res.ok) {
+    if (ct.includes('application/json')) {
+      const data = await res.json().catch(() => null);
+      throw new ApiError(res.status, data, path, method);
+    }
     const txt = await res.text().catch(() => '');
-    throw new Error(`API ${method} ${path} -> HTTP ${res.status} (${ct || 'no content-type'}): ${txt.slice(0, 120)}`);
+    throw new ApiError(res.status, txt.slice(0, 200), path, method);
   }
+  if (!ct.includes('application/json')) throw new ApiError(res.status, null, path, method);
   return res.json();
 }

@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { api } from '../../lib/api';
+import { api, ApiError } from '../../lib/api';
 import { inputCls } from '../ui';
 import { cn } from '../../utils';
 import { Modal, ConfirmDialog, useToast } from '../Dialog';
@@ -26,7 +26,7 @@ export default function ProgramFlowView() {
       await api('/kanban/move-card', 'POST', { entity_type: mode === 'phases' ? 'project' : 'deliverable', id: card.id, target_column: col });
       toast.push('success', `Moved ${card.id} → ${col}`); load();
     } catch (e: any) {
-      try { const j = JSON.parse(String(e).replace(/^Error: /, '')); if (j.needs_evidence) { setEvidence({ id: card.id, col }); return; } } catch {}
+      if (e instanceof ApiError && e.data?.needs_evidence) { setEvidence({ id: card.id, col }); return; }
       toast.push('error', String(e).replace(/^Error: /, ''));
     }
   };
