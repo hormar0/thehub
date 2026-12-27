@@ -37,21 +37,20 @@ export default function Sidebar() {
   return (
     <aside
       className={cn(
-        'flex h-full shrink-0 flex-col bg-navy text-white transition-all duration-200',
+        'glass-elevated m-2.5 flex h-auto shrink-0 flex-col self-stretch sm:m-3 rounded-[26px]',
         collapsed ? 'w-[68px]' : 'w-60',
       )}
     >
       <div
-        className={cn('flex items-center gap-2.5 border-b border-white/10 px-4', collapsed ? 'justify-center py-4' : 'py-4')}
-        onClick={() => collapsed && dispatch({ type: 'toggleSidebar' })}
+                onClick={() => collapsed && dispatch({ type: 'toggleSidebar' })}
         title={collapsed ? 'Expand menu' : undefined}
         style={{ cursor: collapsed ? 'pointer' : undefined }}
       >
-        <span className="flex h-[34px] w-[34px] items-center justify-center rounded-full border border-[#C5A059]/60 bg-[#C5A059]/20 text-[17px] font-bold text-[#C5A059]">H</span>
+        <span className="btn-glass-primary flex h-[34px] w-[34px] items-center justify-center rounded-full text-[17px] font-bold text-white shadow-lg">H</span>
         {!collapsed && (
           <div className="min-w-0">
             <div className="truncate text-[15px] font-bold leading-tight">The Hub</div>
-            <div className="truncate text-[11px] font-medium text-champagne">The Milestone Hub</div>
+            <div className="truncate text-[11px] font-medium text-slate-400">The Milestone Hub</div>
           </div>
         )}
       </div>
@@ -89,7 +88,7 @@ export default function Sidebar() {
               className={cn(
                 'mb-0.5 flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-[13px] font-medium transition-colors',
                 collapsed && 'justify-center px-0',
-                active ? 'bg-champagne/15 text-champagne' : 'text-slate-300 hover:bg-white/5 hover:text-white',
+                active ? 'bg-champagne/15 text-slate-400' : 'text-slate-300 hover:bg-white/5 hover:text-white',
               )}
             >
               <item.icon size={16} className="shrink-0" />

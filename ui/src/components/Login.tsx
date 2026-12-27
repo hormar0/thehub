@@ -35,7 +35,7 @@ export default function Login({ onLogin }: { onLogin: () => void }) {
     } finally { setBusy(false); }
   };
   return (
-    <div className="flex h-full items-center justify-center bg-canvas">
+    <div className="flex h-full items-center justify-center bg-transparent">
       <Card className="w-full max-w-sm p-6">
         <div className="mb-4 flex items-center gap-2.5">
           <span className="flex h-[34px] w-[34px] items-center justify-center rounded-full border border-[#C5A059]/60 bg-[#C5A059]/20 text-[17px] font-bold text-[#C5A059]">H</span>

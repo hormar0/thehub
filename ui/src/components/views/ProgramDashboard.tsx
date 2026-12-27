@@ -8,10 +8,10 @@ import { useRef } from 'react';
 
 const RAG_COLORS: Record<string, string> = { on_track: '#10B981', completed: '#0EA5E9', at_risk: '#F59E0B', delayed: '#EF4444' };
 
-function KpiCard({ label, value, sub, color, onClick }: { label: string; value: any; sub?: string; color: string; onClick?: () => void }) {
+function KpiCard({ label, value, sub, color, onClick, showDot }: { label: string; value: any; sub?: string; color: string; onClick?: () => void; showDot?: boolean }) {
   return (
     <Card onClick={onClick} className={cn('p-3', onClick && 'cursor-pointer hover:border-blue-300')}>
-      <div className="flex items-center gap-1.5 text-[9px] font-bold uppercase tracking-wide text-slate-400"><span className="inline-block h-2 w-2 rounded-full" style={{ background: color }} />{label}</div>
+      <div className="flex items-center gap-1.5 text-[9px] font-bold uppercase tracking-wide text-slate-400">{showDot && <span className="inline-block h-2 w-2 rounded-full" style={{ background: color }} />}{label}</div>
       <div className="mt-0.5 truncate text-lg font-extrabold tabular text-navy" title={String(value)}>{value}</div>
       {sub && <div className="truncate text-[10px] text-slate-400">{sub}</div>}
     </Card>
@@ -45,6 +45,8 @@ export default function ProgramDashboard() {
   const [d, setD] = useState<any>(null);
   const [f, setF] = useState({ program_id: '', region: '', lead: '', phase_id: '', department: '', date_from: '', date_to: '', strict: '0' });
   const [view, setView] = useState<'flow' | 'geo'>('flow');
+  const [filtersOpen, setFiltersOpen] = useState(false);
+  const activeFilterCount = [f.region, f.lead, f.phase_id, f.department, f.date_from, f.date_to, f.strict === '1' ? 'strict' : ''].filter(Boolean).length;
   const refRoadmap = useRef<SVGSVGElement>(null);
   const refBurn = useRef<SVGSVGElement>(null);
   const refStatus = useRef<SVGSVGElement>(null);
@@ -77,7 +79,7 @@ export default function ProgramDashboard() {
       {/* header */}
       <div className="flex flex-wrap items-center gap-2">
         <div>
-          <h1 className="text-lg font-extrabold text-navy">PROGRAM MANAGEMENT DASHBOARD — EXECUTIVE OVERVIEW</h1>
+          <h1 className="text-lg font-extrabold text-navy">Program Overview</h1>
           <div className="text-[11px] text-slate-500">{d.meta.program_name} · Data current as of {d.meta.as_of}</div>
         </div>
         <span className={cn('rounded-full px-2.5 py-1 text-[10px] font-bold', d.meta.calculated_status === 'ON TRACK' ? 'bg-emerald-100 text-emerald-700' : 'bg-rose-100 text-rose-700')}>{d.meta.calculated_status}</span>
@@ -88,7 +90,9 @@ export default function ProgramDashboard() {
       {/* filters */}
       <Card className="p-3">
         <div className="flex flex-wrap items-center gap-2">
+          <button onClick={() => setFiltersOpen(!filtersOpen)} className="btn-glass flex items-center gap-1 px-3 py-1.5 text-[11px] font-bold md:hidden">Filters {activeFilterCount > 0 && <span className="rounded-full bg-navy px-1.5 text-[9px] text-white">{activeFilterCount}</span>}</button>
           <select value={f.program_id} onChange={e => setF({ ...f, program_id: e.target.value })} className={cn(inputCls, 'w-auto py-1 text-xs')}><option value="">All Programs</option>{d.meta.filter_options.programs.map((p: any) => <option key={p.id} value={p.id}>{p.name}</option>)}</select>
+          <div className={cn("flex flex-wrap items-center gap-2", !filtersOpen && "hidden md:flex")}>
           <select value={f.region} onChange={e => setF({ ...f, region: e.target.value })} className={cn(inputCls, 'w-auto py-1 text-xs')} disabled={!d.meta.filter_options.regions.length}><option value="">All Regions</option>{d.meta.filter_options.regions.map((r: string) => <option key={r}>{r}</option>)}</select>
           <select value={f.lead} onChange={e => setF({ ...f, lead: e.target.value })} className={cn(inputCls, 'w-auto py-1 text-xs')}><option value="">All Leads</option>{d.meta.filter_options.leads.map((r: string) => <option key={r}>{r}</option>)}</select>
           <select value={f.phase_id} onChange={e => setF({ ...f, phase_id: e.target.value })} className={cn(inputCls, 'w-auto py-1 text-xs')}><option value="">All Phases</option>{d.meta.filter_options.phases.map((p: any) => <option key={p.id} value={p.id}>{p.name}</option>)}</select>
@@ -97,6 +101,7 @@ export default function ProgramDashboard() {
           <input type="date" value={f.date_to} onChange={e => setF({ ...f, date_to: e.target.value })} className={cn(inputCls, 'w-auto py-1 text-xs')} />
           <label className="flex items-center gap-1 text-[11px] font-semibold text-slate-600"><input type="checkbox" checked={f.strict === '1'} onChange={e => setF({ ...f, strict: e.target.checked ? '1' : '0' })} /> Strict Governance</label>
           <button onClick={() => setF({ program_id: '', region: '', lead: '', phase_id: '', department: '', date_from: '', date_to: '', strict: '0' })} className="text-[11px] font-semibold text-blue-600 hover:underline">Reset filters</button>
+          </div>
         </div>
       </Card>
       {/* KPI rows */}
@@ -104,7 +109,7 @@ export default function ProgramDashboard() {
         <KpiCard label="Total Programs" value={k.total_programs} color="#3B82F6" onClick={() => goto('program')} />
         <KpiCard label="Active Projects" value={k.active_projects} color="#10B981" onClick={() => goto('projects')} />
         <KpiCard label="Completed Deliv." value={`${k.completed_deliverables}/${k.total_deliverables}`} color="#6366F1" onClick={() => goto('work')} />
-        <KpiCard label="Delayed Items" value={k.delayed_items} color="#F59E0B" />
+        <KpiCard label="Delayed Items" value={k.delayed_items} color="#F59E0B" showDot={k.delayed_items > 0} />
         
         
         
@@ -113,7 +118,7 @@ export default function ProgramDashboard() {
         <KpiCard label="Progress" value={k.deliverables_progress_pct + '%'} color="#3B82F6" />
         
         <KpiCard label="Open Risks" value={k.open_risks} color="#F59E0B" onClick={() => goto('raid')} />
-        <KpiCard label="Critical Risks" value={k.critical_risks} color="#EF4444" onClick={() => goto('risks')} />
+        <KpiCard label="Critical Risks" value={k.critical_risks} color="#EF4444" showDot={k.critical_risks > 0} onClick={() => goto('risks')} />
         <KpiCard label="Planned Hours" value={k.planned_hours + 'h'} color="#64748B" onClick={() => goto('time')} />
         <KpiCard label="Actual Hours" value={k.actual_hours + 'h'} color="#64748B" onClick={() => goto('time')} />
         <KpiCard label="Hours Variance" value={(k.hours_variance > 0 ? '+' : '') + k.hours_variance + 'h'} color={k.hours_variance > 0 ? '#EF4444' : '#10B981'} sub="+ = over plan" />

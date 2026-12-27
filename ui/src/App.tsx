@@ -36,7 +36,7 @@ export default function App() {
 
   return (
     <ToastProvider>
-    <div className="flex h-full overflow-hidden bg-canvas font-sans text-slate-800">
+    <div className="flex h-full overflow-hidden bg-transparent font-sans">
       <Sidebar />
       <div className="flex min-w-0 flex-1 flex-col">
         {isPortfolioView && <TopBar />}

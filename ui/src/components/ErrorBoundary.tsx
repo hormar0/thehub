@@ -26,7 +26,7 @@ export default class ErrorBoundary extends React.Component<Props, State> {
   render(): React.ReactNode {
     if (this.state.error) {
       return (
-        <div className="flex h-full flex-col items-center justify-center bg-canvas p-8 text-center">
+        <div className="flex h-full flex-col items-center justify-center bg-transparent p-8 text-center">
           <div className="flex h-14 w-14 items-center justify-center rounded-2xl bg-[#FEE2E2] text-[#991B1B]">
             <CircleAlert size={28} />
           </div>
