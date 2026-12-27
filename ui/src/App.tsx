@@ -30,7 +30,8 @@ export default function App() {
   useEffect(() => { document.documentElement.setAttribute('data-theme', localStorage.getItem('hub_theme') || 'light-glass'); }, []);
   const { state } = useHub();
   const [authed, setAuthed] = useState(!!getToken());
-  if (!authed) return <Login onLogin={() => setAuthed(true)} />;
+  const { dispatch } = useHub();
+  if (!authed) return <Login onLogin={() => { dispatch({ type: 'setView', view: 'home' }); setAuthed(true); }} />;
   const isPortfolioView = PORTFOLIO_VIEWS.has(state.view);
 
   return (

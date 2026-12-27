@@ -1,14 +1,13 @@
-import React, { useState } from 'react';
+import React from 'react';
 import { CalendarDays, ChartColumn, ChevronRight, Clock3, Command, Flag, Gauge, Hexagon, Layers, ListChecks, PanelLeftClose, PiggyBank, Settings, ShieldAlert, TriangleAlert, Users, Workflow } from 'lucide-react';
 import { useHub } from '../store/HubContext';
-import { Moon, Sun } from 'lucide-react';
 import type { SavedView, ViewType } from '../types';
 import { cn } from '../utils';
 import { APP_VERSION, BUILD_MODE } from '../version';
 
 
 const NAV: Array<{ label: string; icon: React.ElementType; view: ViewType }> = [
-  { label: 'The Hub (home)', icon: Hexagon, view: 'home' },
+  { label: 'Program Overview', icon: Hexagon, view: 'home' },
   { label: 'Program roadmap', icon: CalendarDays, view: 'program' },
   { label: 'Projects', icon: Layers, view: 'projects' },
   { label: 'Work (register)', icon: ListChecks, view: 'work' },
@@ -30,15 +29,6 @@ const SAVED_VIEWS: Array<{ label: string; icon: React.ElementType; value: SavedV
   { label: 'Due This Month', icon: CalendarDays, value: 'thisMonth' },
   { label: 'My Owned Initiatives', icon: Users, value: 'mine' },
 ];
-
-function ThemeToggle() {
-  const [t, setT] = useState(() => localStorage.getItem('hub_theme') || 'light-glass');
-  const flip = () => {
-    const n = t === 'light-glass' ? 'ocean-glass' : 'light-glass';
-    setT(n); localStorage.setItem('hub_theme', n); document.documentElement.setAttribute('data-theme', n);
-  };
-  return <button onClick={flip} title="Toggle liquid glass theme" className="rounded-lg border border-white/20 p-2 text-white/80 hover:bg-white/10">{t === 'light-glass' ? <Moon size={15} /> : <Sun size={15} />}</button>;
-}
 
 export default function Sidebar() {
   const { state, dispatch } = useHub();
@@ -108,7 +98,6 @@ export default function Sidebar() {
           );
         })}
       </nav>
-      <div className="mt-auto p-3"><ThemeToggle /></div>
 
       <div className={cn('mt-4 px-3', collapsed && 'px-2')}>
         {!collapsed && (

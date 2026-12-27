@@ -3,6 +3,8 @@ import { api } from '../../lib/api';
 import { Card, inputCls } from '../ui';
 import { cn } from '../../utils';
 import { useHub } from '../../store/HubContext';
+import CopyChartButton from '../CopyChartButton';
+import { useRef } from 'react';
 
 const RAG_COLORS: Record<string, string> = { on_track: '#10B981', completed: '#0EA5E9', at_risk: '#F59E0B', delayed: '#EF4444' };
 
@@ -16,13 +18,13 @@ function KpiCard({ label, value, sub, color, onClick }: { label: string; value: 
   );
 }
 
-function Donut({ counts, total, colors }: { counts: Record<string, number>; total: number; colors: Record<string, string> }) {
+function Donut({ counts, total, colors, svgRef }: { counts: Record<string, number>; total: number; colors: Record<string, string>; svgRef?: React.RefObject<SVGSVGElement> }) {
   const entries = Object.entries(counts).filter(([, v]) => v > 0);
   const r = 40, c = 2 * Math.PI * r;
   let a = -90;
   return (
     <div className="flex items-center gap-4">
-      <svg viewBox="0 0 100 100" className="h-28 w-28 shrink-0">
+      <svg ref={svgRef} viewBox="0 0 100 100" className="h-28 w-28 shrink-0">
         {entries.length === 0 && <circle cx="50" cy="50" r={r} fill="none" stroke="#e5e7eb" strokeWidth="14" />}
         {entries.map(([k, v]) => {
           const frac = total ? v / total : 0; const a2 = a + frac * 360;
@@ -43,6 +45,12 @@ export default function ProgramDashboard() {
   const [d, setD] = useState<any>(null);
   const [f, setF] = useState({ program_id: '', region: '', lead: '', phase_id: '', department: '', date_from: '', date_to: '', strict: '0' });
   const [view, setView] = useState<'flow' | 'geo'>('flow');
+  const refRoadmap = useRef<SVGSVGElement>(null);
+  const refBurn = useRef<SVGSVGElement>(null);
+  const refStatus = useRef<SVGSVGElement>(null);
+  const refRisk = useRef<SVGSVGElement>(null);
+  const refWs = useRef<SVGSVGElement>(null);
+  const refHours = useRef<SVGSVGElement>(null);
   const load = () => {
     const p = new URLSearchParams();
     Object.entries(f).forEach(([k, v]) => { if (v) p.set(k === 'strict' ? 'strict_governance' : k, v); });
@@ -50,12 +58,11 @@ export default function ProgramDashboard() {
   };
   useEffect(load, [JSON.stringify(f)]);
   useEffect(() => { if (d) setView(d.meta.has_geo_data ? 'geo' : 'flow'); }, [d?.meta?.has_geo_data]);
-  const k = d?.kpis, cur = d?.meta?.currency || 'SEK';
-  const money = (n: any) => n == null ? '—' : n.toLocaleString('sv-SE', { maximumFractionDigits: 0 }) + ' ' + cur;
+  const k = d?.kpis;
   const goto = (v: string) => dispatch({ type: 'setView', view: v as any });
   const exportCsv = () => {
     if (!d) return;
-    const rows = [['section', 'key', 'value'], ...Object.entries(k).filter(([kk]) => !['governance_flags'].includes(kk)).map(([kk, v]) => ['kpi', kk, String(v)]),
+    const rows = [['section', 'key', 'value'], ...Object.entries(k).filter(([kk]) => !['governance_flags','total_budget','total_actual_cost','budget_variance','resource_utilization_pct'].includes(kk)).map(([kk, v]) => ['kpi', kk, String(v)]),
       ...d.projects_overview.map((p: any) => ['project', p.id, `${p.name} | ${p.status} | ${p.lead || ''}`])];
     const a = document.createElement('a');
     a.href = 'data:text/csv;charset=utf-8,' + encodeURIComponent(rows.map((r: any) => r.map((c: any) => `"${String(c).replace(/"/g, '""')}"`).join(',')).join('\n'));
@@ -93,18 +100,18 @@ export default function ProgramDashboard() {
         </div>
       </Card>
       {/* KPI rows */}
-      <div className="grid grid-cols-2 gap-2 md:grid-cols-4 xl:grid-cols-7">
+      <div className="grid grid-cols-2 gap-2 md:grid-cols-5">
         <KpiCard label="Total Programs" value={k.total_programs} color="#3B82F6" onClick={() => goto('program')} />
         <KpiCard label="Active Projects" value={k.active_projects} color="#10B981" onClick={() => goto('projects')} />
         <KpiCard label="Completed Deliv." value={`${k.completed_deliverables}/${k.total_deliverables}`} color="#6366F1" onClick={() => goto('work')} />
         <KpiCard label="Delayed Items" value={k.delayed_items} color="#F59E0B" />
-        <KpiCard label="Total Budget" value={money(k.total_budget)} color="#14B8A6" />
-        <KpiCard label="Actual Cost" value={money(k.total_actual_cost)} color="#059669" onClick={() => goto('expenses')} />
-        <KpiCard label="Budget Variance" value={money(k.budget_variance)} color={k.budget_variance != null && k.budget_variance < 0 ? '#EF4444' : '#10B981'} />
+        
+        
+        
       </div>
-      <div className="grid grid-cols-2 gap-2 md:grid-cols-4 xl:grid-cols-7">
+      <div className="grid grid-cols-2 gap-2 md:grid-cols-5">
         <KpiCard label="Progress" value={k.deliverables_progress_pct + '%'} color="#3B82F6" />
-        <KpiCard label="Utilization" value={k.resource_utilization_pct == null ? '—' : k.resource_utilization_pct + '%'} color="#8B5CF6" onClick={() => goto('resources')} />
+        
         <KpiCard label="Open Risks" value={k.open_risks} color="#F59E0B" onClick={() => goto('raid')} />
         <KpiCard label="Critical Risks" value={k.critical_risks} color="#EF4444" onClick={() => goto('risks')} />
         <KpiCard label="Planned Hours" value={k.planned_hours + 'h'} color="#64748B" onClick={() => goto('time')} />
@@ -115,7 +122,8 @@ export default function ProgramDashboard() {
       <div className="grid gap-4 lg:grid-cols-[55%_45%]">
         <Card className="p-4">
           <div className="mb-2 flex flex-wrap items-center gap-2">
-            <div className="text-sm font-bold text-navy">Program Roadmap & Deployment Map</div>
+            <div className="text-sm font-bold text-navy">Schedule Progress & Deployment Map</div>
+            <span className="flex-1" /><CopyChartButton svgRef={refRoadmap} title="Schedule Progress" slug="roadmap" />
             <span className="flex-1" />
             <div className="flex rounded-lg border border-slate-200 text-[10px] font-semibold">
               <button onClick={() => setView('flow')} className={cn('px-2 py-1 rounded-l-lg', view === 'flow' && 'bg-navy text-white')}>Roadmap Flow</button>
@@ -124,7 +132,7 @@ export default function ProgramDashboard() {
           </div>
           {view === 'flow' ? (
             <div>
-              <svg viewBox={`0 0 ${Math.max(phases.length * 150, 300)} 120`} className="w-full overflow-visible">
+              <svg ref={refRoadmap} viewBox={`0 0 ${Math.max(phases.length * 150, 300)} 120`} className="w-full overflow-visible">
                 {phases.map((ph: any, i: number) => {
                   const x = 10 + i * 150;
                   return (
@@ -164,12 +172,12 @@ export default function ProgramDashboard() {
           </div>
         </Card>
         <Card className="p-4">
-          <div className="mb-2 text-sm font-bold text-navy">Deliverables Burndown ({d.burndown.summary.total} total)</div>
+          <div className="mb-2 flex items-center"><div className="text-sm font-bold text-navy">Deliverables Burndown ({d.burndown.summary.total} total)</div><span className="flex-1" /><CopyChartButton svgRef={refBurn} title="Deliverables Burndown" slug="burndown" /></div>
           {d.burndown.summary.total === 0 ? (
             <div className="rounded-lg bg-slate-50 p-4 text-center text-xs text-slate-500">No deliverables yet — open <button className="font-bold text-blue-600 underline" onClick={() => goto('work')}>Work register</button>.</div>
           ) : (
             <>
-              <svg viewBox="0 0 400 180" className="w-full">
+              <svg ref={refBurn} viewBox="0 0 400 180" className="w-full">
                 {series.map((s: any, i: number) => {
                   const x = 20 + (i / Math.max(series.length - 1, 1)) * 360, yI = 160 - (s.ideal_remaining / maxB) * 140, yA = s.actual_remaining != null ? 160 - (s.actual_remaining / maxB) * 140 : null;
                   return <g key={s.date}>
@@ -194,26 +202,26 @@ export default function ProgramDashboard() {
         <Card className="overflow-x-auto p-0">
           <div className="border-b border-slate-200 px-4 py-2 text-sm font-bold text-navy">Programs & Projects Overview</div>
           <table className="w-full min-w-[720px] text-xs">
-            <thead><tr className="border-b border-slate-200 text-left text-[10px] uppercase text-slate-400">{['ID', 'Project', 'Phase', 'Lead', 'Dept', 'Status', 'Budget', 'Cost', 'Var'].map(h => <th key={h} className="px-3 py-2">{h}</th>)}</tr></thead>
+            <thead><tr className="border-b border-slate-200 text-left text-[10px] uppercase text-slate-400">{['ID', 'Project', 'Phase', 'Lead', 'Dept', 'Progress', 'Status'].map(h => <th key={h} className="px-3 py-2">{h}</th>)}</tr></thead>
             <tbody>{d.projects_overview.map((p: any) => (
               <tr key={p.id} onClick={() => dispatch({ type: 'select', id: p.id })} className="cursor-pointer border-b border-slate-100 hover:bg-slate-50">
                 <td className="px-3 py-2">{p.id}</td><td className="px-3 py-2 font-semibold">{p.name}</td><td className="px-3 py-2">{p.phase_name || '—'}</td><td className="px-3 py-2">{p.lead || '—'}</td><td className="px-3 py-2">{p.department || '—'}</td>
                 <td className="px-3 py-2"><span className="rounded-full px-2 py-0.5 text-[10px] font-bold text-white" style={{ background: RAG_COLORS[p.status] || '#64748B' }}>{p.status}</span></td>
-                <td className="px-3 py-2 tabular">{money(p.budget)}</td><td className="px-3 py-2 tabular">—</td><td className="px-3 py-2 tabular">—</td>
+                <td className="px-3 py-2"><div className="h-1.5 w-16 rounded bg-slate-200"><div className="h-1.5 rounded bg-blue-500" style={{ width: (p.progress_pct || 0) + '%' }} /></div></td>
               </tr>
             ))}</tbody>
           </table>
         </Card>
-        <Card className="p-4"><div className="mb-2 text-sm font-bold text-navy">Project Status Distribution</div>
-          <Donut counts={d.status_distribution.counts} total={d.status_distribution.total} colors={RAG_COLORS} /></Card>
-        <Card className="p-4"><div className="mb-2 text-sm font-bold text-navy">Risk Summary</div>
-          <Donut counts={d.risk_summary.counts} total={d.risk_summary.total} colors={{ critical: '#EF4444', high: '#F97316', medium: '#F59E0B', low: '#10B981' }} /></Card>
+        <Card className="p-4"><div className="mb-2 flex items-center"><div className="text-sm font-bold text-navy">Project Status Distribution</div><span className="flex-1" /><CopyChartButton svgRef={refStatus} title="Project Status" slug="status" /></div>
+          <Donut svgRef={refStatus} counts={d.status_distribution.counts} total={d.status_distribution.total} colors={RAG_COLORS} /></Card>
+        <Card className="p-4"><div className="mb-2 flex items-center"><div className="text-sm font-bold text-navy">Risk Summary</div><span className="flex-1" /><CopyChartButton svgRef={refRisk} title="Risk Summary" slug="risk" /></div>
+          <Donut svgRef={refRisk} counts={d.risk_summary.counts} total={d.risk_summary.total} colors={{ critical: '#EF4444', high: '#F97316', medium: '#F59E0B', low: '#10B981' }} /></Card>
       </div>
       {/* bottom row */}
-      <div className="grid gap-4 md:grid-cols-3">
+      <div className="grid gap-4 md:grid-cols-2">
         <Card className="p-4">
-          <div className="mb-2 flex items-center"><div className="text-sm font-bold text-navy">By Workstream</div><span className="flex-1" /><span className="text-[10px] text-slate-400">deliverables</span></div>
-          <div className="space-y-1.5">{d.by_workstream.map((w: any) => (
+          <div className="mb-2 flex items-center"><div className="text-sm font-bold text-navy">By Workstream</div><span className="flex-1" /><CopyChartButton svgRef={refWs} title="By Workstream" slug="workstream" /></div>
+          <svg ref={refWs} viewBox="0 0 300 20" className="hidden" /><div className="space-y-1.5">{d.by_workstream.map((w: any) => (
             <div key={w.name}>
               <div className="flex justify-between text-[11px]"><span className="truncate">{w.name}</span><span className="tabular text-slate-500">{w.completed_count}/{w.deliverable_count}</span></div>
               <div className="h-2 rounded bg-slate-100"><div className="h-2 rounded bg-blue-500" style={{ width: (w.deliverable_count ? w.completed_count / w.deliverable_count * 100 : 0) + '%' }} /></div>
@@ -221,24 +229,15 @@ export default function ProgramDashboard() {
           ))}</div>
         </Card>
         <Card className="p-4">
-          <div className="mb-2 text-sm font-bold text-navy">Planned vs Actual Hours</div>
-          <svg viewBox="0 0 300 120" className="w-full">
+          <div className="mb-2 flex items-center"><div className="text-sm font-bold text-navy">Planned vs Actual Hours</div><span className="flex-1" /><CopyChartButton svgRef={refHours} title="Planned vs Actual Hours" slug="hours" /></div>
+          <svg ref={refHours} viewBox="0 0 300 120" className="w-full">
             {(() => { const m = Math.max(...d.hours_trend.map((h: any) => h.actual_hours), 1); return d.hours_trend.map((h: any, i: number) => {
               const x = 15 + (i / Math.max(d.hours_trend.length - 1, 1)) * 270, y = 105 - (h.actual_hours / m) * 90;
               return <g key={h.period_key}>{i > 0 && <line x1={15 + ((i - 1) / Math.max(d.hours_trend.length - 1, 1)) * 270} y1={105 - (d.hours_trend[i - 1].actual_hours / m) * 90} x2={x} y2={y} stroke="#0a6ed1" strokeWidth="2" />}<circle cx={x} cy={y} r="2.5" fill="#0a6ed1" /><text x={x} y={116} textAnchor="middle" fontSize="7" fill="#6b7280">{h.label}</text></g>;
             }); })()}
           </svg>
         </Card>
-        <Card className="p-4">
-          <div className="mb-2 text-sm font-bold text-navy">Resource Utilization</div>
-          <div className="space-y-1.5">{d.resource_utilization.slice(0, 8).map((u: any) => (
-            <div key={u.person} className="flex items-center gap-2 text-[11px]">
-              <span className={cn('w-24 truncate', u.is_generic_owner && 'text-amber-600')}>{u.person}{u.is_generic_owner ? ' ⚠' : ''}</span>
-              <span className="tabular text-slate-500">{u.actual_hours}h</span>
-            </div>
-          ))}</div>
-        </Card>
-      </div>
+              </div>
     </div>
   );
 }

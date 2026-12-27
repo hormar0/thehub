@@ -125,7 +125,7 @@ const initialState: HubState = {
   risks: persisted.risks,
   timeEntries: persisted.timeEntries,
   selectedId: null,
-  view: 'list',
+  view: 'home',
   savedView: 'all',
   filters: defaultFilters,
   sort: 'health',
