@@ -3,19 +3,20 @@ import { api, ApiError } from '../../lib/api';
 import { Card, inputCls } from '../ui';
 import { cn } from '../../utils';
 import PeriodOverview from './PeriodOverview';
+import GanttOverview from './GanttOverview';
 
 const fmtHm = (h: number) => { const m = Math.round((h || 0) * 60); return `${Math.floor(m / 60)}h${m % 60 ? ' ' + (m % 60) + 'm' : ' 0m'}`; };
 const fmtMoney = (n: number, cur = 'SEK') => `${(n || 0).toLocaleString('sv-SE', { maximumFractionDigits: 0 })} ${cur}`;
 
-function NewPeriodModal({ onClose, onCreated }: { onClose: () => void; onCreated: (id: string) => void }) {
+function NewPeriodModal({ onClose, onCreated, prefill }: { onClose: () => void; onCreated: (id: string) => void; prefill?: { year: number; month: number; week?: string } }) {
   const now = new Date();
   const [programs, setPrograms] = useState<any[]>([]);
   const [contracts, setContracts] = useState<any[]>([]);
   const [users, setUsers] = useState<any[]>([]);
   const [programId, setProgramId] = useState('');
   const [contractId, setContractId] = useState('');
-  const [year, setYear] = useState(now.getFullYear());
-  const [month, setMonth] = useState(now.getMonth() + 1);
+  const [year, setYear] = useState(prefill?.year ?? now.getFullYear());
+  const [month, setMonth] = useState(prefill?.month ?? now.getMonth() + 1);
   const [worker, setWorker] = useState('');
   const [alloc, setAlloc] = useState('');
   const [err, setErr] = useState('');
@@ -195,9 +196,9 @@ function ReportsOverview({ onOpen }: { onOpen: (id: string) => void }) {
   );
 }
 
-function ReportDetail({ rid, onBack }: { rid: string; onBack: () => void }) {
+function ReportDetail({ rid, onBack, initialTab, initialWeek }: { rid: string; onBack: () => void; initialTab?: string; initialWeek?: string }) {
   const [detail, setDetail] = useState<any>(null);
-  const [tab, setTab] = useState('Overview');
+  const [tab, setTab] = useState(initialTab || 'Overview');
   const load = () => api<any>('/timereport/' + rid + '/detail').then(setDetail).catch(() => {});
   useEffect(() => { load(); }, [rid]);
   if (!detail) return <div className="text-sm text-slate-400">Loading report…</div>;
@@ -219,15 +220,15 @@ function ReportDetail({ rid, onBack }: { rid: string; onBack: () => void }) {
         ))}
       </div>
       {tab === 'Overview' && <PeriodOverview detail={detail} onChanged={load} />}
-      {tab === 'Time Entries' && <TimeEntries detail={detail} onChanged={load} />}
+      {tab === 'Time Entries' && <TimeEntries detail={detail} initialWeek={initialWeek} onChanged={load} />}
       {tab === 'History' && <HistoryTab detail={detail} />}
     </div>
   );
 }
 
-function TimeEntries({ detail, onChanged }: { detail: any; onChanged: () => void }) {
+function TimeEntries({ detail, onChanged, initialWeek }: { detail: any; onChanged: () => void; initialWeek?: string }) {
   const rep = detail.report;
-  const [weekDate, setWeekDate] = useState(rep.period_start);
+  const [weekDate, setWeekDate] = useState(initialWeek || rep.period_start);
   const [newRow, setNewRow] = useState('');
   const locked = rep.status !== 'draft';
   const days: string[] = [];
@@ -327,6 +328,20 @@ function HistoryTab({ detail }: { detail: any }) {
 
 export default function TimeView() {
   const [reportId, setReportId] = useState<string | null>(null);
-  if (reportId) return <ReportDetail rid={reportId} onBack={() => setReportId(null)} />;
-  return <ReportsOverview onOpen={setReportId} />;
+  const [view, setView] = useState<'gantt' | 'list'>('gantt');
+  const [initial, setInitial] = useState<{ tab?: string; week?: string }>({});
+  const [newPre, setNewPre] = useState<{ year: number; month: number; week?: string } | null>(null);
+  if (reportId) return <ReportDetail rid={reportId} initialTab={initial.tab} initialWeek={initial.week} onBack={() => { setReportId(null); setInitial({}); }} />;
+  return (
+    <div>
+      <div className="mb-3 flex gap-1">
+        {[['gantt', 'Monthly Gantt'], ['list', 'Periods List']].map(([v, l]) => (
+          <button key={v} onClick={() => setView(v as any)} className={cn('rounded-full border px-3 py-1.5 text-xs font-semibold', view === v ? 'border-navy bg-navy text-white' : 'border-slate-200 text-slate-600')}>{l}</button>
+        ))}
+      </div>
+      {view === 'gantt' && <GanttOverview onOpenPeriod={(rid, tab, week) => { setInitial({ tab, week }); setReportId(rid); }} onNewPeriod={(y, m, week) => setNewPre({ year: y, month: m, week })} />}
+      {view === 'list' && <ReportsOverview onOpen={(rid) => setReportId(rid)} />}
+      {newPre && <NewPeriodModal prefill={newPre} onClose={() => setNewPre(null)} onCreated={(id) => { setNewPre(null); setInitial({ tab: 'Time Entries', week: newPre.week }); setReportId(id); }} />}
+    </div>
+  );
 }

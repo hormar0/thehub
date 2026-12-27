@@ -264,6 +264,8 @@ def init_db():
         db.execute("INSERT OR IGNORE INTO app_settings (key, value) VALUES (?,?)", (k, v))
     for t, c, ddl in [("users","labels","ALTER TABLE users ADD COLUMN labels TEXT NOT NULL DEFAULT ''"),("programs","customer","ALTER TABLE programs ADD COLUMN customer TEXT NOT NULL DEFAULT ''"),("programs","program_type","ALTER TABLE programs ADD COLUMN program_type TEXT NOT NULL DEFAULT 'transformation'"),("programs","customer_id","ALTER TABLE programs ADD COLUMN customer_id TEXT"),("contracts","customer_id","ALTER TABLE contracts ADD COLUMN customer_id TEXT")]:
         if c not in [r[1] for r in db.execute(f"PRAGMA table_info({t})")]: db.execute(ddl)
+    for t, c, ddl in [("contracts","contract_role","ALTER TABLE contracts ADD COLUMN contract_role TEXT NOT NULL DEFAULT ''"),("contracts","billing_email","ALTER TABLE contracts ADD COLUMN billing_email TEXT NOT NULL DEFAULT ''"),("time_reports","invoiced_at","ALTER TABLE time_reports ADD COLUMN invoiced_at TEXT"),("time_reports","paid_at","ALTER TABLE time_reports ADD COLUMN paid_at TEXT"),("time_reports","invoice_basis_ref","ALTER TABLE time_reports ADD COLUMN invoice_basis_ref TEXT"),("time_reports","invoice_basis_sent_at","ALTER TABLE time_reports ADD COLUMN invoice_basis_sent_at TEXT"),("time_reports","invoice_basis_sent_to","ALTER TABLE time_reports ADD COLUMN invoice_basis_sent_to TEXT")]:
+        if c not in [r[1] for r in db.execute(f"PRAGMA table_info({t})")]: db.execute(ddl)
     # --- v10 rework: contracts / mappings / time report links (idempotent) ---
     def _cols(t): return [r[1] for r in db.execute(f"PRAGMA table_info({t})")]
     for c, ddl in [("code","ALTER TABLE programs ADD COLUMN code TEXT"),
@@ -1207,6 +1209,106 @@ async function go(){const m=document.getElementById('m');m.className='';
                 if not me: return self._send(401, {"error": "Not logged in"})
                 rid = path.split("/api/timereport/")[-1].split("/")[0]
                 return self._send(200, self._report_detail(db, rid, me))
+            if path == "/api/timereports/overview-gantt":
+                me = self._user()
+                if not me: return self._send(401, {"error": "Not logged in"})
+                pq = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+                g = lambda k, d=None: pq.get(k, [d])[0]
+                year = int(g("year", str(date.today().year)))
+                program_id, contract_id, status_f, qv = g("program_id"), g("contract_id"), g("status"), g("q")
+                sql = "SELECT r.*, pg.name AS program_name, c.name AS contract_name, c.supplier_contract_id, c.client_name AS customer_name, c.contract_role, c.currency, c.default_hourly_rate, c.total_budget, c.billing_email FROM time_reports r LEFT JOIN programs pg ON pg.id=r.program_id LEFT JOIN contracts c ON c.id=r.contract_id WHERE (r.owner=? OR ?='admin')"
+                args = [me["username"], me["role"]]
+                if program_id: sql += " AND r.program_id=?"; args.append(program_id)
+                if contract_id: sql += " AND r.contract_id=?"; args.append(contract_id)
+                if status_f: sql += " AND r.status=?"; args.append(status_f)
+                if qv: sql += " AND (r.id LIKE ? OR pg.name LIKE ? OR c.name LIKE ?)"; args += [f"%{qv}%"]*3
+                reps = rows(db.execute(sql, args))
+                # active contract info
+                cs = rows(db.execute("SELECT * FROM contracts WHERE status='active'" + (" AND id=?" if contract_id else ""), (contract_id,) if contract_id else ()))
+                ac = dict(cs[0]) if len(cs) == 1 else None
+                rate = (ac or {}).get("default_hourly_rate") or 0
+                cur = (ac or {}).get("currency") or "SEK"
+                total_budget = sum(c["total_budget"] or 0 for c in cs) or None
+                contract_hours = round(total_budget / rate, 1) if (total_budget and rate > 0) else sum(c.get("default_period_hours") or 0 for c in cs)
+                months = []
+                status_totals = {k: {"hours": 0.0, "amount": 0.0, "count": 0} for k in ("draft", "submitted", "approved", "invoiced", "paid")}
+                for m in range(1, 13):
+                    period = f"{year}-{m:02d}"
+                    r = next((x for x in reps if (x["period"] or x["period_start"][:7]) == period), None)
+                    hours = 0.0
+                    if r:
+                        hours = db.execute("SELECT COALESCE(SUM(hours),0) h FROM time_entries WHERE owner=? AND day BETWEEN ? AND ?", (r["owner"], r["period_start"], r["period_end"])).fetchone()["h"]
+                    amt = round(hours * (r["default_hourly_rate"] if r and r.get("default_hourly_rate") else rate), 2)
+                    st = r["status"] if r else "empty"
+                    if r: status_totals[st]["hours"] += hours; status_totals[st]["amount"] += amt; status_totals[st]["count"] += 1
+                    # weeks
+                    import datetime as _dt
+                    first = _dt.date(year, m, 1); last = _dt.date(year + (m == 12), (m % 12) + 1, 1) - _dt.timedelta(days=1)
+                    weeks = []
+                    w = first - _dt.timedelta(days=first.weekday())
+                    slot = 1
+                    while w <= last:
+                        we = w + _dt.timedelta(days=6)
+                        mw_s, mw_e = max(w, first), min(we, last)
+                        bd = sum(1 for i in range((mw_e - mw_s).days + 1) if (mw_s + _dt.timedelta(days=i)).weekday() < 5)
+                        lh = db.execute("SELECT COALESCE(SUM(hours),0) h FROM time_entries WHERE owner=? AND day BETWEEN ? AND ?", (me["username"], mw_s.isoformat(), mw_e.isoformat())).fetchone()["h"] if r else 0.0
+                        target = bd * 8
+                        iso = w.isocalendar()
+                        weeks.append({"slot": slot, "iso_week": f"W{iso[1]:02d}", "week_start": w.isoformat(), "month_week_start": mw_s.isoformat(), "month_week_end": mw_e.isoformat(), "workdays_in_month": bd, "target_hours": target, "logged_hours": round(lh, 2), "expected_amount": round(lh * rate, 2), "status": st if r else "empty", "fill_pct": min(100, round(lh / max(target, 1) * 100)), "entry_count": db.execute("SELECT COUNT(*) c FROM time_entries WHERE owner=? AND day BETWEEN ? AND ?", (me["username"], mw_s.isoformat(), mw_e.isoformat())).fetchone()["c"]})
+                        slot += 1; w += _dt.timedelta(weeks=1)
+                    ib_state = "none"
+                    if r:
+                        ib_state = "sent" if (r.get("invoice_basis_sent_at") or st in ("invoiced", "paid")) else ("ready" if st == "approved" else "preview")
+                    months.append({"period": period, "label": f"{_dt.date(year, m, 1).strftime('%b')} {year}", "report_id": r["id"] if r else None, "version": r.get("version", 1) if r else None, "program_id": r.get("program_id") if r else None, "program_name": r.get("program_name") if r else None, "contract_id": r.get("contract_id") if r else None, "contract_name": r.get("contract_name") if r else None, "customer_name": r.get("customer_name") if r else None, "contract_role": r.get("contract_role") if r else None, "needs_link": r.get("needs_link", 0) if r else 0, "status": st, "logged_hours": round(hours, 2), "expected_amount": amt, "currency": cur, "invoice_basis_state": ib_state, "invoice_basis_sent_at": r.get("invoice_basis_sent_at") if r else None, "invoice_basis_ref": r.get("invoice_basis_ref") if r else None, "weeks": weeks})
+                exp_h = sum(m["logged_hours"] for m in months); exp_a = sum(m["expected_amount"] for m in months)
+                today_m = date.today().month if date.today().year == year else 12
+                cm = months[today_m - 1]
+                kpis = {"contract_amount": total_budget, "contract_hours": contract_hours, "expected_total_amount": round(exp_a, 2), "expected_total_hours": round(exp_h, 2),
+                        "remaining_amount": round((total_budget or 0) - exp_a, 2) if total_budget else None, "remaining_hours": round(contract_hours - exp_h, 1),
+                        "consumed_pct": min(100, round(exp_a / total_budget * 100)) if total_budget else 0, "over_budget": bool(total_budget and exp_a > total_budget),
+                        "current_month_label": cm["label"].split()[0], "current_month_amount": cm["expected_amount"], "current_month_hours": cm["logged_hours"]}
+                return self._send(200, {"year": year, "available_years": sorted({r["period_start"][:4] for r in reps} | {str(year)}), "active_contract": ({"id": ac["id"], "name": ac["name"], "supplier_contract_id": ac["supplier_contract_id"], "customer_name": ac.get("client_name"), "contract_role": ac.get("contract_role"), "currency": cur, "default_hourly_rate": rate, "total_budget": ac["total_budget"], "billing_email": ac.get("billing_email"), "client_contact_email": ac.get("client_contact_email"), "supplier_contact_email": ac.get("supplier_contact_email")} if ac else {"mode": "all"}), "kpis": kpis, "status_totals": status_totals, "months": months, "totals": {"total_hours": round(exp_h, 2), "total_expected_amount": round(exp_a, 2), "remaining_amount": kpis["remaining_amount"], "remaining_hours": kpis["remaining_hours"], "period_count": len([m for m in months if m["report_id"]]), "week_count": sum(len(m["weeks"]) for m in months)}})
+            if path == "/api/timereports/invoice-basis":
+                me = self._user()
+                if not me: return self._send(401, {"error": "Not logged in"})
+                pq = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+                rid = pq.get("report_id", [""])[0]
+                d = self._report_detail(db, rid, me)
+                if "error" in d: return self._send(404, d)
+                r, c, b = d["report"], d["contract"] or {}, d["budget"]
+                entries = d["entries"]
+                import datetime as _dt
+                weekly = {}
+                proj = {}
+                daily = []
+                for e in entries:
+                    wk = _dt.date.fromisoformat(e["day"]).isocalendar()
+                    k = f"W{wk[1]:02d}"
+                    weekly.setdefault(k, {"iso_week": k, "standard_hours": 0, "overtime_hours": 0, "standby_hours": 0, "travel_hours": 0, "total_hours": 0, "amount": 0.0})
+                    rt = e.get("rate_type") or "standard"
+                    weekly[k][("standard_hours" if rt == "standard" else rt + "_hours")] = weekly[k].get(("standard_hours" if rt == "standard" else rt + "_hours"), 0) + e["hours"]
+                    rate = c.get("default_hourly_rate", 0) or 0
+                    if rt == "overtime" and c.get("overtime_rate"): rate = c["overtime_rate"]
+                    elif rt == "standby" and c.get("standby_rate"): rate = c["standby_rate"]
+                    elif rt == "travel" and c.get("travel_rate"): rate = c["travel_rate"]
+                    weekly[k]["total_hours"] += e["hours"]; weekly[k]["amount"] = round(weekly[k]["amount"] + e["hours"] * rate, 2)
+                    pj = e.get("project_id") or "—"
+                    proj.setdefault(pj, {"project_id": pj, "hours": 0, "amount": 0.0})
+                    proj[pj]["hours"] += e["hours"]; proj[pj]["amount"] = round(proj[pj]["amount"] + e["hours"] * rate, 2)
+                    daily.append({"date": e["day"], "iso_week": k, "project_id": pj, "rate_type": rt, "task_label": e.get("task_label", ""), "hours": e["hours"], "rate": rate, "amount": round(e["hours"] * rate, 2), "note": e.get("note", "")})
+                for k in weekly: weekly[k]["amount"] = round(weekly[k]["amount"], 2)
+                hist = d["history"]
+                recipients = [x for x in [c.get("billing_email"), c.get("supplier_contact_email"), c.get("client_contact_email")] if x]
+                sent_hist = rows(db.execute("SELECT * FROM invoice_basis_log WHERE report_id=? ORDER BY sent_at DESC", (rid,)))
+                return self._send(200, {"invoice_basis_ref": f"IB-{rid}", "generated_at": datetime.utcnow().isoformat(), "period": r.get("period"), "period_start": r["period_start"], "period_end": r["period_end"], "status": r["status"], "version": r.get("version", 1),
+                    "customer": {"name": c.get("client_name", ""), "contact_name": c.get("client_contact_name", ""), "contact_email": c.get("client_contact_email", "")},
+                    "contract": {"id": c.get("id"), "name": c.get("name"), "supplier_contract_id": c.get("supplier_contract_id"), "contract_role": c.get("contract_role") or c.get("default_task_label", ""), "currency": c.get("currency", "SEK"), "default_hourly_rate": c.get("default_hourly_rate", 0), "overtime_rate": c.get("overtime_rate"), "standby_rate": c.get("standby_rate"), "travel_rate": c.get("travel_rate"), "total_budget": c.get("total_budget", 0), "remaining_amount": b["remaining_amount"], "remaining_hours": b["remaining_hours"], "notice_text": c.get("notice_text", "")},
+                    "program": d["program"], "worker": {"username": r["owner"], "name": r.get("worker_name") or r["owner"]},
+                    "weekly_breakdown": sorted(weekly.values(), key=lambda x: x["iso_week"]), "project_breakdown": list(proj.values()), "daily_entries": daily,
+                    "totals": {"total_hours": b["reported_hours"], "total_amount": b["reported_amount"], "prior_billed_amount": round((c.get("total_budget") or 0) - b["starting_remaining_budget"], 2), "remaining_budget_after": b["remaining_amount"], "remaining_hours_after": b["remaining_hours"]},
+                    "attachment": {"name": r.get("attachment_name"), "size": r.get("attachment_size")} if r.get("attachment_name") else None,
+                    "approval_trail": [{"at": h.get("at"), "action": h.get("action") or h.get("event_type"), "by": h.get("changed_by")} for h in hist],
+                    "suggested_recipients": recipients, "sent_history": sent_hist})
             if path == "/api/timereports":
                 me = self._user()
                 if not me: return self._send(401, {"error": "Not logged in"})
@@ -2186,6 +2288,36 @@ async function go(){const m=document.getElementById('m');m.className='';
                     tbl = t if t in ("deliverables", "projects") else "deliverables"
                     db.execute(f"UPDATE {tbl} SET kanban_order=? WHERE id=?", (i, cid))
                 db.commit(); return self._send(200, {"ok": True})
+            if path == "/api/timereports/invoice-basis/send":
+                me = self._user()
+                if not me: return self._send(401, {"error": "Not logged in"})
+                ids = body.get("report_ids") or []
+                to = (body.get("to") or "").strip()
+                if not ids: return self._send(400, {"error": "report_ids required"})
+                if not re.match(r"^[^@\s]+@[^@\s]+\.[^@\s]+$", to): return self._send(400, {"error": "invalid recipient email"})
+                sent = []
+                for rid in ids:
+                    r = db.execute("SELECT * FROM time_reports WHERE id=?", (rid,)).fetchone()
+                    if not r: return self._send(404, {"error": "report not found " + rid})
+                    r = dict(r)
+                    if r["owner"] != me["username"] and me["role"] != "admin": return self._send(403, {"error": "forbidden"})
+                    d = self._report_detail(db, rid, me)
+                    c = d["contract"] or {}
+                    ref = f"IB-{rid}"
+                    payload = {"ref": ref, "report_id": rid, "period": r.get("period"), "contract": c.get("name"), "customer": c.get("client_name"), "hours": d["budget"]["reported_hours"], "amount": d["budget"]["reported_amount"], "daily_entries": len(d["entries"])}
+                    bodytxt = f"Invoice Basis {ref}\nPeriod {r.get('period')} ({r['period_start']} - {r['period_end']})\nCustomer: {c.get('client_name','')}\nContract: {c.get('name','')} ({c.get('supplier_contract_id','')})\nHours: {d['budget']['reported_hours']}  Amount: {d['budget']['reported_amount']} {c.get('currency','SEK')}\n\n{body.get('cover_note') or ''}"
+                    via = send_mail(db, to, body.get("subject") or f"Invoice Basis {ref} — {r.get('period')}", bodytxt)
+                    ibid = "IB-" + date.today().isoformat() + "-" + uuid.uuid4().hex[:6].upper()
+                    db.execute("INSERT INTO invoice_basis_log (id, report_id, recipient, subject, cover_note, payload_json, via, sent_by, sent_at) VALUES (?,?,?,?,?,?,?,?,datetime('now'))",
+                               (ibid, rid, to, body.get("subject") or "", body.get("cover_note") or "", json.dumps(payload), via, me["username"]))
+                    db.execute("UPDATE time_reports SET invoice_basis_ref=?, invoice_basis_sent_at=datetime('now'), invoice_basis_sent_to=? WHERE id=?", (ref, to, rid))
+                    log_history(db, rid, "Invoice basis sent", "Invoice", ref, to, me["username"])
+                    if body.get("mark_as_invoiced") and r["status"] == "approved":
+                        db.execute("UPDATE time_reports SET status='invoiced', invoiced_at=datetime('now'), updated_at=datetime('now') WHERE id=?", (rid,))
+                        log_history(db, rid, "Status changed", "Status", "approved", "invoiced", me["username"])
+                    sent.append({"report_id": rid, "invoice_basis_ref": ref, "status": "invoiced" if (body.get("mark_as_invoiced") and r["status"] == "approved") else r["status"]})
+                db.commit()
+                return self._send(200, {"ok": True, "via": via, "sent": sent})
             if path == "/api/timereports/add":
                 me = self._user()
                 if not me: return self._send(401, {"error": "Not logged in"})

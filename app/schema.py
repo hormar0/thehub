@@ -277,6 +277,18 @@ CREATE TABLE IF NOT EXISTS deliverable_snapshots (
     UNIQUE (snapshot_date, program_id)
 );
 
+CREATE TABLE IF NOT EXISTS invoice_basis_log (
+    id TEXT PRIMARY KEY,
+    report_id TEXT NOT NULL REFERENCES time_reports(id) ON DELETE CASCADE,
+    recipient TEXT NOT NULL,
+    subject TEXT NOT NULL,
+    cover_note TEXT NOT NULL DEFAULT '',
+    payload_json TEXT NOT NULL,
+    via TEXT NOT NULL DEFAULT 'outbox',
+    sent_by TEXT NOT NULL,
+    sent_at TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS app_settings (
     key TEXT PRIMARY KEY,
     value TEXT NOT NULL DEFAULT ''
