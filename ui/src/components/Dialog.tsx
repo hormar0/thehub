@@ -20,7 +20,7 @@ export function Modal({ title, subtitle, onClose, children, footer, wide }: {
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4" onClick={onClose}>
       <div ref={ref} role="dialog" aria-modal="true" aria-labelledby="dlg-title"
-        className={cn('max-h-[90vh] w-full overflow-y-auto rounded-2xl border border-slate-200 bg-white shadow-xl', wide ? 'max-w-2xl' : 'max-w-md')}
+        className={cn('glass-elev max-h-[90vh] w-full overflow-y-auto rounded-3xl', wide ? 'max-w-2xl' : 'max-w-md')}
         onClick={e => e.stopPropagation()}>
         <div className="flex items-start border-b border-slate-100 px-5 py-3.5">
           <div>
