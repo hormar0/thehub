@@ -5,7 +5,6 @@ import { cn } from '../../utils';
 import MailSettings from './MailSettings';
 import { Modal, ConfirmDialog, FormField, useToast } from '../Dialog';
 import { SetupFlowStepper, LineageRibbon, KanbanBoard, KanbanColumn, KanbanCard } from '../kanban/Kanban';
-import { ApiError } from '../../lib/api';
 
 function BillingDefaults() {
   const [v, setV] = useState<Record<string, string>>({ billing_default_currency: 'SEK', billing_pdf_max_mb: '5', allow_shared_projects: '0' });
