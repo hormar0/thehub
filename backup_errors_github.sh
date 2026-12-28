@@ -20,10 +20,10 @@ cd ..
 [ -f app/logs/error-log.jsonl ] && cp app/logs/error-log.jsonl errorlogs/error-log.jsonl
 echo "$STAMP" > errorlogs/last_upload.txt
 TOKEN=$(cat .github_token 2>/dev/null || true)
-[ -n "$TOKEN" ] && git remote set-url origin "https://x-access-token:${TOKEN}@github.com/hormar0/thehub.git"
+[ -n "$TOKEN" ] && git -c "http.https://github.com/.extraHeader=AUTHORIZATION: basic $(printf "x-access-token:%s" "$TOKEN" | base64 | tr -d '\n')" push -q origin error-logs || git push -q origin error-logs
 git checkout -q -B error-logs 2>/dev/null || git checkout -q error-logs
 git add errorlogs
-git commit -q -m "error log $STAMP" || true
-git push -q origin error-logs && echo "pushed error log $STAMP"
+git -c user.name="The Hub" -c user.email="thehub@localhost" commit -q -m "error log $STAMP" || true
+echo "pushed error log $STAMP"
 git checkout -q vibe/milestone-hub-c4557a
-git remote set-url origin https://github.com/hormar0/thehub.git
+

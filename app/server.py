@@ -10,7 +10,7 @@ import traceback
 import urllib.request
 import urllib.error
 import zipfile
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse, parse_qs
 from xml.etree import ElementTree as ET
@@ -71,7 +71,7 @@ def send_mail(db, to, subject, body_text):
 
 def log_history(db, report_id, action, field, old, new, by):
     db.execute("INSERT INTO time_report_history (report_id, old_status, new_status, changed_by, at, action, field) VALUES (?,?,?,?,?,?,?)",
-               (report_id, old, new, by, datetime.utcnow().isoformat(), action, field))
+               (report_id, old, new, by, datetime.now(timezone.utc).isoformat(), action, field))
 
 
 import hashlib as _hl, secrets as _sec
@@ -1331,7 +1331,7 @@ async function go(){const m=document.getElementById('m');m.className='';
                 hist = d["history"]
                 recipients = [x for x in [c.get("billing_email"), c.get("supplier_contact_email"), c.get("client_contact_email")] if x]
                 sent_hist = rows(db.execute("SELECT * FROM invoice_basis_log WHERE report_id=? ORDER BY sent_at DESC", (rid,)))
-                return self._send(200, {"invoice_basis_ref": f"IB-{rid}", "generated_at": datetime.utcnow().isoformat(), "period": r.get("period"), "period_start": r["period_start"], "period_end": r["period_end"], "status": r["status"], "version": r.get("version", 1),
+                return self._send(200, {"invoice_basis_ref": f"IB-{rid}", "generated_at": datetime.now(timezone.utc).isoformat(), "period": r.get("period"), "period_start": r["period_start"], "period_end": r["period_end"], "status": r["status"], "version": r.get("version", 1),
                     "customer": {"name": c.get("client_name", ""), "contact_name": c.get("client_contact_name", ""), "contact_email": c.get("client_contact_email", "")},
                     "contract": {"id": c.get("id"), "name": c.get("name"), "supplier_contract_id": c.get("supplier_contract_id"), "contract_role": c.get("contract_role") or c.get("default_task_label", ""), "currency": c.get("currency", "SEK"), "default_hourly_rate": c.get("default_hourly_rate", 0), "overtime_rate": c.get("overtime_rate"), "standby_rate": c.get("standby_rate"), "travel_rate": c.get("travel_rate"), "total_budget": c.get("total_budget", 0), "remaining_amount": b["remaining_amount"], "remaining_hours": b["remaining_hours"], "notice_text": c.get("notice_text", "")},
                     "program": d["program"], "worker": {"username": r["owner"], "name": r.get("worker_name") or r["owner"]},
@@ -2027,7 +2027,7 @@ async function go(){const m=document.getElementById('m');m.className='';
                            (un, name, body.get("email", ""), "", "", "", pw, "user"))
                 db.commit()
                 tok = uuid.uuid4().hex
-                db.execute("INSERT INTO sessions VALUES (?,?,?)", (tok, un, datetime.utcnow().isoformat()))
+                db.execute("INSERT INTO sessions VALUES (?,?,?)", (tok, un, datetime.now(timezone.utc).isoformat()))
                 db.commit()
                 return self._send(200, {"token": tok, "username": un, "name": name, "role": "user"})
             if path == "/api/forgot":
@@ -2050,7 +2050,7 @@ async function go(){const m=document.getElementById('m');m.className='';
             if path == "/api/reset/validate":
                 tok = body.get("token", "")
                 r = db.execute("SELECT username, expires, used FROM password_resets WHERE token=?", (tok,)).fetchone()
-                if not r or r["used"] == "1" or r["expires"] < datetime.utcnow().isoformat():
+                if not r or r["used"] == "1" or r["expires"] < datetime.now(timezone.utc).isoformat():
                     return self._send(400, {"error": "Invalid or expired link"})
                 return self._send(200, {"ok": True, "username": r["username"]})
             if path == "/api/reset":
@@ -2059,7 +2059,7 @@ async function go(){const m=document.getElementById('m');m.className='';
                 if len(pw) < 4:
                     return self._send(400, {"error": "Password must be at least 4 characters"})
                 r = db.execute("SELECT username, expires, used FROM password_resets WHERE token=?", (tok,)).fetchone()
-                if not r or r["used"] == "1" or r["expires"] < datetime.utcnow().isoformat():
+                if not r or r["used"] == "1" or r["expires"] < datetime.now(timezone.utc).isoformat():
                     return self._send(400, {"error": "Invalid or expired link"})
                 db.execute("UPDATE users SET password=? WHERE username=?", (pw, r["username"]))
                 db.execute("UPDATE password_resets SET used='1' WHERE token=?", (tok,))
@@ -2301,7 +2301,7 @@ async function go(){const m=document.getElementById('m');m.className='';
                 if done and not (body.get("evidence_link") or d["evidence_ref"]) and not body.get("confirm_unverified"):
                     return self._send(409, {"needs_evidence": True, "missing_evidence": True, "missing_criterion": not (d["description"] if "description" in d.keys() else "")})
                 db.execute("UPDATE deliverables SET state=?, kanban_order=?, status_updated_at=datetime('now'), completed_at=?, evidence_ref=COALESCE(?, evidence_ref), status_change_reason=? WHERE id=?",
-                           (tcol, body.get("target_order", 0), datetime.utcnow().isoformat() if done else None, body.get("evidence_link"), body.get("reason", ""), cid))
+                           (tcol, body.get("target_order", 0), datetime.now(timezone.utc).isoformat() if done else None, body.get("evidence_link"), body.get("reason", ""), cid))
                 tables = {r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
                 if "deliverable_snapshots" in tables:
                     tot = db.execute("SELECT COUNT(*) c FROM deliverables").fetchone()["c"]
@@ -2344,7 +2344,7 @@ async function go(){const m=document.getElementById('m');m.className='';
                     done = body["state"] in ("completed","accepted","approved","verified")
                     if done and not (body.get("evidence_ref") or db.execute("SELECT evidence_ref FROM deliverables WHERE id=?", (body.get("id"),)).fetchone()[0]) and not body.get("confirm_unverified"):
                         return self._send(409, {"needs_evidence": True, "missing_evidence": True})
-                    db.execute("UPDATE deliverables SET status_updated_at=datetime('now'), completed_at=COALESCE(completed_at, ?) WHERE id=?", (datetime.utcnow().isoformat() if done else None, body.get("id")))
+                    db.execute("UPDATE deliverables SET status_updated_at=datetime('now'), completed_at=COALESCE(completed_at, ?) WHERE id=?", (datetime.now(timezone.utc).isoformat() if done else None, body.get("id")))
                 if cols:
                     db.execute(f"UPDATE deliverables SET {', '.join(c+'=?' for c in cols)} WHERE id=?", [body.get(c) for c in cols] + [body.get("id")])
                 db.commit(); return self._send(200, {"ok": True})
