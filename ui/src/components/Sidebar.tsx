@@ -1,27 +1,10 @@
-import React, { useEffect, useState } from 'react';
-import { CalendarDays, ChartColumn, ChevronLeft, ChevronRight, Clock3, FileBarChart2, Flag, Gauge, Hexagon, Layers, ListChecks, PiggyBank, Settings, ShieldAlert, TriangleAlert, Users, Workflow } from 'lucide-react';
+import React, { useEffect, useRef, useState } from 'react';
+import { CalendarDays, ChartColumn, ChevronLeft, ChevronRight, Clock3, FileBarChart2, Flag, Gauge, Hexagon, Layers, ListChecks, MoreHorizontal, PiggyBank, Settings, ShieldAlert, TriangleAlert, Users, Workflow } from 'lucide-react';
+import { createPortal } from 'react-dom';
 import { useHub } from '../store/HubContext';
 import type { ViewType } from '../types';
 import { cn } from '../utils';
 import { api } from '../lib/api';
-import { APP_VERSION, BUILD_MODE } from '../version';
-
-const NAV: Array<{ label: string; icon: React.ElementType; view: ViewType }> = [
-  { label: 'Program Overview', icon: Hexagon, view: 'home' },
-  { label: 'Program Kanban', icon: CalendarDays, view: 'program' },
-  { label: 'Projects', icon: Layers, view: 'projects' },
-  { label: 'Work (register)', icon: ListChecks, view: 'work' },
-  { label: 'Gates', icon: Flag, view: 'gates' },
-  { label: 'Decisions & conditions', icon: Workflow, view: 'ledger' },
-  { label: 'RAID', icon: TriangleAlert, view: 'raid' },
-  { label: 'Time reporting', icon: Clock3, view: 'time' },
-  { label: 'Expenses', icon: PiggyBank, view: 'expenses' },
-  { label: 'Resources', icon: Users, view: 'resources' },
-  { label: 'Status Reports', icon: FileBarChart2, view: 'status_reports' },
-  { label: 'Readiness', icon: Gauge, view: 'readiness' },
-  { label: 'Portfolio views', icon: ChartColumn, view: 'list' },
-  { label: 'Risk board', icon: ShieldAlert, view: 'risks' },
-];
 
 function LogoMedallion() {
   return (
@@ -42,8 +25,16 @@ export default function Sidebar() {
   const { state, dispatch } = useHub();
   const collapsed = state.sidebarCollapsed;
   const [me, setMe] = useState<any>(null);
+  const [menu, setMenu] = useState<any[]>([]);
+  const [moreOpen, setMoreOpen] = useState(false);
+  const [morePos, setMorePos] = useState<{ top: number; left: number } | null>(null);
+  const moreRef = useRef<HTMLButtonElement>(null);
+  useEffect(() => { const l = () => api<any>('/menu-config').then(d => setMenu(d.items || [])).catch(() => {}); l(); window.addEventListener('hub:menu-changed', l); window.addEventListener('hub:modules-changed', l); return () => { window.removeEventListener('hub:menu-changed', l); window.removeEventListener('hub:modules-changed', l); }; }, []);
   useEffect(() => { api<any>('/me').then(setMe).catch(() => {}); }, []);
   useEffect(() => { if (window.innerWidth < 1024 && !state.sidebarCollapsed) dispatch({ type: 'toggleSidebar' }); }, []);
+  const ICONS: Record<string, React.ElementType> = { home: Hexagon, program: CalendarDays, projects: Layers, work: ListChecks, gates: Flag, ledger: Workflow, raid: TriangleAlert, time: Clock3, expenses: PiggyBank, resources: Users, readiness: Gauge, list: ChartColumn, risks: ShieldAlert, status_reports: FileBarChart2, settings: Settings };
+  const pinned = menu.filter(m => m.pinned).slice(0, 7);
+  const overflow = [...menu.filter(m => !m.pinned), ...menu.filter(m => m.pinned).slice(7)];
   const go = (v: ViewType) => { dispatch({ type: 'setView', view: v }); if (window.innerWidth < 768) dispatch({ type: 'toggleSidebar' }); };
   const initials = ((me?.name || me?.username || '?').split(/\s+/).map((w: string) => w[0]).join('').slice(0, 2) || '?').toUpperCase();
 
@@ -82,12 +73,12 @@ export default function Sidebar() {
         )}
         {!collapsed && <div className="px-4 pb-1 text-[10px] font-semibold uppercase tracking-wider text-slate-500">Workspace</div>}
 
-        <nav className={cn('flex-1 min-h-0 overflow-y-auto space-y-1.5', collapsed ? 'px-2.5' : 'px-3')}>
-          {NAV.map(n => {
-            const active = state.view === n.view;
-            const Icon = n.icon;
+        <nav className={cn('flex-1 min-h-0 space-y-1', collapsed ? 'px-2.5' : 'px-3')}>
+          {pinned.map(n => {
+            const active = state.view === n.id;
+            const Icon = ICONS[n.id] || Hexagon;
             return (
-              <button key={n.view} title={n.label} onClick={() => go(n.view)}
+              <button key={n.id} title={n.label} onClick={() => go(n.id as ViewType)}
                 className={cn('flex items-center gap-2.5 rounded-2xl text-[13px] font-semibold transition',
                   collapsed ? 'mx-auto h-11 w-11 justify-center' : 'w-full px-3 py-2',
                   active ? 'btn-glass-primary text-white' : 'text-slate-700 hover:bg-white/60 hover:text-slate-950')}>
@@ -96,7 +87,22 @@ export default function Sidebar() {
               </button>
             );
           })}
+          {overflow.length > 0 && (
+            <button ref={moreRef} title="More" onClick={() => { const r = moreRef.current?.getBoundingClientRect(); if (r) setMorePos({ top: r.top, left: r.right + 8 }); setMoreOpen(!moreOpen); }}
+              className={cn('flex items-center gap-2.5 rounded-2xl text-[13px] font-semibold text-slate-700 hover:bg-white/60 hover:text-slate-950', collapsed ? 'mx-auto h-10 w-10 justify-center' : 'w-full px-3 py-2', overflow.some(o => o.id === state.view) && 'bg-blue-500/10 text-[#2563EB]')}>
+              <MoreHorizontal size={18} className="shrink-0" />
+              {!collapsed && <span>More</span>}
+            </button>
+          )}
         </nav>
+        {moreOpen && morePos && createPortal(
+          <div className="fixed z-[110] min-w-[200px] rounded-2xl border border-white/95 p-1.5 shadow-2xl" style={{ top: morePos.top, left: morePos.left, background: 'rgba(255,255,255,0.94)', backdropFilter: 'blur(28px) saturate(180%)' }}>
+            {overflow.map(n => {
+              const Icon = ICONS[n.id] || Hexagon;
+              return <button key={n.id} onClick={() => { setMoreOpen(false); go(n.id as ViewType); }} className={cn('flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-xs font-semibold hover:bg-blue-500/10 hover:text-[#2563EB]', state.view === n.id && 'bg-blue-500/10 text-[#2563EB]')}><Icon size={15} />{n.label}</button>;
+            })}
+          </div>, document.body)}
+        {moreOpen && <div className="fixed inset-0 z-[105]" onClick={() => setMoreOpen(false)} />}
 
         <div className={cn('shrink-0 border-t border-slate-900/10 pt-2 pb-3 flex flex-col gap-2', collapsed ? 'items-center' : 'px-3')}>
           <button title="Settings" onClick={() => go('settings')}
@@ -108,7 +114,6 @@ export default function Sidebar() {
             <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-navy text-[11px] font-bold text-white">{initials}</span>
             {!collapsed && me && <div className="min-w-0"><div className="truncate text-[12px] font-bold text-slate-800">{me.name}</div><div className="text-[10px] text-slate-500">{me.role}</div></div>}
           </div>
-          <div className="px-1 text-[9px] text-slate-400">v{APP_VERSION}{BUILD_MODE === 'dev' ? ' dev' : ''}</div>
         </div>
       </aside>
     </>

@@ -5,6 +5,8 @@ import { cn } from '../../utils';
 import MailSettings from './MailSettings';
 import { Modal, ConfirmDialog, FormField, useToast } from '../Dialog';
 import { SetupFlowStepper, LineageRibbon, KanbanBoard, KanbanColumn, KanbanCard } from '../kanban/Kanban';
+import RowActionMenu from '../RowActionMenu';
+import { ArrowUp, ArrowDown, Pencil, Link2, FolderInput, Archive } from 'lucide-react';
 
 function BillingDefaults() {
   const [v, setV] = useState<Record<string, string>>({ billing_default_currency: 'SEK', billing_pdf_max_mb: '5', allow_shared_projects: '0' });
@@ -33,12 +35,12 @@ function BillingDefaults() {
   );
 }
 
-function ProgramsTab() {
+function ProgramsTab({ onManageMapping }: { onManageMapping: () => void }) {
   const toast = useToast();
   const [programs, setPrograms] = useState<any[]>([]);
   const [contracts, setContracts] = useState<any[]>([]);
   const [newProg, setNewProg] = useState(false);
-  const [progForm, setProgForm] = useState({ name: '', code: '', description: '', owner: '' });
+  const [progForm, setProgForm] = useState<any>({ name: '', code: '', description: '', owner: '' });
   const [progErr, setProgErr] = useState('');
   const [saving, setSaving] = useState(false);
   const [archiveId, setArchiveId] = useState<any | null>(null);
@@ -61,7 +63,13 @@ function ProgramsTab() {
               <div><button className="text-[10px] font-semibold text-blue-600 underline" onClick={() => { setLinkProg(p); setLinkVal((p.contract_ids || []).join(',')); }}>edit links</button></div></td>
             <td className="px-2 py-2 tabular">{p.project_count}</td>
             <td className="px-2 py-2 tabular">{p.draft_period_count}</td>
-            <td className="px-2 py-2 text-right">{p.status === 'active' && <button onClick={() => setArchiveId(p)} className="rounded border border-slate-200 px-1.5 py-0.5 text-[10px]">Archive</button>}</td>
+            <td className="px-2 py-2 text-right"><RowActionMenu actions={[
+              { label: 'Edit Program', icon: Pencil, onClick: () => { setProgForm({ name: p.name, code: p.code || '', description: p.description || '', owner: p.owner || '', customer_id: p.customer_id || '', customer: p.customer || '' }); setNewProg(true); } },
+              { label: 'Edit Contract Links', icon: Link2, onClick: () => { setLinkProg(p); setLinkVal((p.contract_ids || []).join(',')); } },
+              { label: 'Manage Mapped Projects', icon: FolderInput, onClick: () => { onManageMapping(); } },
+              { divider: true, label: '', onClick: () => {} },
+              { label: p.status === 'active' ? 'Archive Program' : 'Restore Program', icon: Archive, destructive: p.status === 'active', onClick: () => setArchiveId(p) },
+            ]} /></td>
           </tr>
         ))}</tbody>
       </table>
@@ -279,8 +287,54 @@ function ContractsTab() {
   );
 }
 
+function MenuTab() {
+  const toast = useToast();
+  const [cfg, setCfg] = useState<any>(null);
+  const [items, setItems] = useState<any[]>([]);
+  const load = () => api<any>('/menu-config').then(d => { setCfg(d); setItems(d.all_items || []); }).catch(() => {});
+  useEffect(() => { load(); }, []);
+  const upd = (i: number, patch: any) => setItems(items.map((it, j) => j === i ? { ...it, ...patch } : it));
+  const move = (i: number, d: number) => { const n = [...items]; const [x] = n.splice(i, 1); n.splice(i + d, 0, x); setItems(n); };
+  const save = async () => { await api('/menu-config', 'POST', { items }); window.dispatchEvent(new Event('hub:menu-changed')); toast.push('success', 'Menu updated ✓'); };
+  if (!cfg) return <div className="text-sm text-slate-400">Loading…</div>;
+  const pinned = items.filter(i => i.pinned).length;
+  return (
+    <Card className="p-4">
+      <div className="mb-3 flex flex-wrap items-center gap-2">
+        <div className="text-sm font-bold text-navy">Sidebar Menu Configuration</div>
+        <span className="rounded-full bg-slate-100 px-2 py-0.5 text-[10px] font-bold text-slate-500">{pinned} pinned · {items.length - pinned} in More menu · zero-scroll fit</span>
+        <span className="flex-1" />
+        <button onClick={async () => { await api('/menu-config', 'POST', { reset: true }); window.dispatchEvent(new Event('hub:menu-changed')); load(); toast.push('success', 'Defaults restored'); }} className="btn-glass px-3 py-1.5 text-xs font-bold">Reset Defaults</button>
+        <button onClick={save} className="btn-glass-primary px-3 py-1.5 text-xs font-bold">Save Menu</button>
+      </div>
+      <div className="space-y-1.5">
+        {items.map((it, i) => (
+          <div key={it.id} className="flex flex-wrap items-center gap-2 rounded-xl border border-slate-100 px-3 py-2 text-xs">
+            <span className="flex gap-0.5">
+              <button onClick={() => move(i, -1)} className="rounded p-1 text-slate-400 hover:bg-white"><ArrowUp size={12} /></button>
+              <button onClick={() => move(i, 1)} className="rounded p-1 text-slate-400 hover:bg-white"><ArrowDown size={12} /></button>
+            </span>
+            <span className="w-36 truncate font-bold">{it.label} <span className="font-normal text-slate-400">({it.id})</span></span>
+            {!it.module_enabled && <span className="rounded-full bg-slate-200 px-2 py-0.5 text-[9px] font-bold text-slate-500">Disabled in App Store</span>}
+            <label className="flex items-center gap-1 text-[10px] font-semibold text-slate-600"><input type="checkbox" checked={it.visible} onChange={e => upd(i, { visible: e.target.checked })} /> Show</label>
+            <div className="flex rounded-full border border-white/60 bg-white/40 p-0.5 text-[10px] font-semibold">
+              <button onClick={() => upd(i, { pinned: true })} className={cn('rounded-full px-2 py-0.5', it.pinned && 'bg-navy text-white')}>Pinned</button>
+              <button onClick={() => upd(i, { pinned: false })} className={cn('rounded-full px-2 py-0.5', !it.pinned && 'bg-navy text-white')}>More menu</button>
+            </div>
+            <select value={it.admin_only ? 'admin' : 'all'} onChange={e => upd(i, { admin_only: e.target.value === 'admin' })} className={cn(inputCls, 'w-auto py-1 text-[10px]')}>
+              <option value="all">All users</option><option value="admin">Admins only</option>
+            </select>
+          </div>
+        ))}
+      </div>
+    </Card>
+  );
+}
+
 export default function SettingsView() {
   const [tab, setTab] = useState('Programs');
+  const [isAdmin, setIsAdmin] = useState(false);
+  useEffect(() => { api<any>('/me').then(m => setIsAdmin(m.role === 'admin')).catch(() => {}); }, []);
   return (
     <div>
       <h2 className="mb-3 text-lg font-bold text-navy">Settings</h2>
@@ -288,13 +342,14 @@ export default function SettingsView() {
         { label: 'Customers', count: 0, done: false }, { label: 'Contracts', done: true }, { label: 'Programs', done: true }, { label: 'Map Projects', done: true }, { label: 'Launch Period', done: false },
       ]} onJump={(i) => setTab(['Programs', 'Mapping', 'Contracts', 'Billing Defaults', 'Mail (SMTP)'][i] || 'Programs')} /></div>
       <div className="mb-4 flex flex-wrap gap-1">
-        {['Programs', 'Mapping', 'Contracts', 'Billing Defaults', 'Mail (SMTP)'].map(t => (
+        {['Programs', 'Mapping', 'Contracts', ...(isAdmin ? ['Menu'] : []), 'Billing Defaults', 'Mail (SMTP)'].map(t => (
           <button key={t} onClick={() => setTab(t)} className={cn('rounded-t-lg border border-b-0 px-3 py-1.5 text-xs font-semibold', tab === t ? 'border-slate-300 bg-white text-navy' : 'border-transparent text-slate-400 hover:text-slate-600')}>{t}</button>
         ))}
       </div>
-      {tab === 'Programs' && <ProgramsTab />}
+      {tab === 'Programs' && <ProgramsTab onManageMapping={() => setTab('Mapping')} />}
       {tab === 'Mapping' && <MappingTab />}
       {tab === 'Contracts' && <ContractsTab />}
+      {tab === 'Menu' && isAdmin && <MenuTab />}
       {tab === 'Billing Defaults' && <BillingDefaults />}
       {tab === 'Mail (SMTP)' && <MailSettings />}
     </div>

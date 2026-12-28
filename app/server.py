@@ -316,6 +316,20 @@ def init_db():
     # seed labels for program management users on first seed
     db.execute("UPDATE users SET labels='program management,psg' WHERE username IN ('areinhart','rcastellanos') AND (labels IS NULL OR labels='')")
     db.execute("INSERT OR IGNORE INTO app_modules (name, label, enabled) VALUES ('status_reports', 'Weekly Status Reports', 1)")
+    db.execute("INSERT OR IGNORE INTO app_settings (key, value) VALUES ('sidebar_menu_config', ?)", (json.dumps([
+        {"id": "home", "label": "Program Overview", "visible": True, "pinned": True, "position": 0, "admin_only": False},
+        {"id": "program", "label": "Program Kanban", "visible": True, "pinned": True, "position": 1, "admin_only": False},
+        {"id": "projects", "label": "Projects", "visible": True, "pinned": True, "position": 2, "admin_only": False},
+        {"id": "work", "label": "Deliverables", "visible": True, "pinned": True, "position": 3, "admin_only": False},
+        {"id": "gates", "label": "Gates", "visible": True, "pinned": True, "position": 4, "admin_only": False},
+        {"id": "time", "label": "Time Reporting", "visible": True, "pinned": True, "position": 5, "admin_only": False},
+        {"id": "status_reports", "label": "Status Reports", "visible": True, "pinned": True, "position": 6, "admin_only": False},
+        {"id": "ledger", "label": "Decisions & Conditions", "visible": True, "pinned": False, "position": 7, "admin_only": False},
+        {"id": "raid", "label": "RAID", "visible": True, "pinned": False, "position": 8, "admin_only": False},
+        {"id": "expenses", "label": "Expenses", "visible": True, "pinned": False, "position": 9, "admin_only": False},
+        {"id": "resources", "label": "Resources", "visible": True, "pinned": False, "position": 10, "admin_only": False},
+        {"id": "readiness", "label": "Readiness", "visible": True, "pinned": False, "position": 11, "admin_only": False},
+    ]),))
     # default billing keys
     for k, v in [("billing_default_currency","SEK"),("billing_pdf_max_mb","5"),("allow_shared_projects","0")]:
         db.execute("INSERT OR IGNORE INTO app_settings (key, value) VALUES (?,?)", (k, v))
@@ -1092,6 +1106,20 @@ async function go(){const m=document.getElementById('m');m.className='';
 
     def _do_get(self, path, db):
         try:
+            if path == "/api/menu-config":
+                me = self._user()
+                if not me: return self._send(401, {"error": "Not logged in"})
+                cfg = db.execute("SELECT value FROM app_settings WHERE key='sidebar_menu_config'").fetchone()
+                try: items = json.loads(cfg["value"]) if cfg else []
+                except Exception: items = []
+                if not items:
+                    items = json.loads(db.execute("SELECT value FROM app_settings WHERE key='sidebar_menu_config'").fetchone()["value"])
+                known = {r[0] for r in db.execute("SELECT name FROM app_modules")}
+                for it in items: it["module_enabled"] = it["id"] not in known or bool(db.execute("SELECT enabled FROM app_modules WHERE name=?", (it["id"],)).fetchone())
+                is_admin = me["role"] == "admin"
+                eff = [it for it in sorted(items, key=lambda x: x.get("position", 0)) if it.get("visible", True) and not it.get("admin_only") or (is_admin and it.get("visible", True))]
+                eff = [it for it in sorted(items, key=lambda x: x.get("position", 0)) if it.get("visible", True) and (not it.get("admin_only") or is_admin)]
+                return self._send(200, {"items": eff, "all_items": items if is_admin else [], "is_admin": is_admin})
             if path == "/api/status-reports":
                 me = self._user()
                 if not me: return self._send(401, {"error": "Not logged in"})
@@ -2052,11 +2080,16 @@ async function go(){const m=document.getElementById('m');m.className='';
                 db.commit()
                 return self._send(200, {"ok": True, "username": un})
             if path == "/api/users/update":
+                me0 = self._user()
+                if not me0: return self._send(401, {"error": "Not logged in"})
+                if body.get("role") and me0["role"] != "admin": return self._send(403, {"error": "only admin can change roles"})
+                if body.get("role") and body.get("role") not in ("admin", "user"): return self._send(400, {"error": "invalid role"})
                 un = body.get("username")
                 if not db.execute("SELECT username FROM users WHERE username=?", (un,)).fetchone():
                     return self._send(404, {"error": "user not found"})
-                db.execute("UPDATE users SET name=?, email=?, phone=?, project_id=?, skills=? WHERE username=?",
-                           (body.get("name"), body.get("email", ""), body.get("phone", ""), body.get("project_id", ""), body.get("skills", ""), un))
+                cols = [c for c in ("name","email","phone","project_id","skills","role","labels") if c in [r[1] for r in db.execute("PRAGMA table_info(users)")] and body.get(c) is not None]
+                if cols:
+                    db.execute(f"UPDATE users SET {', '.join(c+'=?' for c in cols)} WHERE username=?", [body.get(c) for c in cols] + [un])
                 db.commit()
                 return self._send(200, {"ok": True})
             if path == "/api/kanban/columns/add":
@@ -2255,6 +2288,24 @@ async function go(){const m=document.getElementById('m');m.className='';
                 if body.get("status") not in ("active", "archived"): return self._send(400, {"error": "invalid status"})
                 db.execute("UPDATE customers SET status=?, updated_at=datetime('now') WHERE id=?", (body.get("status"), cid))
                 db.commit(); return self._send(200, {"ok": True})
+            if path == "/api/menu-config":
+                me = self._user()
+                if not me: return self._send(401, {"error": "Not logged in"})
+                if me["role"] != "admin": return self._send(403, {"error": "admin only"})
+                if body.get("reset"):
+                    db.execute("DELETE FROM app_settings WHERE key='sidebar_menu_config'")
+                    db.commit()
+                    return self._send(200, {"ok": True, "reset": True})
+                items = body.get("items") or []
+                valid = {"home","program","projects","work","gates","ledger","raid","time","expenses","resources","readiness","settings","list","risks","status_reports","dashboard"}
+                items = [it for it in items if it.get("id") in valid]
+                for i, it in enumerate(items):
+                    it["position"] = i
+                    it.setdefault("visible", True); it.setdefault("pinned", False); it.setdefault("admin_only", False); it.setdefault("label", it["id"])
+                if not any(it["id"] == "home" and it.get("visible") for it in items):
+                    items.insert(0, {"id": "home", "label": "Program Overview", "visible": True, "pinned": True, "position": 0, "admin_only": False})
+                db.execute("INSERT OR REPLACE INTO app_settings (key, value) VALUES ('sidebar_menu_config', ?)", (json.dumps(items),))
+                db.commit(); return self._send(200, {"ok": True, "items": items})
             if path == "/api/status-reports/create":
                 me = self._user()
                 if not me: return self._send(401, {"error": "Not logged in"})
