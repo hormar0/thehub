@@ -360,6 +360,41 @@ CREATE INDEX IF NOT EXISTS idx_rr_prog ON roadmap_releases(program_id, release_d
 CREATE INDEX IF NOT EXISTS idx_rw_prog ON roadmap_waves(program_id, track_id);
 CREATE INDEX IF NOT EXISTS idx_rwp ON roadmap_wave_projects(program_id, project_id);
 
+CREATE TABLE IF NOT EXISTS roadmap_settings (
+    program_id TEXT PRIMARY KEY REFERENCES programs(id) ON DELETE CASCADE,
+    start_year INTEGER NOT NULL DEFAULT 2025,
+    length_years INTEGER NOT NULL DEFAULT 5 CHECK (length_years BETWEEN 1 AND 12),
+    snap_unit TEXT NOT NULL DEFAULT 'month' CHECK (snap_unit IN ('month','quarter')),
+    updated_at TEXT
+);
+CREATE TABLE IF NOT EXISTS roadmap_items (
+    id TEXT PRIMARY KEY,
+    program_id TEXT NOT NULL REFERENCES programs(id) ON DELETE CASCADE,
+    track_id TEXT NOT NULL REFERENCES roadmap_tracks(id) ON DELETE CASCADE,
+    item_type TEXT NOT NULL CHECK (item_type IN ('wave','project','milestone','go_live')),
+    title TEXT NOT NULL,
+    project_id TEXT REFERENCES projects(id) ON DELETE SET NULL,
+    gate_id TEXT REFERENCES gates(id) ON DELETE SET NULL,
+    start_date TEXT NOT NULL,
+    end_date TEXT NOT NULL,
+    lane_row INTEGER NOT NULL DEFAULT 0,
+    color_override TEXT NOT NULL DEFAULT '',
+    notes TEXT NOT NULL DEFAULT '',
+    created_at TEXT, updated_at TEXT
+);
+CREATE TABLE IF NOT EXISTS roadmap_dependencies (
+    id TEXT PRIMARY KEY,
+    program_id TEXT NOT NULL REFERENCES programs(id) ON DELETE CASCADE,
+    source_item_id TEXT NOT NULL REFERENCES roadmap_items(id) ON DELETE CASCADE,
+    target_item_id TEXT NOT NULL REFERENCES roadmap_items(id) ON DELETE CASCADE,
+    dependency_type TEXT NOT NULL DEFAULT 'FS' CHECK (dependency_type IN ('FS','SS','FF','SF')),
+    label TEXT NOT NULL DEFAULT '',
+    created_at TEXT,
+    UNIQUE (source_item_id, target_item_id)
+);
+CREATE INDEX IF NOT EXISTS idx_ri ON roadmap_items(program_id, track_id);
+CREATE INDEX IF NOT EXISTS idx_rdep ON roadmap_dependencies(program_id, source_item_id, target_item_id);
+
 CREATE TABLE IF NOT EXISTS app_settings (
     key TEXT PRIMARY KEY,
     value TEXT NOT NULL DEFAULT ''

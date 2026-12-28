@@ -1321,7 +1321,23 @@ async function go(){const m=document.getElementById('m');m.className='';
                         if not placed:
                             lanes.append([b["start_date"] or "9999"]); b["lane_row"] = len(lanes) - 1
                 unassigned = [p["id"] for p in projs if not p.get("roadmap_track_id") and p["id"] not in in_waves]
-                return self._send(200, {"program_id": program_id, "tracks": tracks, "releases": releases, "bars": bars, "unassigned_projects": unassigned, "programs": [{"id": p["id"], "name": p["name"]} for p in rows(db.execute("SELECT id, name FROM programs WHERE status='active'"))], "view_mode": view_mode})
+                st = db.execute("SELECT * FROM roadmap_settings WHERE program_id=?", (program_id,)).fetchone()
+                settings = dict(st) if st else {"program_id": program_id, "start_year": 2025, "length_years": 5, "snap_unit": "month"}
+                settings["end_year"] = settings["start_year"] + settings["length_years"] - 1
+                items = rows(db.execute("SELECT * FROM roadmap_items WHERE program_id=? ORDER BY start_date", (program_id,)))
+                for it in items:
+                    it["projects"] = rows(db.execute("SELECT p.id, p.name, p.status, p.light, p.sap_phase FROM roadmap_wave_projects wp JOIN projects p ON p.id=wp.project_id WHERE wp.wave_id=? ORDER BY wp.sort_order", (it["id"],))) if it["item_type"] == "wave" else []
+                    if it["item_type"] == "project" and it.get("project_id"):
+                        pr = db.execute("SELECT id, name, status, light, sap_phase FROM projects WHERE id=?", (it["project_id"],)).fetchone()
+                        it["project"] = dict(pr) if pr else None
+                deps = rows(db.execute("SELECT * FROM roadmap_dependencies WHERE program_id=?", (program_id,)))
+                imap = {i["id"]: i for i in items}
+                for d in deps:
+                    src, tgt = imap.get(d["source_item_id"]), imap.get(d["target_item_id"])
+                    d["is_violation"] = bool(src and tgt and d["dependency_type"] == "FS" and tgt["start_date"] < src["end_date"])
+                placed = {i.get("project_id") for i in items if i["item_type"] == "project"}
+                unplaced = [p["id"] for p in projs if p["id"] not in in_waves and p["id"] not in placed]
+                return self._send(200, {"program_id": program_id, "settings": settings, "tracks": tracks, "releases": releases, "bars": bars, "items": items, "dependencies": deps, "unassigned_projects": unassigned, "unplaced_projects": unplaced, "all_program_projects": [{"id": p["id"], "name": p["name"]} for p in projs], "today": date.today().isoformat(), "programs": [{"id": p["id"], "name": p["name"]} for p in rows(db.execute("SELECT id, name FROM programs WHERE status='active'"))], "view_mode": view_mode})
             if path == "/api/menu-config":
                 me = self._user()
                 if not me: return self._send(401, {"error": "Not logged in"})
@@ -2571,6 +2587,60 @@ async function go(){const m=document.getElementById('m');m.className='';
                     db.commit(); return self._send(200, {"ok": True, "id": rid})
                 if sub == "releases/delete":
                     db.execute("DELETE FROM roadmap_releases WHERE id=?", (body.get("id"),)); db.commit(); return self._send(200, {"ok": True})
+                if sub == "settings":
+                    db.execute("INSERT OR REPLACE INTO roadmap_settings (program_id, start_year, length_years, snap_unit, updated_at) VALUES (?,?,?,?,datetime('now'))",
+                               (body.get("program_id"), int(body.get("start_year", 2025)), int(body.get("length_years", 5)), body.get("snap_unit", "month")))
+                    db.commit(); return self._send(200, {"ok": True})
+                if sub == "items/save":
+                    iid = body.get("id") or ("RMI-" + uuid.uuid4().hex[:6].upper())
+                    if body.get("start_date") and body.get("end_date") and body["start_date"] > body["end_date"]:
+                        return self._send(400, {"error": "start_date after end_date"})
+                    cols = "program_id, track_id, item_type, title, project_id, gate_id, start_date, end_date, lane_row, color_override, notes"
+                    vals = []
+                    for c in cols.split(", "):
+                        v = body.get(c)
+                        if v in (None, ""): v = {"lane_row": 0, "color_override": "", "notes": ""}.get(c, None)
+                        vals.append(v)
+                    if db.execute("SELECT 1 FROM roadmap_items WHERE id=?", (iid,)).fetchone():
+                        db.execute(f"UPDATE roadmap_items SET {', '.join(c+'=?' for c in cols.split(', '))}, updated_at=datetime('now') WHERE id=?", vals + [iid])
+                    else:
+                        db.execute(f"INSERT INTO roadmap_items (id, {cols}, created_at, updated_at) VALUES (?, {', '.join('?'*len(cols.split(', ')))}, datetime('now'), datetime('now'))", [iid] + vals)
+                    if body.get("item_type") == "wave":
+                        db.execute("INSERT OR IGNORE INTO roadmap_waves (id, program_id, track_id, name, date_mode, milestone_type, created_at, updated_at) VALUES (?,?,?,?, 'auto', 'go_live', datetime('now'), datetime('now'))",
+                                   (iid, body.get("program_id"), body.get("track_id") or "", body.get("title", "Wave")))
+                    if body.get("item_type") == "project" and body.get("project_id"):
+                        db.execute("DELETE FROM roadmap_wave_projects WHERE project_id=? AND program_id=?", (body.get("project_id"), body.get("program_id")))
+                        db.execute("DELETE FROM roadmap_items WHERE item_type='project' AND project_id=? AND program_id=? AND id<>?", (body.get("project_id"), body.get("program_id"), iid))
+                    db.commit(); return self._send(200, {"ok": True, "id": iid})
+                if sub == "items/delete":
+                    db.execute("DELETE FROM roadmap_items WHERE id=?", (body.get("id"),)); db.commit(); return self._send(200, {"ok": True})
+                if sub == "waves/assign-project":
+                    db.execute("DELETE FROM roadmap_wave_projects WHERE project_id=? AND program_id=?", (body.get("project_id"), body.get("program_id")))
+                    db.execute("DELETE FROM roadmap_items WHERE item_type='project' AND project_id=? AND program_id=?", (body.get("project_id"), body.get("program_id")))
+                    db.execute("INSERT OR IGNORE INTO roadmap_wave_projects (wave_id, program_id, project_id, sort_order) VALUES (?,?,?,0)", (body.get("wave_item_id"), body.get("program_id"), body.get("project_id")))
+                    db.commit(); return self._send(200, {"ok": True})
+                if sub == "waves/remove-project":
+                    if not body.get("program_id"):
+                        wrow = db.execute("SELECT program_id FROM roadmap_items WHERE id=?", (body.get("wave_item_id"),)).fetchone()
+                        body["program_id"] = wrow["program_id"] if wrow else "PRG-01"
+                    db.execute("DELETE FROM roadmap_wave_projects WHERE wave_id=? AND project_id=?", (body.get("wave_item_id"), body.get("project_id")))
+                    if body.get("place_standalone"):
+                        iid = "RMI-" + uuid.uuid4().hex[:6].upper()
+                        pr = db.execute("SELECT * FROM projects WHERE id=?", (body.get("project_id"),)).fetchone()
+                        db.execute("INSERT INTO roadmap_items (id, program_id, track_id, item_type, title, project_id, start_date, end_date, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,datetime('now'),datetime('now'))",
+                                   (iid, body.get("program_id"), body.get("track_id") or "", "project", pr["name"] if pr else body.get("project_id"), body.get("project_id"), body.get("start_date") or date.today().isoformat(), body.get("end_date") or body.get("start_date") or date.today().isoformat()))
+                    db.commit(); return self._send(200, {"ok": True})
+                if sub == "dependencies/save":
+                    if body.get("source_item_id") == body.get("target_item_id"): return self._send(400, {"error": "self-dependency"})
+                    did = body.get("id") or ("RDEP-" + uuid.uuid4().hex[:6].upper())
+                    if db.execute("SELECT 1 FROM roadmap_dependencies WHERE id=?", (did,)).fetchone():
+                        db.execute("UPDATE roadmap_dependencies SET dependency_type=?, label=? WHERE id=?", (body.get("dependency_type", "FS"), body.get("label", ""), did))
+                    else:
+                        db.execute("INSERT OR IGNORE INTO roadmap_dependencies (id, program_id, source_item_id, target_item_id, dependency_type, label, created_at) VALUES (?,?,?,?,?,?,datetime('now'))",
+                                   (did, body.get("program_id"), body.get("source_item_id"), body.get("target_item_id"), body.get("dependency_type", "FS"), body.get("label", "")))
+                    db.commit(); return self._send(200, {"ok": True, "id": did})
+                if sub == "dependencies/delete":
+                    db.execute("DELETE FROM roadmap_dependencies WHERE id=?", (body.get("id"),)); db.commit(); return self._send(200, {"ok": True})
                 if sub == "prepopulate":
                     r = prepopulate_program_roadmap(db, body.get("program_id") or "PRG-01", body.get("mode", "from_existing"))
                     db.commit(); return self._send(200, {"ok": True, **r})
