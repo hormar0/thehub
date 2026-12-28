@@ -16,7 +16,7 @@ export async function api<T>(path: string, method = 'GET', body?: unknown): Prom
     headers: { 'Content-Type': 'application/json', 'X-Auth-Token': getToken() },
     body: body !== undefined ? JSON.stringify(body) : undefined,
   });
-  if (res.status === 401) { setToken(''); location.reload(); }
+  if (res.status === 401 && getToken() && !path.startsWith('/login')) { setToken(''); location.reload(); }
   const ct = res.headers.get('Content-Type') || '';
   if (!res.ok) {
     if (ct.includes('application/json')) {

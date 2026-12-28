@@ -28,6 +28,11 @@ const PORTFOLIO_VIEWS = new Set(['list', 'timeline', 'board', 'dashboard']);
 
 export default function App() {
   useEffect(() => { document.documentElement.setAttribute('data-theme', localStorage.getItem('hub_theme') || 'light-glass'); }, []);
+  useEffect(() => {
+    const h = (e: Event) => dispatch({ type: 'setView', view: (e as CustomEvent).detail as any });
+    window.addEventListener('hub:goto', h);
+    return () => window.removeEventListener('hub:goto', h);
+  }, []);
   const { state } = useHub();
   const [authed, setAuthed] = useState(!!getToken());
   const { dispatch } = useHub();

@@ -16,7 +16,7 @@ export interface ErrorLogEntry {
 
 const FALLBACK_KEY = 'the-hub-error-log-v1';
 const MAX_ENTRIES = 100;
-const ENDPOINT = '/__hub-error-log';
+const ENDPOINT = '/api/errors/log';
 
 function uid(): string {
   return `err-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`;

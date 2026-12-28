@@ -17,7 +17,7 @@ export default function NewInitiativeModal() {
   const [description, setDescription] = useState('');
   const [portfolio, setPortfolio] = useState(portfolios[0] ?? 'Core Transformation');
   const [workstream, setWorkstream] = useState('');
-  const [owner, setOwner] = useState(owners[0] ?? 'Ava Reynolds');
+  const [owner, setOwner] = useState(owners[0] ?? '');
   const [sponsor, setSponsor] = useState('');
   const [priority, setPriority] = useState<Priority>('high');
   const [status, setStatus] = useState<RagStatus>('on_track');

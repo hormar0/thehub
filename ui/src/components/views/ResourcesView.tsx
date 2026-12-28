@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { api } from '../../lib/api';
+import { Modal, FormField, useToast } from '../Dialog';
 import { Card, inputCls } from '../ui';
 import { cn } from '../../utils';
 
@@ -172,6 +173,8 @@ function CapacityTab() {
 }
 
 function ActualsTab() {
+  const [selOwner, setSelOwner] = useState<Record<string, string>>({});
+  const toast = useToast();
   const [act, setAct] = useState<any[]>([]);
   const [ov, setOv] = useState<any>(null);
   const [res, setRes] = useState<any[]>([]);
@@ -181,7 +184,7 @@ function ActualsTab() {
     api<any>('/resources').then(d => setRes(d.resources || [])).catch(() => {});
   }, []);
   const flagPill: Record<string, string> = { on_plan: 'bg-emerald-100 text-emerald-700', unlogged: 'bg-amber-100 text-amber-800', unplanned_burn: 'bg-violet-100 text-violet-700', over_plan: 'bg-rose-100 text-rose-700' };
-  const assign = async (g: any, rid: string) => { await api('/resources/reassign-owner', 'POST', { entity_type: g.entity_type, id: g.id, resource_id: rid }); api<any>('/resources/overview').then(setOv).catch(() => {}); };
+  const assign = async (g: any, rid: string) => { await api('/resources/reassign-owner', 'POST', { entity_type: g.entity_type, id: g.id, resource_id: rid }); api<any>('/resources/overview').then(setOv).catch(() => {}); toast.push('success', 'Owner assigned ✓'); };
   return (
     <div className="space-y-4">
       <Card className="overflow-x-auto p-0">
@@ -204,8 +207,8 @@ function ActualsTab() {
           {ov.generic_owners.slice(0, 10).map((g: any) => (
             <div key={g.entity_type + g.id} className="mb-1 flex flex-wrap items-center gap-2 border-b border-slate-100 pb-1 text-xs">
               <span className="font-semibold">{g.title}</span><span className="text-slate-400">({g.entity_type}, owner: {g.current_owner || '—'})</span>
-              <select id={'sel' + g.id} className={cn(inputCls, 'w-auto py-1 text-[11px]')}>{res.map((r: any) => <option key={r.id} value={r.id}>{r.full_name}</option>)}</select>
-              <button onClick={() => assign(g, (document.getElementById('sel' + g.id) as HTMLSelectElement).value)} className="rounded bg-navy px-2 py-1 text-[10px] font-semibold text-white">Assign</button>
+              <select value={selOwner[g.entity_type + g.id] || ''} onChange={e => setSelOwner({ ...selOwner, [g.entity_type + g.id]: e.target.value })} className={cn(inputCls, 'w-auto py-1 text-[11px]')}>{res.map((r: any) => <option key={r.id} value={r.id}>{r.full_name}</option>)}</select>
+              <button onClick={() => assign(g, selOwner[g.entity_type + g.id] || res[0]?.id)} className="rounded bg-navy px-2 py-1 text-[10px] font-semibold text-white">Assign</button>
             </div>
           ))}
         </Card>
@@ -215,6 +218,9 @@ function ActualsTab() {
 }
 
 export default function ResourcesView() {
+  const toast = useToast();
+  const [showAdd, setShowAdd] = useState(false);
+  const [newR, setNewR] = useState({ full_name: '', role_title: '', resource_type: 'internal', weekly_capacity_hours: 40 });
   const [tab, setTab] = useState('Overview');
   const [drawerId, setDrawerId] = useState<string | null>(null);
   const [list, setList] = useState<any>(null);
@@ -224,7 +230,7 @@ export default function ResourcesView() {
     const rows = (list?.resources || []).map((r: any) => [r.id, r.full_name, r.resource_type, r.role_title, r.department, r.region, r.weekly_capacity_hours, r.active_allocation_pct ?? '', (r.skills || []).map((s: any) => s.skill_name).join(';')]);
     const csv = ['id,name,type,role,department,region,capacity_h,util_pct,skills', ...rows.map((r: any) => r.map((c: any) => `"${String(c).replace(/"/g, '""')}"`).join(','))].join('\n');
     const a = document.createElement('a');
-    a.href = 'data:text/csv;charset=utf-8,' + encodeURIComponent(csv);
+    a.href = URL.createObjectURL(new Blob([csv], { type: 'text/csv;charset=utf-8' }));
     a.download = 'resources.csv'; a.click();
   };
   return (
@@ -234,7 +240,7 @@ export default function ResourcesView() {
         <span className="flex-1" />
         <button onClick={async () => { await api('/resources/import-existing', 'POST', {}); loadList(); }} className="rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-semibold text-slate-600">Import Existing</button>
         <button onClick={exportCsv} className="rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-semibold text-slate-600">Export CSV</button>
-        <button onClick={() => setTab('directory')} className="rounded-lg bg-navy px-3 py-1.5 text-xs font-semibold text-white">+ Add Resource</button>
+        <button onClick={() => setShowAdd(true)} className="rounded-lg bg-navy px-3 py-1.5 text-xs font-semibold text-white">+ Add Resource</button>
       </div>
       <div className="mb-4 flex flex-wrap gap-1">
         {['Overview', 'Directory & Skills', 'Capacity & Allocations', 'Planned vs Actuals'].map(t => (
@@ -246,6 +252,17 @@ export default function ResourcesView() {
       {tab === 'Capacity & Allocations' && <CapacityTab />}
       {tab === 'Planned vs Actuals' && <ActualsTab />}
       {drawerId && <ResourceDrawer id={drawerId} onClose={() => setDrawerId(null)} />}
+      {showAdd && (
+        <Modal title="+ Add Resource" onClose={() => setShowAdd(false)} footer={<>
+          <button onClick={() => setShowAdd(false)} className="rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-semibold text-slate-600">Cancel</button>
+          <button onClick={async () => { await api('/resources', 'POST', newR); setShowAdd(false); toast.push('success', 'Resource added ✓'); loadList(); }} className="rounded-lg bg-navy px-3 py-1.5 text-xs font-semibold text-white">Save</button>
+        </>}>
+          <FormField label="Full Name *"><input autoFocus value={newR.full_name} onChange={e => setNewR({ ...newR, full_name: e.target.value })} className={inputCls + ' w-full py-1.5 text-xs'} /></FormField>
+          <FormField label="Role Title"><input value={newR.role_title} onChange={e => setNewR({ ...newR, role_title: e.target.value })} className={inputCls + ' w-full py-1.5 text-xs'} /></FormField>
+          <FormField label="Type"><select value={newR.resource_type} onChange={e => setNewR({ ...newR, resource_type: e.target.value })} className={inputCls + ' w-full py-1.5 text-xs'}><option value="internal">Internal</option><option value="system_integrator">SI</option><option value="vendor">Vendor</option><option value="contractor">Contractor</option></select></FormField>
+          <FormField label="Weekly capacity (h)"><input type="number" value={newR.weekly_capacity_hours} onChange={e => setNewR({ ...newR, weekly_capacity_hours: +e.target.value })} className={inputCls + ' w-full py-1.5 text-xs'} /></FormField>
+        </Modal>
+      )}
     </div>
   );
 }

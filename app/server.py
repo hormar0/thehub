@@ -29,9 +29,14 @@ def log_error(db, level, source, message, detail="", device=""):
 
 
 def get_db():
-    db = sqlite3.connect(DB_PATH)
+    import os as _os
+    path = _os.environ.get("HUB_DB_PATH") or os.path.join(os.path.dirname(os.path.abspath(__file__)), "milestonehub.db")
+    db = sqlite3.connect(path, check_same_thread=False)
     db.row_factory = sqlite3.Row
     db.execute("PRAGMA foreign_keys = ON")
+    db.execute("PRAGMA journal_mode = WAL")
+    db.execute("PRAGMA synchronous = NORMAL")
+    db.execute("PRAGMA busy_timeout = 5000")
     return db
 
 
@@ -196,14 +201,16 @@ def init_db():
 
     seed_columns(db)
     # migrate program phases to the standard five on every start (existing DBs keep old rows otherwise)
-    db.executemany("INSERT OR REPLACE INTO program_phases VALUES (?,?,?,?,?)", [
+    _ph_exist = db.execute("SELECT COUNT(*) c FROM program_phases").fetchone()["c"]
+    if not _ph_exist:
+        db.executemany("INSERT OR REPLACE INTO program_phases VALUES (?,?,?,?,?)", [
         ("PH-FORMULATE", "Program Formulation", "2025-10-01", "2026-01-31", 0),
         ("PH-ORGANIZE", "Organization", "2026-02-01", "2026-05-31", 1),
         ("PH-DEPLOY", "Deployment", "2026-06-01", "2026-12-31", 2),
         ("PH-APPRAISE", "Appraisal", "2027-01-01", "2027-03-31", 3),
         ("PH-DISSOLVE", "Dissolution", "2027-04-01", "2027-06-30", 4),
     ])
-    db.execute("DELETE FROM program_phases WHERE id NOT IN ('PH-FORMULATE','PH-ORGANIZE','PH-DEPLOY','PH-APPRAISE','PH-DISSOLVE')")
+    if not _ph_exist: pass  # never delete custom phases on existing DBs
     # add charter_scope column on existing DBs
     pcols = [r[1] for r in db.execute("PRAGMA table_info(projects)")]
     if "charter_scope" not in pcols:
@@ -216,7 +223,8 @@ def init_db():
         db.execute("DROP TABLE time_entries")
         db.execute("ALTER TABLE time_entries_new RENAME TO time_entries")
     # migrate projects to the rollout/cell set on every start
-    db.executemany("INSERT OR REPLACE INTO projects (id, name, program_phase_id, sap_phase, start_date, end_date, status, light, project_type, charter_scope, description, quality, cost, time_kpi, pm, trend, program_id) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", [
+    if not db.execute("SELECT COUNT(*) c FROM projects").fetchone()["c"]:
+        db.executemany("INSERT OR REPLACE INTO projects (id, name, program_phase_id, sap_phase, start_date, end_date, status, light, project_type, charter_scope, description, quality, cost, time_kpi, pm, trend, program_id) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", [
         ('PRJ-R1', 'Factory China', 'PH-FORMULATE', 'Explore', '2026-02-01', '2026-08-31', 'active', 'green', 'rollout', '', '', 'green', 'green', 'green', '', 'stable', 'PRG-01'),
         ('PRJ-R2', 'Planning Gallin', 'PH-ORGANIZE', 'Realize', '2026-03-01', '2026-10-30', 'active', 'amber', 'rollout', '', '', 'green', 'green', 'green', '', 'stable', 'PRG-01'),
         ('PRJ-R3', 'Market Western Europe', 'PH-DEPLOY', 'Deploy', '2026-07-01', '2026-12-31', 'planned', 'green', 'rollout', '', '', 'green', 'green', 'green', '', 'stable', 'PRG-01'),
@@ -312,7 +320,7 @@ def init_db():
         db.execute("INSERT OR IGNORE INTO app_settings (key, value) VALUES (?,?)", (k, v))
     # backfill program_projects from projects.program_id
     for p in db.execute("SELECT id, COALESCE(program_id,'PRG-01') pg FROM projects"):
-        db.execute("INSERT OR IGNORE INTO program_projects (id, program_id, project_id, created_at) VALUES (?,?,?,datetime('now'))", ("PP-"+p["id"], p["pg"], p["id"]))
+        db.execute("INSERT OR IGNORE INTO program_projects (id, program_id, project_id, created_at) VALUES (?,?,?,datetime('now'))", ("PP-" + p["pg"] + "-" + p["id"], p["pg"], p["id"]))
     # link CTR-DEFAULT to all programs
     if db.execute("SELECT 1 FROM contracts WHERE id='CTR-DEFAULT'").fetchone():
         for pg in db.execute("SELECT id FROM programs"):
@@ -978,6 +986,9 @@ async function go(){const m=document.getElementById('m');m.className='';
         self._send(200, html, content_type="text/html")
 
     def _report_detail(self, db, rid, me):
+        r0 = db.execute("SELECT owner FROM time_reports WHERE id=?", (rid,)).fetchone()
+        if r0 and r0["owner"] != me["username"] and me["role"] != "admin":
+            raise PermissionError("forbidden")
         r = db.execute("SELECT r.*, COALESCE(p.name, pg.name, r.legacy_raw_label, r.project_id) AS legacy_name FROM time_reports r LEFT JOIN projects p ON p.id=r.project_id LEFT JOIN programs pg ON pg.id=r.project_id WHERE r.id=?", (rid,)).fetchone()
         if not r: return {"error": "not found"}
         r = dict(r)
@@ -1631,6 +1642,11 @@ async function go(){const m=document.getElementById('m');m.className='';
             if path == "/api/reportmode":
                 ps = db.execute("SELECT report_on FROM program_settings WHERE id=1").fetchone()
                 return self._send(200, {"report_on": ps["report_on"] if ps else "deliverables"})
+            if path == "/api/errors/log":
+                me = self._user()
+                if not me: return self._send(401, {"error": "Not logged in"})
+                log_error(db, "error", "client", body.get("message", "")[:500], (body.get("stack", "") or "")[:1000] + " | " + (body.get("url", "") or ""), me["username"])
+                db.commit(); return self._send(200, {"ok": True})
             if path == "/api/errors":
                 return self._send(200, rows(db.execute("SELECT * FROM error_log ORDER BY id DESC LIMIT 200")))
             if path == "/api/agents/export":
@@ -2110,7 +2126,7 @@ async function go(){const m=document.getElementById('m');m.className='';
                             return self._send(409, {"error": "move", "from": cur["program_id"], "to": body.get("program_id"), "project_id": pid})
                         db.execute("DELETE FROM program_projects WHERE project_id=?", (pid,))
                         moved.append(pid)
-                    db.execute("INSERT OR IGNORE INTO program_projects (id, program_id, project_id, created_at) VALUES (?,?,?,datetime('now'))", ("PP-"+pid, body.get("program_id"), pid))
+                    db.execute("INSERT OR IGNORE INTO program_projects (id, program_id, project_id, created_at) VALUES (?,?,?,datetime('now'))", ("PP-" + body.get("program_id") + "-" + pid, body.get("program_id"), pid))
                     db.execute("UPDATE projects SET program_id=? WHERE id=?", (body.get("program_id"), pid))
                 db.commit(); return self._send(200, {"ok": True, "moved": moved})
             if path.startswith("/api/timereport/") and path.endswith("/link"):
@@ -2247,7 +2263,7 @@ async function go(){const m=document.getElementById('m');m.className='';
                     if cur and cur["program_id"] != tgt:
                         db.execute("DELETE FROM program_projects WHERE project_id=?", (pid,))
                     if tgt:
-                        db.execute("INSERT OR IGNORE INTO program_projects (id, program_id, project_id, created_at) VALUES (?,?,?,datetime('now'))", ("PP-" + pid, tgt, pid))
+                        db.execute("INSERT OR IGNORE INTO program_projects (id, program_id, project_id, created_at) VALUES (?,?,?,datetime('now'))", ("PP-" + tgt + "-" + pid, tgt, pid))
                     else:
                         db.execute("DELETE FROM program_projects WHERE project_id=?", (pid,))
                     db.execute("UPDATE projects SET program_id=? WHERE id=?", (tgt or "PRG-01", pid))
@@ -2293,6 +2309,33 @@ async function go(){const m=document.getElementById('m');m.className='';
                     db.execute("INSERT OR REPLACE INTO deliverable_snapshots (id, snapshot_date, program_id, total_count, completed_count, remaining_count, unverified_count) VALUES (?,?,NULL,?,?,?,?)",
                                ("SNAP-" + date.today().isoformat(), date.today().isoformat(), tot, comp, tot - comp, 0))
                 db.commit(); return self._send(200, {"ok": True})
+            if path == "/api/deliverables/add":
+                me = self._user()
+                if not me: return self._send(401, {"error": "Not logged in"})
+                did = "DEL-" + uuid.uuid4().hex[:6].upper()
+                cols = [c for c in ("title","description","workstream_id","owner","gate_id","state","due_date","forecast_date","evidence_ref","acceptance_criterion","project_id","priority","dtype","planned_hours","kanban_order") if c in [r[1] for r in db.execute("PRAGMA table_info(deliverables)")]]
+                vals = [body.get(c, {"state": "not_started", "priority": "medium", "dtype": "task"}.get(c, "")) for c in cols]
+                vals = [float(v) if c == "planned_hours" and v not in (None, "") else v for c, v in zip(cols, vals)]
+                if "due_date" not in cols: db.execute("INSERT INTO deliverables (id, title, description, workstream_id, owner, gate_id, state, due_date, project_id) VALUES (?,?,?,?,?,?,?,?,?)", (did, body.get("title",""), body.get("description",""), body.get("workstream_id",""), body.get("owner",""), body.get("gate_id","GATE-01"), body.get("state","not_started"), body.get("due_date",""), body.get("project_id","")))
+                else: db.execute(f"INSERT INTO deliverables (id, {', '.join(cols)}) VALUES (?, {', '.join('?'*len(cols))})", [did] + vals)
+                db.commit(); return self._send(200, {"ok": True, "id": did})
+            if path == "/api/raid/add":
+                me = self._user()
+                if not me: return self._send(401, {"error": "Not logged in"})
+                rid = "RAID-" + uuid.uuid4().hex[:4].upper()
+                db.execute("INSERT INTO raid (id, type, title, description, severity, status, owner, raised_date) VALUES (?,?,?,?,?,?,?,date('now'))", (rid, body.get("type","risk"), body.get("title",""), body.get("description",""), body.get("severity","medium"), body.get("status","open"), body.get("owner","")))
+                db.commit(); return self._send(200, {"ok": True, "id": rid})
+            if path == "/api/raid/update":
+                me = self._user()
+                if not me: return self._send(401, {"error": "Not logged in"})
+                cols = [c for c in ("type","title","description","severity","status","owner") if body.get(c) is not None]
+                if cols: db.execute(f"UPDATE raid SET {', '.join(c+'=?' for c in cols)} WHERE id=?", [body.get(c) for c in cols] + [body.get("id")])
+                db.commit(); return self._send(200, {"ok": True})
+            if path == "/api/raid/delete":
+                me = self._user()
+                if not me: return self._send(401, {"error": "Not logged in"})
+                db.execute("UPDATE raid SET status='closed' WHERE id=?", (body.get("id"),))
+                db.commit(); return self._send(200, {"ok": True})
             if path == "/api/deliverables/update":
                 me = self._user()
                 if not me: return self._send(401, {"error": "Not logged in"})
@@ -2310,7 +2353,7 @@ async function go(){const m=document.getElementById('m');m.className='';
                 if not me: return self._send(401, {"error": "Not logged in"})
                 for i, cid in enumerate(body.get("ids", [])):
                     t = body.get("entity_type", "deliverable")
-                    tbl = t if t in ("deliverables", "projects") else "deliverables"
+                    tbl = {"deliverable": "deliverables", "deliverables": "deliverables", "project": "projects", "projects": "projects"}.get(t, "deliverables")
                     db.execute(f"UPDATE {tbl} SET kanban_order=? WHERE id=?", (i, cid))
                 db.commit(); return self._send(200, {"ok": True})
             if path == "/api/timereports/invoice-basis/send":

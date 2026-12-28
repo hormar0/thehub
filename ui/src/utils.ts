@@ -139,4 +139,4 @@ export function avatarColor(name: string): string {
   return AVATAR_COLORS[hash % AVATAR_COLORS.length];
 }
 
-export const CURRENT_USER = 'Ava Reynolds';
+export const CURRENT_USER = '';  // resolved at runtime from /api/me

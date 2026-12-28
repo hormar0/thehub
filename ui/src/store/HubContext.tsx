@@ -15,12 +15,10 @@ import type {
   TimeEntry,
   ViewType,
 } from '../types';
-import { buildSeed, buildSeedRisks, buildSeedTimeEntries } from '../data/seed';
 import { CURRENT_USER, initiativeProgress, nextMilestone, PRIORITY_ORDER, RAG_ORDER } from '../utils';
-import { logError } from '../lib/errorLog';
 import { api } from '../lib/api';
 
-// Hydrate initiatives from the Python backend (PR #1 API). Falls back to seed data when offline.
+// Hydrate initiatives from the Python backend API.
 async function hydrateFromBackend(): Promise<Partial<PersistedState> | null> {
   try {
     const [progs, dels, org] = await Promise.all([
@@ -48,9 +46,6 @@ async function hydrateFromBackend(): Promise<Partial<PersistedState> | null> {
   }
 }
 
-const STORAGE_KEY = 'the-hub-state-v2';
-const LEGACY_KEY = 'the-hub-state-v1';
-const STORAGE_VERSION = 2;
 
 const defaultFilters: Filters = {
   search: '',
@@ -68,62 +63,14 @@ interface PersistedState {
   timeEntries: TimeEntry[];
 }
 
-function freshState(): Omit<PersistedState, 'version'> {
-  return { initiatives: buildSeed(), risks: buildSeedRisks(), timeEntries: buildSeedTimeEntries() };
-}
 
-function migrate(raw: unknown, source: string): PersistedState | null {
-  if (Array.isArray(raw)) {
-    if (raw.length === 0) return null;
-    return { version: STORAGE_VERSION, initiatives: raw as Initiative[], ...freshStateOnlyRisksTime() };
-  }
-  if (raw && typeof raw === 'object') {
-    const p = raw as Partial<PersistedState> & { version?: number };
-    if (!Array.isArray(p.initiatives) || p.initiatives.length === 0) return null;
-    const v = typeof p.version === 'number' ? p.version : 1;
-    if (v > STORAGE_VERSION) {
-      logError('storage', `Stored state version ${v} is newer than supported ${STORAGE_VERSION} (from ${source}); falling back to seed data.`);
-      return null;
-    }
-    return {
-      version: STORAGE_VERSION,
-      initiatives: p.initiatives,
-      risks: Array.isArray(p.risks) ? p.risks : buildSeedRisks(),
-      timeEntries: Array.isArray(p.timeEntries) ? p.timeEntries : buildSeedTimeEntries(),
-    };
-  }
-  return null;
-}
 
-function freshStateOnlyRisksTime(): Pick<PersistedState, 'risks' | 'timeEntries'> {
-  return { risks: buildSeedRisks(), timeEntries: buildSeedTimeEntries() };
-}
 
-function loadPersisted(): PersistedState {
-  const fallback: PersistedState = { version: STORAGE_VERSION, ...freshState() };
-  try {
-    const raw = localStorage.getItem(STORAGE_KEY);
-    if (raw) {
-      const migrated = migrate(JSON.parse(raw), STORAGE_KEY);
-      if (migrated) return migrated;
-    }
-    const legacy = localStorage.getItem(LEGACY_KEY);
-    if (legacy) {
-      const migrated = migrate(JSON.parse(legacy), LEGACY_KEY);
-      if (migrated) return migrated;
-    }
-  } catch (err) {
-    logError('storage', `Failed to read persisted state: ${err instanceof Error ? err.message : String(err)}`, err instanceof Error ? err.stack : undefined);
-  }
-  return fallback;
-}
-
-const persisted = loadPersisted();
 
 const initialState: HubState = {
-  initiatives: persisted.initiatives,
-  risks: persisted.risks,
-  timeEntries: persisted.timeEntries,
+  initiatives: [],
+  risks: [],
+  timeEntries: [],
   selectedId: null,
   view: 'home',
   savedView: 'all',
@@ -351,19 +298,6 @@ export function HubProvider({ children }: { children: React.ReactNode }) {
     }).catch(() => {});
   }, []);
 
-  useEffect(() => {
-    try {
-      const persisted: PersistedState = {
-        version: STORAGE_VERSION,
-        initiatives: state.initiatives,
-        risks: state.risks,
-        timeEntries: state.timeEntries,
-      };
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(persisted));
-    } catch (err) {
-      logError('storage', `Failed to persist state: ${err instanceof Error ? err.message : String(err)}`, err instanceof Error ? err.stack : undefined);
-    }
-  }, [state.initiatives, state.risks, state.timeEntries]);
 
   const value = useMemo<HubContextValue>(() => {
     const lobbyBase = applyFilters(state.initiatives, state.savedView, {

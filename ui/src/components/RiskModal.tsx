@@ -12,7 +12,7 @@ export default function RiskModal() {
   const [initiativeId, setInitiativeId] = useState<string>('none');
   const [severity, setSeverity] = useState<Priority>('high');
   const [status, setStatus] = useState<RiskStatus>('open');
-  const [owner, setOwner] = useState(state.initiatives[0]?.owner ?? 'Ava Reynolds');
+  const [owner, setOwner] = useState(state.initiatives[0]?.owner ?? '');
   const [mitigation, setMitigation] = useState('');
   const [reviewDate, setReviewDate] = useState(daysFromNow(7));
 

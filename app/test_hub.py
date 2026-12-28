@@ -1,10 +1,12 @@
 """Exact test routine for The Hub. Run: python3 test_hub.py  (server must NOT be running; it starts its own on :8099)"""
-import json, os, subprocess, sys, time, urllib.request, urllib.error, signal
+import json, os, subprocess, sys, time, urllib.request, urllib.error, tempfile
+import signal
+os.environ["HUB_DB_PATH"] = os.path.join(tempfile.mkdtemp(), "test.db")
 
 PORT = 8099
 BASE = f"http://127.0.0.1:{PORT}"
 os.chdir(os.path.dirname(os.path.abspath(__file__)))
-if os.path.exists("milestonehub.db"): os.remove("milestonehub.db")
+
 proc = subprocess.Popen([sys.executable, "server.py"], env={**os.environ, "PORT": str(PORT)},
                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 time.sleep(5)
@@ -163,7 +165,7 @@ try:
     s, lg = call("/login", {"username": "mokafor", "password": "hub123"})
     chk("pbkdf2 login upgrade", s == 200)
     import sqlite3 as _s3
-    _d = _s3.connect("milestonehub.db")
+    _d = _s3.connect(os.environ["HUB_DB_PATH"])
     chk("password stored hashed", _d.execute("SELECT password FROM users WHERE username='mokafor'").fetchone()[0].startswith("pbkdf2$"))
     _d.close()
     s, ts = call("/timereports?supplier_entity=SupplierA", tok=tok)
@@ -213,7 +215,7 @@ try:
     with urllib.request.urlopen(BASE + '/reset?token=' + tok2) as r: chk('/reset page 200', r.status == 200)
 finally:
     proc.send_signal(signal.SIGTERM)
-    if os.path.exists("milestonehub.db"): os.remove("milestonehub.db")
+    
 
 fails = [n for n, c in results if not c]
 print(f"\nTOTAL {len(results)}  FAILS {len(fails)}  {fails}")
