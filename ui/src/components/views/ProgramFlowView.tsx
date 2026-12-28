@@ -3,6 +3,7 @@ import { api, ApiError } from '../../lib/api';
 import { inputCls } from '../ui';
 import { cn } from '../../utils';
 import { Modal, ConfirmDialog, useToast } from '../Dialog';
+import { useHub } from '../../store/HubContext';
 import { KanbanBoard, KanbanColumn, KanbanCard, SetupFlowStepper, LineageRibbon } from '../kanban/Kanban';
 import CopyChartButton from '../CopyChartButton';
 import { useRef } from 'react';
@@ -12,6 +13,7 @@ const PHASE_COLS = (phases: any[]) => phases.map((p: any) => p.id);
 
 export default function ProgramFlowView() {
   const toast = useToast();
+  const { dispatch } = useHub();
   const [mode, setMode] = useState<'phases' | 'deliverables'>('phases');
   const [d, setD] = useState<any>(null);
   const [setup, setSetup] = useState<any>(null);
@@ -107,7 +109,7 @@ export default function ProgramFlowView() {
                   <KanbanCard key={c.id} cardId={c.id} rag={c.calculated_rag} title={`${c.id} · ${c.title}`} sub={c.owner || c.sap_phase || ''}
                     meta={<div className="flex flex-wrap gap-1">{c.is_generic_owner && <span className="rounded bg-amber-100 px-1 text-[9px] font-bold text-amber-700">Generic owner</span>}{c.is_unverified && <span className="rounded bg-amber-100 px-1 text-[9px] font-bold text-amber-700">Unverified</span>}{c.target_date && <span className="text-[9px] tabular text-slate-400">{c.target_date}</span>}</div>}
                     onMoveTargets={cols.filter((x: string) => x !== col)} onMove={(t) => move(c, t)}
-                    onClick={() => setSelChain([{ label: c.program_name || 'Program' }, { label: c.project_id || c.id }, { label: c.title }])} />
+                    onClick={() => mode === 'phases' ? dispatch({ type: 'openProject', projectId: c.id }) : setSelChain([{ label: c.program_name || 'Program' }, { label: c.project_id || c.id }, { label: c.title }])} />
                 ))}
               </KanbanColumn>
             </div>

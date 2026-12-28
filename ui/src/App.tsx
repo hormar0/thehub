@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { useHub } from './store/HubContext';
-import { getToken } from './lib/api';
+import { api, getToken } from './lib/api';
 import Sidebar from './components/Sidebar';
 import Login from './components/Login';
 import { ToastProvider } from './components/Dialog';
@@ -21,6 +21,7 @@ import ProgramFlowView from './components/views/ProgramFlowView';
 import TimeView from './components/views/TimeView';
 import ResourcesView from './components/views/ResourcesView';
 import StatusReportsView from './components/views/StatusReportsView';
+import ProjectDashboardView from './components/views/ProjectDashboardView';
 import InitiativeDrawer from './components/InitiativeDrawer';
 import NewInitiativeModal from './components/NewInitiativeModal';
 import RiskModal from './components/RiskModal';
@@ -37,6 +38,7 @@ export default function App() {
   const { state } = useHub();
   const [authed, setAuthed] = useState(!!getToken());
   const { dispatch } = useHub();
+  useEffect(() => { api<any>('/me').then((m: any) => dispatch({ type: 'setMe', me: m })).catch(() => {}); }, []);
   if (!authed) return <Login onLogin={() => { dispatch({ type: 'setView', view: 'home' }); setAuthed(true); }} />;
   const isPortfolioView = PORTFOLIO_VIEWS.has(state.view);
 
@@ -62,6 +64,7 @@ export default function App() {
             {state.view === 'time' && <TimeView />}
             {state.view === 'resources' && <ResourcesView />}
             {state.view === 'status_reports' && <StatusReportsView />}
+            {state.view === 'project_dashboard' && <ProjectDashboardView projectId={state.activeProjectId} />}
             {state.view === 'home' && <ProgramDashboard />}
             {state.view === 'program' && <ProgramFlowView />}
             {state.view === 'projects' && <ProjectsView />}

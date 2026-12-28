@@ -86,6 +86,23 @@ def verify_pw(pw, stored):
         except Exception: return False
     return stored == pw  # legacy plaintext
 
+USER_TYPE_DEFAULTS = {
+    "admin": {"can_time_report": 1, "can_approve_time": 1, "can_expenses": 1, "can_manage_contracts": 1, "can_manage_customers": 1, "can_edit_work": 1},
+    "program_manager": {"can_time_report": 1, "can_approve_time": 1, "can_expenses": 1, "can_manage_contracts": 1, "can_manage_customers": 1, "can_edit_work": 1},
+    "consultant": {"can_time_report": 1, "can_approve_time": 0, "can_expenses": 1, "can_manage_contracts": 0, "can_manage_customers": 0, "can_edit_work": 1},
+    "client_stakeholder": {"can_time_report": 0, "can_approve_time": 1, "can_expenses": 0, "can_manage_contracts": 0, "can_manage_customers": 0, "can_edit_work": 0},
+    "viewer": {"can_time_report": 0, "can_approve_time": 0, "can_expenses": 0, "can_manage_contracts": 0, "can_manage_customers": 0, "can_edit_work": 0},
+}
+PERM_KEYS = ("can_time_report", "can_approve_time", "can_expenses", "can_manage_contracts", "can_manage_customers", "can_edit_work")
+
+def _perms(u):
+    return {k: bool(u[k]) if k in u.keys() else bool(USER_TYPE_DEFAULTS.get(u["user_type"] if "user_type" in u.keys() else "consultant", {}).get(k, 0)) for k in PERM_KEYS}
+
+def _require(me, key, msg="not permitted"):
+    if me["role"] == "admin" or (key in me and me[key]):
+        return None
+    return {"error": msg}
+
 GENERIC_OWNERS = {"", "team", "tbc", "tbd", "unassigned", "workstream", "all", "n/a", "na"}
 
 def _bdays(d1, d2):
@@ -274,6 +291,12 @@ def init_db():
         if c not in [r[1] for r in db.execute(f"PRAGMA table_info({t})")]: db.execute(ddl)
     for t, c, ddl in [("contracts","contract_role","ALTER TABLE contracts ADD COLUMN contract_role TEXT NOT NULL DEFAULT ''"),("contracts","billing_email","ALTER TABLE contracts ADD COLUMN billing_email TEXT NOT NULL DEFAULT ''"),("time_reports","invoiced_at","ALTER TABLE time_reports ADD COLUMN invoiced_at TEXT"),("time_reports","paid_at","ALTER TABLE time_reports ADD COLUMN paid_at TEXT"),("time_reports","invoice_basis_ref","ALTER TABLE time_reports ADD COLUMN invoice_basis_ref TEXT"),("time_reports","invoice_basis_sent_at","ALTER TABLE time_reports ADD COLUMN invoice_basis_sent_at TEXT"),("time_reports","invoice_basis_sent_to","ALTER TABLE time_reports ADD COLUMN invoice_basis_sent_to TEXT")]:
         if c not in [r[1] for r in db.execute(f"PRAGMA table_info({t})")]: db.execute(ddl)
+    for c, ddl in [("user_type","ALTER TABLE users ADD COLUMN user_type TEXT NOT NULL DEFAULT 'consultant'"),("can_time_report","ALTER TABLE users ADD COLUMN can_time_report INTEGER NOT NULL DEFAULT 1"),("can_approve_time","ALTER TABLE users ADD COLUMN can_approve_time INTEGER NOT NULL DEFAULT 0"),("can_expenses","ALTER TABLE users ADD COLUMN can_expenses INTEGER NOT NULL DEFAULT 1"),("can_manage_contracts","ALTER TABLE users ADD COLUMN can_manage_contracts INTEGER NOT NULL DEFAULT 0"),("can_manage_customers","ALTER TABLE users ADD COLUMN can_manage_customers INTEGER NOT NULL DEFAULT 0"),("can_edit_work","ALTER TABLE users ADD COLUMN can_edit_work INTEGER NOT NULL DEFAULT 1")]:
+        if c not in [r[1] for r in db.execute("PRAGMA table_info(users)")]: db.execute(ddl)
+    db.execute("UPDATE users SET user_type='admin', can_time_report=1, can_approve_time=1, can_expenses=1, can_manage_contracts=1, can_manage_customers=1, can_edit_work=1 WHERE role='admin'")
+    db.execute("UPDATE users SET role='admin' WHERE user_type='admin'")
+    for c, ddl in [("legal_name","ALTER TABLE customers ADD COLUMN legal_name TEXT NOT NULL DEFAULT ''"),("country_code","ALTER TABLE customers ADD COLUMN country_code TEXT NOT NULL DEFAULT ''"),("city","ALTER TABLE customers ADD COLUMN city TEXT NOT NULL DEFAULT ''"),("postal_code","ALTER TABLE customers ADD COLUMN postal_code TEXT NOT NULL DEFAULT ''"),("address","ALTER TABLE customers ADD COLUMN address TEXT NOT NULL DEFAULT ''"),("org_number","ALTER TABLE customers ADD COLUMN org_number TEXT NOT NULL DEFAULT ''"),("lei","ALTER TABLE customers ADD COLUMN lei TEXT NOT NULL DEFAULT ''"),("website","ALTER TABLE customers ADD COLUMN website TEXT NOT NULL DEFAULT ''"),("logo_url","ALTER TABLE customers ADD COLUMN logo_url TEXT NOT NULL DEFAULT ''"),("summary","ALTER TABLE customers ADD COLUMN summary TEXT NOT NULL DEFAULT ''"),("enrichment_sources","ALTER TABLE customers ADD COLUMN enrichment_sources TEXT NOT NULL DEFAULT ''"),("enriched_at","ALTER TABLE customers ADD COLUMN enriched_at TEXT")]:
+        if c not in [r[1] for r in db.execute("PRAGMA table_info(customers)")]: db.execute(ddl)
     # --- v10 rework: contracts / mappings / time report links (idempotent) ---
     def _cols(t): return [r[1] for r in db.execute(f"PRAGMA table_info({t})")]
     for c, ddl in [("code","ALTER TABLE programs ADD COLUMN code TEXT"),
@@ -466,6 +489,79 @@ def mrf_compute(db, gate_id, stale_days=7):
 
 
 
+
+
+import urllib.request as _urlreq
+UA = {"User-Agent": "TheHub/1.1 (MilestoneHub; contact@thehub.local)"}
+def _fetch_json(url, timeout=6):
+    try:
+        req = _urlreq.Request(url, headers=UA)
+        with _urlreq.urlopen(req, timeout=timeout) as r:
+            return json.loads(r.read().decode()[:500000])
+    except Exception:
+        return None
+
+def enrich_customer_from_web(name, country="", country_code=""):
+    import urllib.parse as _up
+    enc = _up.quote(name or "")
+    out = {"found": False, "enriched": {}, "candidates": [], "sources": [], "warning": ""}
+    # GLEIF LEI records
+    cc = (country_code or "").upper()
+    for q in (f"filter[entity.legalName]={enc}", f"filter[fulltext]={enc}"):
+        url = f"https://api.gleif.org/api/v1/lei-records?{q}&page[size]=5"
+        if cc: url += f"&filter[entity.legalAddress.country]={cc}"
+        data = _fetch_json(url)
+        if data and data.get("data"):
+            for rec in data["data"][:5]:
+                a = rec.get("attributes", {}); ent = a.get("entity", {}); la = ent.get("legalAddress", {}); hq = ent.get("headquartersAddress", {})
+                cand = {"legal_name": ent.get("legalName", name), "lei": a.get("lei", ""), "org_number": (ent.get("registeredAs") or {}).get("id", "") if ent.get("registeredAs") else "",
+                        "address": ", ".join(la.get("addressLines", [])) or ", ".join(hq.get("addressLines", [])), "city": la.get("city") or hq.get("city", ""), "postal_code": la.get("postalCode", ""), "country_code": la.get("country", cc), "status": a.get("status", "")}
+                out["candidates"].append(cand)
+            if out["candidates"]:
+                best = out["candidates"][0]
+                out["enriched"] = best; out["found"] = True; out["sources"].append("GLEIF")
+            break
+    # Wikidata
+    wd = _fetch_json(f"https://www.wikidata.org/w/api.php?action=wbsearchentities&search={enc}&language=en&format=json&limit=5")
+    if wd and wd.get("search"):
+        qid = None
+        for r in wd["search"]:
+            if any(w in (r.get("description") or "").lower() for w in ("company", "corporation", "enterprise", "manufacturer", "retailer", "bank", country.lower() if country else "zzzz")):
+                qid = r["id"]; break
+        if not qid: qid = wd["search"][0]["id"]
+        ent = _fetch_json(f"https://www.wikidata.org/w/api.php?action=wbgetentities&ids={qid}&props=claims%7Cdescriptions%7Csitelinks&format=json&languages=en")
+        if ent and qid in ent.get("entities", {}):
+            e = ent["entities"][qid]; claims = e.get("claims", {})
+            def pval(pid):
+                try: return claims[pid][0]["mainsnak"]["datavalue"]["value"]
+                except Exception: return None
+            def label(q):
+                if not q: return ""
+                d = _fetch_json(f"https://www.wikidata.org/w/api.php?action=wbgetentities&ids={q}&props=labels&languages=en&format=json")
+                try: return d["entities"][q]["labels"]["en"]["value"]
+                except Exception: return ""
+            e2 = out["enriched"]
+            e2["website"] = e2.get("website") or (pval("P856") or "")
+            e2["industry"] = e2.get("industry") or label(pval("P452"))
+            e2["city"] = e2.get("city") or label(pval("P159"))
+            e2["summary"] = (e.get("descriptions", {}).get("en", {}) or {}).get("value", "")
+            site = (e.get("sitelinks", {}).get("enwiki", {}) or {}).get("title", "")
+            if site:
+                summ = _fetch_json(f"https://en.wikipedia.org/api/rest_v1/page/summary/{_up.quote(site)}", timeout=5)
+                if summ:
+                    e2["summary"] = e2.get("summary") or (summ.get("extract", "")[:400])
+                    if summ.get("thumbnail", {}).get("source"): e2["logo_url"] = summ["thumbnail"]["source"]
+            if e2.get("website") or e2.get("summary"): out["sources"].append("Wikidata")
+            if any(e2.values()): out["found"] = True
+            out["sources"] = list(dict.fromkeys(out["sources"] + ["Wikipedia"] if site else out["sources"]))
+    # code generation
+    e2 = out["enriched"]
+    if e2 and not e2.get("code"):
+        import re as _re
+        base = _re.sub(r"[^A-Za-z0-9]", "", (name or "X").upper())[:5] or "CUST"
+        e2["code"] = f"{base}-{cc or 'XX'}"
+    if not out["found"]: out["warning"] = "No public record found — you can save manually."
+    return out
 
 def _compute_project_hub_rag(db, project_id):
     p = db.execute("SELECT * FROM projects WHERE id=?", (project_id,)).fetchone()
@@ -1068,7 +1164,7 @@ async function go(){const m=document.getElementById('m');m.className='';
         if not tok: return None
         d = get_db()
         try:
-            return d.execute("SELECT u.username, u.name, u.role FROM sessions s JOIN users u ON u.username=s.username WHERE s.token=?", (tok,)).fetchone()
+            return d.execute("SELECT u.* FROM sessions s JOIN users u ON u.username=s.username WHERE s.token=?", (tok,)).fetchone()
         finally:
             d.close()
 
@@ -1106,6 +1202,41 @@ async function go(){const m=document.getElementById('m');m.className='';
 
     def _do_get(self, path, db):
         try:
+            if path.startswith("/api/projects/") and path.endswith("/dashboard"):
+                me = self._user()
+                if not me: return self._send(401, {"error": "Not logged in"})
+                pid = path.split("/api/projects/")[-1].split("/")[0]
+                p = db.execute("SELECT p.*, ph.name AS phase_name FROM projects p LEFT JOIN program_phases ph ON ph.id=p.program_phase_id WHERE p.id=?", (pid,)).fetchone()
+                if not p: return self._send(404, {"error": "project not found"})
+                p = dict(p)
+                prog = db.execute("SELECT * FROM programs WHERE id=?", (p.get("program_id") or "",)).fetchone()
+                prog = dict(prog) if prog else None
+                cust = None
+                if prog and prog.get("customer_id"): cust = db.execute("SELECT * FROM customers WHERE id=?", (prog["customer_id"],)).fetchone()
+                if not cust and prog and prog.get("customer"): cust = db.execute("SELECT * FROM customers WHERE name=?", (prog["customer"],)).fetchone()
+                rag = _compute_project_hub_rag(db, pid)
+                dels = rows(db.execute("SELECT * FROM deliverables WHERE project_id=? ORDER BY due_date", (pid,)))
+                done = ("completed", "accepted", "approved", "verified")
+                today = date.today().isoformat()
+                comp = sum(1 for d in dels if d["state"] in done)
+                delayed = sum(1 for d in dels if d["state"] not in done and d.get("due_date") and d["due_date"] < today)
+                raid = rows(db.execute("SELECT * FROM raid WHERE status NOT IN ('closed','mitigated','resolved') AND (title LIKE ? OR description LIKE ?)", (f"%{pid}%", f"%{pid}%")))
+                crit = sum(1 for r in raid if r["severity"] in ("very_high", "critical"))
+                gates = rows(db.execute("SELECT DISTINCT g.* FROM gates g JOIN deliverables d ON d.gate_id=g.id WHERE d.project_id=?", (pid,)))
+                sap = rows(db.execute("SELECT * FROM project_sap_phases WHERE project_id=? ORDER BY start_date", (pid,))) if any(r[0] == "project_sap_phases" for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")) else []
+                wbs = rows(db.execute("SELECT * FROM wbs WHERE project_id=? ORDER BY code", (pid,))) if any(r[0] == "wbs" for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")) else []
+                wsr = rows(db.execute("SELECT * FROM weekly_status_reports WHERE project_id=? ORDER BY iso_year DESC, iso_week DESC LIMIT 4", (pid,))) if any(r[0] == "weekly_status_reports" for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")) else []
+                actual = db.execute("SELECT COALESCE(SUM(hours),0) h FROM time_entries WHERE project_id=?", (pid,)).fetchone()["h"]
+                hbm = []
+                for r in db.execute("SELECT substr(day,1,7) m, SUM(hours) h FROM time_entries WHERE project_id=? AND day!='' GROUP BY m ORDER BY m", (pid,)):
+                    hbm.append({"label": r["m"], "hours": r["h"]})
+                return self._send(200, {"project": p, "program": dict(prog) if prog else None, "customer": dict(cust) if cust else None,
+                    "calculated_rag": rag["rag"], "hub_rag_reason": rag["reason"],
+                    "kpis": {"total_deliverables": len(dels), "completed_deliverables": comp, "progress_pct": round(comp / len(dels) * 100) if dels else 0, "delayed_deliverables": delayed,
+                              "open_risks": len(raid), "critical_risks": crit, "gates_touched": len(gates),
+                              "planned_hours": p.get("planned_hours") or 0, "actual_hours": actual, "hours_variance": round(actual - (p.get("planned_hours") or 0), 1)},
+                    "sap_phases": sap, "deliverables": dels, "gates": gates, "raid": raid, "wbs": wbs,
+                    "recent_status_reports": wsr, "hours_by_month": hbm})
             if path == "/api/menu-config":
                 me = self._user()
                 if not me: return self._send(401, {"error": "Not logged in"})
@@ -1113,12 +1244,16 @@ async function go(){const m=document.getElementById('m');m.className='';
                 try: items = json.loads(cfg["value"]) if cfg else []
                 except Exception: items = []
                 if not items:
-                    items = json.loads(db.execute("SELECT value FROM app_settings WHERE key='sidebar_menu_config'").fetchone()["value"])
+                    row = db.execute("SELECT value FROM app_settings WHERE key='sidebar_menu_config'").fetchone()
+                    items = json.loads(row["value"]) if row else []
                 known = {r[0] for r in db.execute("SELECT name FROM app_modules")}
                 for it in items: it["module_enabled"] = it["id"] not in known or bool(db.execute("SELECT enabled FROM app_modules WHERE name=?", (it["id"],)).fetchone())
                 is_admin = me["role"] == "admin"
                 eff = [it for it in sorted(items, key=lambda x: x.get("position", 0)) if it.get("visible", True) and not it.get("admin_only") or (is_admin and it.get("visible", True))]
                 eff = [it for it in sorted(items, key=lambda x: x.get("position", 0)) if it.get("visible", True) and (not it.get("admin_only") or is_admin)]
+                pm = _perms(me)
+                if not (pm["can_time_report"] or pm["can_approve_time"]): eff = [it for it in eff if it["id"] != "time"]
+                if not pm["can_expenses"]: eff = [it for it in eff if it["id"] != "expenses"]
                 return self._send(200, {"items": eff, "all_items": items if is_admin else [], "is_admin": is_admin})
             if path == "/api/status-reports":
                 me = self._user()
@@ -1312,7 +1447,7 @@ async function go(){const m=document.getElementById('m');m.className='';
             if path == "/api/me":
                 u = self._user()
                 if not u: return self._send(401, {"error": "Not logged in"})
-                return self._send(200, {"username": u["username"], "name": u["name"], "role": u["role"]})
+                return self._send(200, {"permissions": _perms(u), "username": u["username"], "name": u["name"], "role": u["role"], "user_type": u["user_type"] if "user_type" in u.keys() else "consultant", "labels": u["labels"] if "labels" in u.keys() else ""})
             if path == "/api/customers":
                 me = self._user()
                 if not me: return self._send(401, {"error": "Not logged in"})
@@ -1724,7 +1859,7 @@ async function go(){const m=document.getElementById('m');m.className='';
                 rps = db.execute("SELECT report_on FROM program_settings WHERE id=1").fetchone()
                 return self._send(200, {"phases": phases, "projects": projects, "doc_repo": dict(repo) if repo else None, "program_light": ps["light"] if ps else "green", "report_on": rps["report_on"] if rps else "deliverables"})
             if path == "/api/users":
-                return self._send(200, rows(db.execute("SELECT u.username, u.name, u.email, u.phone, u.project_id, u.skills, u.role, u.labels, p.name AS project_name FROM users u LEFT JOIN projects p ON p.id = u.project_id ORDER BY u.username")))
+                return self._send(200, rows(db.execute("SELECT u.username, u.name, u.email, u.phone, u.project_id, u.skills, u.role, u.labels, u.user_type, u.can_time_report, u.can_approve_time, u.can_expenses, u.can_manage_contracts, u.can_manage_customers, u.can_edit_work, p.name AS project_name FROM users u LEFT JOIN projects p ON p.id = u.project_id ORDER BY u.username")))
             if path == "/api/roadmap":
                 return self._send(200, {
                     "workstreams": rows(db.execute("SELECT * FROM workstreams ORDER BY id")),
@@ -2076,18 +2211,21 @@ async function go(){const m=document.getElementById('m');m.className='';
                     return self._send(400, {"error": "username required"})
                 if db.execute("SELECT username FROM users WHERE username=?", (un,)).fetchone():
                     return self._send(400, {"error": "username taken"})
-                db.execute("INSERT INTO users VALUES (?,?,?,?,?,?)", (un, body.get("name"), body.get("email", ""), body.get("phone", ""), body.get("project_id", ""), body.get("skills", "")))
+                ut = body.get("user_type", "consultant")
+                d = USER_TYPE_DEFAULTS.get(ut, USER_TYPE_DEFAULTS["consultant"])
+                db.execute("INSERT INTO users (username, name, email, phone, project_id, skills, password, role, user_type, labels, can_time_report, can_approve_time, can_expenses, can_manage_contracts, can_manage_customers, can_edit_work) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                           (un, body.get("name"), body.get("email", ""), body.get("phone", ""), body.get("project_id", ""), body.get("skills", ""), hash_pw(body.get("password", "hub123")), "admin" if ut == "admin" else "user", ut, body.get("labels", ""), body.get("can_time_report", d["can_time_report"]), body.get("can_approve_time", d["can_approve_time"]), body.get("can_expenses", d["can_expenses"]), body.get("can_manage_contracts", d["can_manage_contracts"]), body.get("can_manage_customers", d["can_manage_customers"]), body.get("can_edit_work", d["can_edit_work"])))
                 db.commit()
                 return self._send(200, {"ok": True, "username": un})
             if path == "/api/users/update":
                 me0 = self._user()
                 if not me0: return self._send(401, {"error": "Not logged in"})
-                if body.get("role") and me0["role"] != "admin": return self._send(403, {"error": "only admin can change roles"})
+                if (body.get("role") or body.get("user_type") or any(k in body for k in PERM_KEYS)) and me0["role"] != "admin": return self._send(403, {"error": "only admin can change roles/types/permissions"})
                 if body.get("role") and body.get("role") not in ("admin", "user"): return self._send(400, {"error": "invalid role"})
                 un = body.get("username")
                 if not db.execute("SELECT username FROM users WHERE username=?", (un,)).fetchone():
                     return self._send(404, {"error": "user not found"})
-                cols = [c for c in ("name","email","phone","project_id","skills","role","labels") if c in [r[1] for r in db.execute("PRAGMA table_info(users)")] and body.get(c) is not None]
+                cols = [c for c in ("name","email","phone","project_id","skills","role","labels","user_type","can_time_report","can_approve_time","can_expenses","can_manage_contracts","can_manage_customers","can_edit_work") if c in [r[1] for r in db.execute("PRAGMA table_info(users)")] and body.get(c) is not None]
                 if cols:
                     db.execute(f"UPDATE users SET {', '.join(c+'=?' for c in cols)} WHERE username=?", [body.get(c) for c in cols] + [un])
                 db.commit()
@@ -2207,6 +2345,7 @@ async function go(){const m=document.getElementById('m');m.className='';
             if path == "/api/contracts":
                 me = self._user()
                 if not me: return self._send(401, {"error": "Not logged in"})
+                if not (me["can_manage_contracts"] if "can_manage_contracts" in me.keys() else 0) and me["role"] != "admin": return self._send(403, {"error": "Contract management not enabled for your user type"})
                 cid = body.get("id") or ("CTR-" + uuid.uuid4().hex[:6].upper())
                 exists = db.execute("SELECT id FROM contracts WHERE id=?", (cid,)).fetchone()
                 cols = "name, supplier_contract_id, client_name, supplier_entity, start_date, end_date, currency, total_budget, opening_remaining_budget, default_hourly_rate, default_task_label, default_period_hours, overtime_rate, standby_rate, travel_rate, worker_name, worker_email, worker_phone, worker_color, client_contact_name, client_contact_email, client_contact_phone, client_contact_color, supplier_contact_name, supplier_contact_email, supplier_contact_phone, supplier_contact_color, time_reporter_name, time_reporter_email, time_reporter_phone, time_reporter_color, time_reporter_same_as_worker, notice_text, allow_pdf_attachment, status, is_default"
@@ -2269,8 +2408,16 @@ async function go(){const m=document.getElementById('m');m.className='';
             if path == "/api/customers":
                 me = self._user()
                 if not me: return self._send(401, {"error": "Not logged in"})
+                if not (me["can_manage_customers"] if "can_manage_customers" in me.keys() else 0) and me["role"] != "admin": return self._send(403, {"error": "Customer management not enabled for your user type"})
                 cid = body.get("id") or ("CUST-" + uuid.uuid4().hex[:6].upper())
-                cols = "name, code, industry, country, primary_contact_name, primary_contact_email, status, notes"
+                if not body.get("id") and body.get("auto_enrich") and body.get("name"):
+                    r = enrich_customer_from_web(body.get("name", ""), body.get("country", ""), body.get("country_code", ""))
+                    e = r["enriched"]
+                    for k, v in e.items():
+                        if v and not body.get(k): body[k] = v
+                    body["enrichment_sources"] = json.dumps(r["sources"])
+                    body["enriched_at"] = datetime.now(timezone.utc).isoformat()
+                cols = "name, legal_name, code, country, country_code, city, postal_code, address, org_number, lei, industry, website, logo_url, summary, primary_contact_name, primary_contact_email, enrichment_sources, enriched_at, status, notes"
                 vals = [body.get(c) if body.get(c) not in (None, "") else ("active" if c == "status" else "") for c in cols.split(", ")]
                 if db.execute("SELECT 1 FROM customers WHERE id=?", (cid,)).fetchone():
                     old = db.execute("SELECT name FROM customers WHERE id=?", (cid,)).fetchone()["name"]
@@ -2358,6 +2505,25 @@ async function go(){const m=document.getElementById('m');m.className='';
                 if r["status"] == "saved" and me["role"] != "admin": return self._send(403, {"error": "only admin can delete saved reports"})
                 db.execute("DELETE FROM weekly_status_reports WHERE id=?", (body.get("id"),))
                 db.commit(); return self._send(200, {"ok": True})
+            if path == "/api/customers/enrich":
+                me = self._user()
+                if not me: return self._send(401, {"error": "Not logged in"})
+                if not ((me["can_manage_customers"] if "can_manage_customers" in me.keys() else 0) or me["role"] == "admin"): return self._send(403, {"error": "Customer management not enabled"})
+                return self._send(200, enrich_customer_from_web(body.get("name", ""), body.get("country", ""), body.get("country_code", "")))
+            if path.endswith("/refresh") and path.startswith("/api/customers/"):
+                me = self._user()
+                if not me: return self._send(401, {"error": "Not logged in"})
+                if not ((me["can_manage_customers"] if "can_manage_customers" in me.keys() else 0) or me["role"] == "admin"): return self._send(403, {"error": "Customer management not enabled"})
+                cid = path.split("/api/customers/")[-1].split("/")[0]
+                cu = db.execute("SELECT * FROM customers WHERE id=?", (cid,)).fetchone()
+                if not cu: return self._send(404, {"error": "not found"})
+                r = enrich_customer_from_web(cu["name"], cu["country"], cu["country_code"])
+                e = r["enriched"]
+                if e:
+                    db.execute("UPDATE customers SET legal_name=COALESCE(NULLIF(?, ''), legal_name), lei=COALESCE(NULLIF(?, ''), lei), org_number=COALESCE(NULLIF(?, ''), org_number), address=COALESCE(NULLIF(?, ''), address), city=COALESCE(NULLIF(?, ''), city), postal_code=COALESCE(NULLIF(?, ''), postal_code), industry=COALESCE(NULLIF(?, ''), industry), website=COALESCE(NULLIF(?, ''), website), logo_url=COALESCE(NULLIF(?, ''), logo_url), summary=COALESCE(NULLIF(?, ''), summary), enrichment_sources=?, enriched_at=datetime('now'), updated_at=datetime('now') WHERE id=?",
+                               (e.get("legal_name", ""), e.get("lei", ""), e.get("org_number", ""), e.get("address", ""), e.get("city", ""), e.get("postal_code", ""), e.get("industry", ""), e.get("website", ""), e.get("logo_url", ""), e.get("summary", ""), json.dumps(r["sources"]), cid))
+                    db.commit()
+                return self._send(200, r)
             if path == "/api/resources/import-existing":
                 me = self._user()
                 if not me: return self._send(401, {"error": "Not logged in"})
@@ -2589,6 +2755,7 @@ async function go(){const m=document.getElementById('m');m.className='';
             if path == "/api/timereports/add":
                 me = self._user()
                 if not me: return self._send(401, {"error": "Not logged in"})
+                if not (me["can_time_report"] if "can_time_report" in me.keys() else 1) and me["role"] != "admin": return self._send(403, {"error": "Time reporting is not enabled for your user type"})
                 pg, cid = body.get("program_id"), body.get("contract_id")
                 if not pg or not cid: return self._send(400, {"error": "program_id and contract_id are required"})
                 if not db.execute("SELECT 1 FROM program_contracts WHERE program_id=? AND contract_id=?", (pg, cid)).fetchone():
@@ -2650,6 +2817,9 @@ async function go(){const m=document.getElementById('m');m.className='';
                 db.execute("DELETE FROM decisions WHERE id=?", (body.get("id"),))
                 db.commit(); return self._send(200, {"ok": True})
             if path == "/api/timereport/add":
+                me = self._user()
+                if not me: return self._send(401, {"error": "Not logged in"})
+                if not (me["can_time_report"] if "can_time_report" in me.keys() else 1) and me["role"] != "admin": return self._send(403, {"error": "Time reporting is not enabled for your user type"})
                 tid = 'TE-' + uuid.uuid4().hex[:8].upper()
                 day = body.get("day") or ""
                 week = body.get("week") or ""

@@ -1,7 +1,7 @@
 import React, { createContext, useContext, useEffect, useMemo, useReducer } from 'react';
 import type {
   Filters,
-  HubState,
+  HubState, Me,
   Initiative,
   Milestone,
   Priority,
@@ -67,7 +67,7 @@ interface PersistedState {
 
 
 
-const initialState: HubState = {
+const initialState: HubState = { me: null, activeProjectId: null, previousView: 'home',
   initiatives: [],
   risks: [],
   timeEntries: [],
@@ -98,6 +98,9 @@ type Action =
   | { type: 'addInitiative'; initiative: Initiative }
   | { type: 'postUpdate'; initId: string; update: StatusUpdate }
   | { type: 'toggleSidebar' }
+  | { type: 'setMe'; me: Me | null }
+  | { type: 'openProject'; projectId: string }
+  | { type: 'backFromProject' }
   | { type: 'openModal' }
   | { type: 'closeModal' }
   | { type: 'openRiskModal' }
@@ -174,6 +177,12 @@ function reducer(state: HubState, action: Action): HubState {
         ...i,
         updates: [action.update, ...i.updates],
       }));
+    case 'openProject':
+      return { ...state, previousView: state.view, activeProjectId: action.projectId, view: 'project_dashboard', selectedId: null };
+    case 'backFromProject':
+      return { ...state, view: state.previousView || 'home', activeProjectId: null };
+    case 'setMe':
+      return { ...state, me: action.me };
     case 'toggleSidebar':
       return { ...state, sidebarCollapsed: !state.sidebarCollapsed };
     case 'openModal':

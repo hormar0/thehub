@@ -3,8 +3,8 @@ import { api } from '../lib/api';
 import { inputCls } from './ui';
 import { Modal, FormField, useToast } from './Dialog';
 
-export default function UserSelect({ value, onChange, labelFilter, showAllToggle, className }: {
-  value: string; onChange: (v: string) => void; labelFilter?: string[]; showAllToggle?: boolean; className?: string;
+export default function UserSelect({ value, onChange, labelFilter, showAllToggle, onlyTimeReporters, className }: {
+  value: string; onChange: (v: string) => void; labelFilter?: string[]; showAllToggle?: boolean; onlyTimeReporters?: boolean; className?: string;
 }) {
   const toast = useToast();
   const [users, setUsers] = useState<any[]>([]);
@@ -13,7 +13,9 @@ export default function UserSelect({ value, onChange, labelFilter, showAllToggle
   const [nu, setNu] = useState({ username: '', name: '', email: '', labels: '' });
   const load = () => api<any[]>('/users').then(setUsers).catch(() => {});
   useEffect(() => { load(); }, []);
-  const filtered = labelFilter && !showAll ? users.filter(u => (u.labels || '').toLowerCase().split(',').some((l: string) => labelFilter.includes(l.trim().toLowerCase()))) : users;
+  let filtered = users;
+  if (onlyTimeReporters) filtered = filtered.filter(u => u.can_time_report);
+  if (labelFilter && !showAll) filtered = filtered.filter(u => (u.labels || '').toLowerCase().split(',').some((l: string) => labelFilter.includes(l.trim().toLowerCase())));
   const legacy = value && !users.some(u => u.username === value) ? [value] : [];
   return (
     <div className={className}>

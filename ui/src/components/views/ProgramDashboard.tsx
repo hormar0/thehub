@@ -62,14 +62,6 @@ export default function ProgramDashboard() {
   useEffect(() => { if (d) setView(d.meta.has_geo_data ? 'geo' : 'flow'); }, [d?.meta?.has_geo_data]);
   const k = d?.kpis;
   const goto = (v: string) => dispatch({ type: 'setView', view: v as any });
-  const exportCsv = () => {
-    if (!d) return;
-    const rows = [['section', 'key', 'value'], ...Object.entries(k).filter(([kk]) => !['governance_flags','total_budget','total_actual_cost','budget_variance','resource_utilization_pct'].includes(kk)).map(([kk, v]) => ['kpi', kk, String(v)]),
-      ...d.projects_overview.map((p: any) => ['project', p.id, `${p.name} | ${p.status} | ${p.lead || ''}`])];
-    const a = document.createElement('a');
-    a.href = 'data:text/csv;charset=utf-8,' + encodeURIComponent(rows.map((r: any) => r.map((c: any) => `"${String(c).replace(/"/g, '""')}"`).join(',')).join('\n'));
-    a.download = 'program_dashboard.csv'; a.click();
-  };
   if (!d) return <div className="text-sm text-slate-400">Loading dashboard…</div>;
   const phases = d.roadmap.phases || [];
   const series = d.burndown.series || [];
@@ -84,9 +76,7 @@ export default function ProgramDashboard() {
         </div>
         <span className={cn('rounded-full px-2.5 py-1 text-[10px] font-bold', d.meta.calculated_status === 'ON TRACK' ? 'bg-emerald-100 text-emerald-700' : 'bg-rose-100 text-rose-700')}>{d.meta.calculated_status}</span>
         <span className="flex-1" />
-        <button onClick={exportCsv} className="rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-semibold text-slate-600">Export CSV</button>
-        <button onClick={() => window.print()} className="rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-semibold text-slate-600">Print / PDF</button>
-      </div>
+                      </div>
       {/* filters */}
       <Card className="p-3">
         <div className="flex flex-wrap items-center gap-2">
@@ -201,7 +191,7 @@ export default function ProgramDashboard() {
           <table className="w-full min-w-[720px] text-xs">
             <thead><tr className="border-b border-slate-200 text-left text-[10px] uppercase text-slate-400">{['ID', 'Project', 'Phase', 'Lead', 'Dept', 'Progress', 'Status'].map(h => <th key={h} className="px-3 py-2">{h}</th>)}</tr></thead>
             <tbody>{d.projects_overview.map((p: any) => (
-              <tr key={p.id} onClick={() => dispatch({ type: 'select', id: p.id })} className="cursor-pointer border-b border-slate-100 hover:bg-slate-50">
+              <tr key={p.id} onClick={() => dispatch({ type: 'openProject', projectId: p.id })} className="cursor-pointer border-b border-slate-100 hover:bg-slate-50">
                 <td className="px-3 py-2">{p.id}</td><td className="px-3 py-2 font-semibold">{p.name}</td><td className="px-3 py-2">{p.phase_name || '—'}</td><td className="px-3 py-2">{p.lead || '—'}</td><td className="px-3 py-2">{p.department || '—'}</td>
                 <td className="px-3 py-2"><span className="rounded-full px-2 py-0.5 text-[10px] font-bold text-white" style={{ background: RAG_COLORS[p.status] || '#64748B' }}>{p.status}</span></td>
                 <td className="px-3 py-2"><div className="h-1.5 w-16 rounded bg-slate-200"><div className="h-1.5 rounded bg-blue-500" style={{ width: (p.progress_pct || 0) + '%' }} /></div></td>

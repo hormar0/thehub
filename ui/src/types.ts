@@ -6,7 +6,7 @@ export type Stage = 'planning' | 'in_execution' | 'gate_review' | 'completed';
 
 export type ViewType =
   | 'home' | 'program' | 'projects' | 'work' | 'gates' | 'ledger' | 'raid'
-  | 'time' | 'resources' | 'status_reports' | 'expenses' | 'readiness' | 'settings'
+  | 'time' | 'resources' | 'status_reports' | 'project_dashboard' | 'expenses' | 'readiness' | 'settings'
   | 'list' | 'timeline' | 'board' | 'dashboard' | 'risks';
 
 export type SavedView = 'all' | 'attention' | 'thisMonth' | 'mine';
@@ -85,7 +85,11 @@ export interface Filters {
   kpi: RagStatus | 'all';
 }
 
+export interface Me { username: string; name: string; role: string; user_type?: string; permissions?: Record<string, boolean>; }
 export interface HubState {
+  me: Me | null;
+  activeProjectId: string | null;
+  previousView: ViewType;
   initiatives: Initiative[];
   risks: Risk[];
   timeEntries: TimeEntry[];
