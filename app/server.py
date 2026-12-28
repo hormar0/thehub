@@ -1238,67 +1238,86 @@ async function go(){const m=document.getElementById('m');m.className='';
                 if not me: return self._send(401, {"error": "Not logged in"})
                 pq = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
                 g = lambda k, d=None: pq.get(k, [d])[0]
-                year = int(g("year", str(date.today().year)))
+                year_f = g("year", "all")
                 program_id, contract_id, status_f, qv = g("program_id"), g("contract_id"), g("status"), g("q")
                 sql = "SELECT r.*, pg.name AS program_name, c.name AS contract_name, c.supplier_contract_id, c.client_name AS customer_name, c.contract_role, c.currency, c.default_hourly_rate, c.total_budget, c.billing_email FROM time_reports r LEFT JOIN programs pg ON pg.id=r.program_id LEFT JOIN contracts c ON c.id=r.contract_id WHERE (r.owner=? OR ?='admin')"
                 args = [me["username"], me["role"]]
+                if year_f and year_f != "all": sql += " AND substr(r.period_start,1,4)=?"; args.append(year_f)
                 if program_id: sql += " AND r.program_id=?"; args.append(program_id)
                 if contract_id: sql += " AND r.contract_id=?"; args.append(contract_id)
                 if status_f: sql += " AND r.status=?"; args.append(status_f)
                 if qv: sql += " AND (r.id LIKE ? OR pg.name LIKE ? OR c.name LIKE ?)"; args += [f"%{qv}%"]*3
                 reps = rows(db.execute(sql, args))
-                # active contract info
-                cs = rows(db.execute("SELECT * FROM contracts WHERE status='active'" + (" AND id=?" if contract_id else ""), (contract_id,) if contract_id else ()))
-                ac = dict(cs[0]) if len(cs) == 1 else None
-                rate = (ac or {}).get("default_hourly_rate") or 0
-                cur = (ac or {}).get("currency") or "SEK"
-                total_budget = sum(c["total_budget"] or 0 for c in cs) or None
-                contract_hours = round(total_budget / rate, 1) if (total_budget and rate > 0) else sum(c.get("default_period_hours") or 0 for c in cs)
-                months = []
+                # sort: current month first, then strictly descending past, then future
+                cur_ym = date.today().strftime("%Y-%m")
+                def sortkey(r):
+                    p = r.get("period") or (r["period_start"] or "")[:7]
+                    pri = 0 if p == cur_ym else (1 if p < cur_ym else 2)
+                    return (pri, p if pri != 1 else "", p) if pri != 1 else (pri, tuple([-ord(c) for c in p]), p)
+                def sortkey2(r):
+                    p = r.get("period") or (r["period_start"] or "")[:7]
+                    pri = 0 if p == cur_ym else (1 if p < cur_ym else 2)
+                    if pri == 1: return (pri, p)
+                    return (pri, p)
+                def pk(r): return r.get("period") or (r["period_start"] or "")[:7]
+                reps = (sorted([r for r in reps if pk(r) == cur_ym], key=lambda r: (r.get("version", 1), r.get("created_at") or ""), reverse=True)
+                        + sorted([r for r in reps if pk(r) < cur_ym], key=lambda r: (pk(r), r.get("version", 1), r.get("created_at") or ""), reverse=True)
+                        + sorted([r for r in reps if pk(r) > cur_ym], key=lambda r: (pk(r), r.get("version", 1))))
+                import datetime as _dt
+                periods = []
                 status_totals = {k: {"hours": 0.0, "amount": 0.0, "count": 0} for k in ("draft", "submitted", "approved", "invoiced", "paid")}
-                for m in range(1, 13):
-                    period = f"{year}-{m:02d}"
-                    r = next((x for x in reps if (x["period"] or x["period_start"][:7]) == period), None)
-                    hours = 0.0
-                    if r:
-                        hours = db.execute("SELECT COALESCE(SUM(hours),0) h FROM time_entries WHERE owner=? AND day BETWEEN ? AND ?", (r["owner"], r["period_start"], r["period_end"])).fetchone()["h"]
-                    amt = round(hours * (r["default_hourly_rate"] if r and r.get("default_hourly_rate") else rate), 2)
-                    st = r["status"] if r else "empty"
-                    if r: status_totals[st]["hours"] += hours; status_totals[st]["amount"] += amt; status_totals[st]["count"] += 1
-                    # weeks
-                    import datetime as _dt
-                    first = _dt.date(year, m, 1); last = _dt.date(year + (m == 12), (m % 12) + 1, 1) - _dt.timedelta(days=1)
-                    weeks = []
+                for r in reps:
+                    period = r.get("period") or r["period_start"][:7]
+                    rate = r["default_hourly_rate"] or 0
+                    cur = r["currency"] or "SEK"
+                    entries = rows(db.execute("SELECT * FROM time_entries WHERE time_report_id=? OR (time_report_id IS NULL AND owner=? AND (day BETWEEN ? AND ? OR (day='' AND week!='')))", (r["id"], r["owner"], r["period_start"], r["period_end"])))
+                    def erate(e):
+                        rt = e.get("rate_type") or "standard"
+                        cr = r
+                        if rt == "overtime" and cr.get("overtime_rate") if "overtime_rate" in r.keys() else False: return cr["overtime_rate"]
+                        return rate
+                    hours = sum(e["hours"] for e in entries)
+                    amt = round(sum(e["hours"] * erate(e) for e in entries), 2)
+                    st = r["status"]
+                    status_totals[st]["hours"] += hours; status_totals[st]["amount"] += amt; status_totals[st]["count"] += 1
+                    # ISO weeks of this month (Thursday rule), deduped
+                    y, m = int(period[:4]), int(period[5:7])
+                    first = _dt.date(y, m, 1); last = _dt.date(y + (m == 12), (m % 12) + 1, 1) - _dt.timedelta(days=1)
+                    weeks = []; seen = set()
                     w = first - _dt.timedelta(days=first.weekday())
                     slot = 1
-                    seen_weeks = set()
                     while w <= last:
-                        we = w + _dt.timedelta(days=6)
-                        thursday = w + _dt.timedelta(days=3)
-                        if thursday.year != year or thursday.month != m:  # ISO week belongs to month of its Thursday
-                            w += _dt.timedelta(weeks=1); continue
-                        if w.isocalendar()[1] in seen_weeks:
-                            w += _dt.timedelta(weeks=1); continue
-                        seen_weeks.add(w.isocalendar()[1])
-                        mw_s, mw_e = max(w, first), min(we, last)
-                        bd = sum(1 for i in range((mw_e - mw_s).days + 1) if (mw_s + _dt.timedelta(days=i)).weekday() < 5)
-                        lh = db.execute("SELECT COALESCE(SUM(hours),0) h FROM time_entries WHERE owner=? AND day BETWEEN ? AND ?", (me["username"], mw_s.isoformat(), mw_e.isoformat())).fetchone()["h"] if r else 0.0
-                        target = bd * 8
-                        iso = w.isocalendar()
-                        weeks.append({"slot": slot, "iso_week": f"W{iso[1]:02d}", "week_start": w.isoformat(), "month_week_start": mw_s.isoformat(), "month_week_end": mw_e.isoformat(), "workdays_in_month": bd, "target_hours": target, "logged_hours": round(lh, 2), "expected_amount": round(lh * rate, 2), "status": st if r else "empty", "fill_pct": min(100, round(lh / max(target, 1) * 100)), "entry_count": db.execute("SELECT COUNT(*) c FROM time_entries WHERE owner=? AND day BETWEEN ? AND ?", (me["username"], mw_s.isoformat(), mw_e.isoformat())).fetchone()["c"]})
-                        slot += 1; w += _dt.timedelta(weeks=1)
+                        thu = w + _dt.timedelta(days=3)
+                        if thu.year == y and thu.month == m and w.isocalendar()[1] not in seen:
+                            seen.add(w.isocalendar()[1])
+                            we = w + _dt.timedelta(days=6)
+                            lh = sum(e["hours"] for e in entries if e.get("day") and w.isoformat() <= e["day"] <= we.isoformat())
+                            if lh == 0: lh = sum(e["hours"] for e in entries if not e.get("day") and e.get("week") and e["week"][:10] >= w.isoformat())
+                            target = 40
+                            weeks.append({"slot": slot, "iso_week": f"W{w.isocalendar()[1]:02d}", "week_start": w.isoformat(), "week_end": we.isoformat(), "target_hours": target, "logged_hours": round(lh, 2), "expected_amount": round(lh * rate, 2), "fill_pct": min(100, round(lh / max(target, 1) * 100)), "status": {"draft": "entered"}.get(st, st), "entry_count": len([e for e in entries if e.get("day") and w.isoformat() <= e["day"] <= we.isoformat()])})
+                            slot += 1
+                        w += _dt.timedelta(weeks=1)
                     ib_state = "none"
-                    if r:
-                        ib_state = "sent" if (r.get("invoice_basis_sent_at") or st in ("invoiced", "paid")) else ("ready" if st == "approved" else "preview")
-                    months.append({"period": period, "label": f"{_dt.date(year, m, 1).strftime('%b')} {year}", "report_id": r["id"] if r else None, "version": r.get("version", 1) if r else None, "program_id": r.get("program_id") if r else None, "program_name": r.get("program_name") if r else None, "contract_id": r.get("contract_id") if r else None, "contract_name": r.get("contract_name") if r else None, "customer_name": r.get("customer_name") if r else None, "contract_role": r.get("contract_role") if r else None, "needs_link": r.get("needs_link", 0) if r else 0, "status": st, "logged_hours": round(hours, 2), "expected_amount": amt, "currency": cur, "invoice_basis_state": ib_state, "invoice_basis_sent_at": r.get("invoice_basis_sent_at") if r else None, "invoice_basis_ref": r.get("invoice_basis_ref") if r else None, "weeks": weeks})
-                exp_h = sum(m["logged_hours"] for m in months); exp_a = sum(m["expected_amount"] for m in months)
-                today_m = date.today().month if date.today().year == year else 12
-                cm = months[today_m - 1]
+                    if st in ("invoiced", "paid") or r.get("invoice_basis_sent_at"): ib_state = "sent"
+                    elif st == "approved": ib_state = "ready"
+                    elif st in ("draft", "submitted"): ib_state = "preview"
+                    py, pm = int(period[:4]), int(period[5:7])
+                    periods.append({"period": period, "label": f"{_dt.date(py, pm, 1).strftime('%b')} {py}", "report_id": r["id"], "version": r.get("version", 1), "program_id": r.get("program_id"), "program_name": r.get("program_name"), "contract_id": r.get("contract_id"), "contract_name": r.get("contract_name"), "supplier_contract_id": r.get("supplier_contract_id"), "customer_name": r.get("customer_name"), "contract_role": r.get("contract_role"), "currency": cur, "hourly_rate": rate, "status": {"draft": "entered"}.get(st, st), "logged_hours": round(hours, 2), "allocated_hours": r.get("allocated_hours"), "expected_amount": amt, "invoice_basis_state": ib_state, "invoice_basis_sent_at": r.get("invoice_basis_sent_at"), "invoice_basis_ref": r.get("invoice_basis_ref"), "weeks": weeks, "is_current": period == cur_ym})
+                # contract KPIs across referenced contracts
+                cids = sorted({r["contract_id"] for r in reps if r.get("contract_id")})
+                cs = rows(db.execute("SELECT * FROM contracts WHERE id IN (%s)" % ",".join("?"*len(cids)), cids)) if cids else rows(db.execute("SELECT * FROM contracts WHERE status='active' ORDER BY is_default DESC LIMIT 1"))
+                ac = dict(cs[0]) if contract_id and len(cs) == 1 else (dict(cs[0]) if len(cs) == 1 else None)
+                rate0 = (ac or {}).get("default_hourly_rate") or 0
+                cur0 = (ac or {}).get("currency") or "SEK"
+                total_budget = sum(c["total_budget"] or 0 for c in cs) or None
+                contract_hours = round(total_budget / rate0, 1) if (total_budget and rate0 > 0) else sum(c.get("default_period_hours") or 0 for c in cs)
+                exp_h = sum(p["logged_hours"] for p in periods); exp_a = sum(p["expected_amount"] for p in periods)
+                cur_period = next((p for p in periods if p["is_current"]), periods[0] if periods else None)
                 kpis = {"contract_amount": total_budget, "contract_hours": contract_hours, "expected_total_amount": round(exp_a, 2), "expected_total_hours": round(exp_h, 2),
                         "remaining_amount": round((total_budget or 0) - exp_a, 2) if total_budget else None, "remaining_hours": round(contract_hours - exp_h, 1),
                         "consumed_pct": min(100, round(exp_a / total_budget * 100)) if total_budget else 0, "over_budget": bool(total_budget and exp_a > total_budget),
-                        "current_month_label": cm["label"].split()[0], "current_month_amount": cm["expected_amount"], "current_month_hours": cm["logged_hours"]}
-                return self._send(200, {"year": year, "available_years": sorted({r["period_start"][:4] for r in reps} | {str(year)}), "active_contract": ({"id": ac["id"], "name": ac["name"], "supplier_contract_id": ac["supplier_contract_id"], "customer_name": ac.get("client_name"), "contract_role": ac.get("contract_role"), "currency": cur, "default_hourly_rate": rate, "total_budget": ac["total_budget"], "billing_email": ac.get("billing_email"), "client_contact_email": ac.get("client_contact_email"), "supplier_contact_email": ac.get("supplier_contact_email")} if ac else {"mode": "all"}), "kpis": kpis, "status_totals": status_totals, "months": months, "totals": {"total_hours": round(exp_h, 2), "total_expected_amount": round(exp_a, 2), "remaining_amount": kpis["remaining_amount"], "remaining_hours": kpis["remaining_hours"], "period_count": len([m for m in months if m["report_id"]]), "week_count": sum(len(m["weeks"]) for m in months)}})
+                        "current_month_label": cur_period["label"].split()[0] if cur_period else date.today().strftime("%b"), "current_month_amount": cur_period["expected_amount"] if cur_period else 0, "current_month_hours": cur_period["logged_hours"] if cur_period else 0}
+                return self._send(200, {"year": year_f, "available_years": sorted({r["period_start"][:4] for r in reps} | {str(date.today().year)}), "active_contract": ({"id": ac["id"], "name": ac["name"], "supplier_contract_id": ac["supplier_contract_id"], "customer_name": ac.get("client_name"), "contract_role": ac.get("contract_role"), "currency": cur0, "default_hourly_rate": rate0, "total_budget": ac["total_budget"], "billing_email": ac.get("billing_email")} if ac else {"mode": "all"}), "kpis": kpis, "status_totals": status_totals, "periods": periods, "months": periods, "totals": {"total_hours": round(exp_h, 2), "total_expected_amount": round(exp_a, 2), "remaining_amount": kpis["remaining_amount"], "remaining_hours": kpis["remaining_hours"], "period_count": len(periods), "week_count": sum(len(p["weeks"]) for p in periods)}})
             if path == "/api/timereports/invoice-basis":
                 me = self._user()
                 if not me: return self._send(401, {"error": "Not logged in"})

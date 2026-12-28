@@ -19,6 +19,7 @@ const STATUS_STYLE: Record<string, { bar: string; pill: string; label: string }>
   approved: { bar: 'linear-gradient(90deg,#059669,#10B981)', pill: 'bg-emerald-100 text-emerald-700', label: 'Approved' },
   submitted: { bar: 'linear-gradient(90deg,#D97706,#F59E0B)', pill: 'bg-amber-100 text-amber-800', label: 'Submitted' },
   draft: { bar: 'linear-gradient(90deg,#0284C7,#38BDF8)', pill: 'bg-sky-100 text-sky-700', label: 'Entered' },
+  entered: { bar: 'linear-gradient(90deg,#0284C7,#38BDF8)', pill: 'bg-sky-100 text-sky-700', label: 'Entered' },
   empty: { bar: '', pill: 'bg-slate-100 text-slate-400', label: '—' },
 };
 function WeekGanttBar({ w, st, onClick }: { w: any; st: string; onClick: () => void }) {
@@ -36,7 +37,7 @@ const money = (n: any, cur: string) => n == null ? '—' : n.toLocaleString('sv-
 
 export default function GanttOverview({ onOpenPeriod, onNewPeriod }: { onOpenPeriod: (rid: string, tab?: string, week?: string) => void; onNewPeriod: (year: number, month: number, week?: string) => void }) {
   const [d, setD] = useState<any>(null);
-  const [year, setYear] = useState(new Date().getFullYear());
+  const [year, setYear] = useState('all');
   const [programId, setProgramId] = useState('');
   const [contractId] = useState('');
   const [q, setQ] = useState('');
@@ -44,7 +45,7 @@ export default function GanttOverview({ onOpenPeriod, onNewPeriod }: { onOpenPer
   const [ibModal, setIbModal] = useState<string | null>(null); // report_id
   const [ibSendAll, setIbSendAll] = useState(false);
   const load = () => {
-    const p = new URLSearchParams({ year: String(year) });
+    const p = new URLSearchParams(); if (year !== 'all') p.set('year', year);
     if (programId) p.set('program_id', programId);
     if (contractId) p.set('contract_id', contractId);
     if (q) p.set('q', q);
@@ -55,7 +56,8 @@ export default function GanttOverview({ onOpenPeriod, onNewPeriod }: { onOpenPer
   if (!d) return <div className="text-sm text-slate-400">Loading overview…</div>;
   const k = d.kpis, cur = d.active_contract?.currency || 'SEK';
   const ac = d.active_contract || {};
-  const programs: string[] = Array.from(new Set(d.months.filter((m: any) => m.program_name).map((m: any) => m.program_name)));
+  const periods = d.periods || d.months || [];
+  const programs: string[] = Array.from(new Set(periods.filter((m: any) => m.program_name).map((m: any) => m.program_name)));
   return (
     <div className="space-y-4">
       {/* header */}
@@ -63,14 +65,14 @@ export default function GanttOverview({ onOpenPeriod, onNewPeriod }: { onOpenPer
         <div>
           <div className="text-[10px] uppercase tracking-wide text-slate-400">The Hub › Time Reporting Overview</div>
           <h2 className="text-lg font-bold text-navy">Time Reporting Overview</h2>
-          <div className="text-[11px] text-slate-500">{d.totals.total_hours}h · {d.totals.week_count} weeks · {d.totals.period_count} periods ({year})</div>
+          <div className="text-[11px] text-slate-500">{d.totals.total_hours}h · {d.totals.week_count} weeks · {d.totals.period_count} periods</div>
         </div>
         <span className="flex-1" />
-        <select value={year} onChange={e => setYear(+e.target.value)} className={cn(inputCls, 'w-auto py-1.5 text-xs')}>{d.available_years.map((y: string) => <option key={y}>{y}</option>)}</select>
+        <select value={year} onChange={e => setYear(e.target.value)} className={cn(inputCls, 'w-auto py-1.5 text-xs')}><option value="all">All Years</option>{d.available_years.map((y: string) => <option key={y}>{y}</option>)}</select>
         <select value={programId} onChange={e => setProgramId(e.target.value)} className={cn(inputCls, 'w-auto py-1.5 text-xs')}><option value="">All Programs</option>{programs.map((p) => <option key={p}>{p}</option>)}</select>
         <input value={q} onChange={e => setQ(e.target.value)} placeholder="Search…" className={cn(inputCls, 'w-36 py-1.5 text-xs')} />
         <button onClick={() => setIbSendAll(true)} className="flex items-center gap-1 rounded-lg bg-navy px-3 py-1.5 text-xs font-semibold text-white"><Send size={13} /> Send Invoice Basis</button>
-        <button onClick={() => onNewPeriod(year, new Date().getMonth() + 1)} className="flex items-center gap-1 rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-semibold text-slate-600"><Plus size={13} /> New Period</button>
+        <button onClick={() => onNewPeriod(new Date().getFullYear(), new Date().getMonth() + 1)} className="flex items-center gap-1 rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-semibold text-slate-600"><Plus size={13} /> New Period</button>
       </div>
       {/* contract strip */}
       <Card className="p-4">
@@ -81,6 +83,8 @@ export default function GanttOverview({ onOpenPeriod, onNewPeriod }: { onOpenPer
             <span className="mt-1 inline-block rounded-full bg-navy/10 px-2 py-0.5 text-[10px] font-bold text-navy">{ac.supplier_contract_id || ac.id || ''} · {ac.default_hourly_rate ?? '—'} {cur}/h</span>
           </div>
           <span className="flex-1" />
+          {/* KPI grid */}
+          <div className="mt-3 grid grid-cols-2 gap-2.5 lg:grid-cols-4">
           {[['Contract Amount', money(k.contract_amount, cur), `${k.contract_hours}h`], ['Expected Total', money(k.expected_total_amount, cur), `${k.expected_total_hours}h`], ['Remaining', money(k.remaining_amount, cur), `${k.remaining_hours}h left`], [`This month (${k.current_month_label})`, money(k.current_month_amount, cur), `${k.current_month_hours}h`]].map(([l, v, s]: any) => (
             <div key={l} className="glass-recess rounded-xl px-3 py-2">
               <div className="text-[9px] font-bold uppercase text-slate-400">{l}</div>
@@ -88,6 +92,7 @@ export default function GanttOverview({ onOpenPeriod, onNewPeriod }: { onOpenPer
               <div className="text-[10px] text-slate-400">{s}</div>
             </div>
           ))}
+          </div>
         </div>
         <div className="mt-2 h-2 overflow-hidden rounded-full bg-slate-200/60">
           <div className={cn('h-2 rounded-full transition-all', k.over_budget ? 'bg-rose-500' : 'bg-blue-500')} style={{ width: k.consumed_pct + '%' }} />
@@ -108,11 +113,12 @@ export default function GanttOverview({ onOpenPeriod, onNewPeriod }: { onOpenPer
             {['Month', 'Logged', 'Expected', 'Week 1', 'Week 2', 'Week 3', 'Week 4', 'Week 5', 'Status', 'Invoice Basis'].map(h => <th key={h} className="px-2 py-2">{h}</th>)}
           </tr></thead>
           <tbody>
-            {d.months.map((m: any) => {
+            {periods.length === 0 && (<Card className="p-8 text-center"><div className="text-sm font-semibold text-slate-500">No time reporting periods created yet</div><button onClick={() => onNewPeriod(new Date().getFullYear(), new Date().getMonth() + 1)} className="btn-glass-primary mt-3 px-4 py-2 text-xs font-bold">+ New Period</button></Card>)}
+            {periods.map((m: any) => {
               const st = STATUS_STYLE[m.status] || STATUS_STYLE.empty;
               return (
                 <tr key={m.period} className="border-b border-slate-100">
-                  <td className="sticky left-0 z-10 cursor-pointer bg-white/70 px-2 py-2 font-bold text-navy backdrop-blur hover:underline" onClick={() => m.report_id ? onOpenPeriod(m.report_id, 'Overview') : onNewPeriod(year, +m.period.slice(5))}>{m.label}</td>
+                  <td className="sticky left-0 z-10 cursor-pointer bg-white/70 px-2 py-2 font-bold text-navy backdrop-blur hover:underline" onClick={() => m.report_id ? onOpenPeriod(m.report_id, 'Overview') : onNewPeriod(+m.period.slice(0, 4), +m.period.slice(5)))}>{m.label}</td>
                   <td className="px-2 py-2 tabular">{m.logged_hours}h</td>
                   <td className="px-2 py-2 tabular">{money(m.expected_amount, cur)}</td>
                   {[0, 1, 2, 3, 4].map(i => {
@@ -120,7 +126,7 @@ export default function GanttOverview({ onOpenPeriod, onNewPeriod }: { onOpenPer
                     if (!w) return <td key={i} />;
                     return (
                       <td key={i} className="px-1 py-1.5">
-                        <WeekGanttBar w={w} st={m.status === 'empty' ? 'empty' : m.status} onClick={() => m.report_id ? onOpenPeriod(m.report_id, 'Time Entries', w.week_start) : onNewPeriod(year, +m.period.slice(5), w.week_start)} />
+                        <WeekGanttBar w={w} st={m.status === 'empty' ? 'empty' : m.status} onClick={() => m.report_id ? onOpenPeriod(m.report_id, 'Time Entries', w.week_start) : onNewPeriod(+m.period.slice(0, 4), +m.period.slice(5)), w.week_start)} />
                       </td>
                     );
                   })}
@@ -128,7 +134,7 @@ export default function GanttOverview({ onOpenPeriod, onNewPeriod }: { onOpenPer
                   <td className="px-2 py-2">{m.invoice_basis_state === 'sent' ? <button onClick={() => setIbModal(m.report_id)} className="rounded-full bg-teal-100 px-2 py-0.5 text-[10px] font-bold text-teal-700">Sent ✓</button>
                     : m.invoice_basis_state === 'ready' ? <button onClick={() => setIbModal(m.report_id)} className="flex items-center gap-1 rounded-full bg-navy px-2 py-0.5 text-[10px] font-bold text-white"><Send size={10} /> Send</button>
                     : m.invoice_basis_state === 'preview' ? <button onClick={() => setIbModal(m.report_id)} className="rounded-full bg-slate-200 px-2 py-0.5 text-[10px] font-bold text-slate-600">Preview</button>
-                    : <button onClick={() => onNewPeriod(year, +m.period.slice(5))} className="text-[10px] font-semibold text-blue-600">+ Add</button>}</td>
+                    : <button onClick={() => onNewPeriod(+m.period.slice(0, 4), +m.period.slice(5)))} className="text-[10px] font-semibold text-blue-600">+ Add</button>}</td>
                 </tr>
               );
             })}
@@ -138,19 +144,19 @@ export default function GanttOverview({ onOpenPeriod, onNewPeriod }: { onOpenPer
       </Card>
       {/* mobile cards */}
       <div className="space-y-2 md:hidden">
-        {d.months.map((m: any) => {
+        {periods.map((m: any) => {
           const st = STATUS_STYLE[m.status] || STATUS_STYLE.empty;
           return (
             <Card key={m.period} className="p-3">
               <div className="flex items-center gap-2">
-                <button className="text-sm font-bold text-navy underline" onClick={() => m.report_id ? onOpenPeriod(m.report_id, 'Overview') : onNewPeriod(year, +m.period.slice(5))}>{m.label}</button>
+                <button className="text-sm font-bold text-navy underline" onClick={() => m.report_id ? onOpenPeriod(m.report_id, 'Overview') : onNewPeriod(+m.period.slice(0, 4), +m.period.slice(5)))}>{m.label}</button>
                 <span className={cn('rounded-full px-2 py-0.5 text-[10px] font-bold', st.pill)}>{st.label}</span>
                 <span className="flex-1" />
                 <span className="text-[11px] tabular">{m.logged_hours}h · {money(m.expected_amount, cur)}</span>
               </div>
               <div className="mt-2 flex gap-1 overflow-x-auto">
                 {m.weeks.map((w: any) => (
-                  <div key={w.iso_week} className="w-[118px] shrink-0"><WeekGanttBar w={w} st={m.status === 'empty' ? 'empty' : m.status} onClick={() => m.report_id ? onOpenPeriod(m.report_id, 'Time Entries', w.week_start) : onNewPeriod(year, +m.period.slice(5), w.week_start)} /></div>
+                  <div key={w.iso_week} className="w-[118px] shrink-0"><WeekGanttBar w={w} st={m.status === 'empty' ? 'empty' : m.status} onClick={() => m.report_id ? onOpenPeriod(m.report_id, 'Time Entries', w.week_start) : onNewPeriod(+m.period.slice(0, 4), +m.period.slice(5)), w.week_start)} /></div>
                 ))}
               </div>
             </Card>

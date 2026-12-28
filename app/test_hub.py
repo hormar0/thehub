@@ -170,8 +170,15 @@ try:
     _d.close()
     s, ts = call("/timereports?supplier_entity=SupplierA", tok=tok)
     chk("supplier_entity filter no 500", s == 200)
-    s, gt = call("/timereports/overview-gantt?year=2026&contract_id=" + _cid, tok=tok)
-    chk("gantt 12 months + weeks", s == 200 and len(gt["months"]) == 12 and all(len(m["weeks"]) >= 4 for m in gt["months"]) and "kpis" in gt and "active_contract" in gt)
+    s, gt = call("/timereports/overview-gantt", tok=tok)
+    chk("gantt only created periods", s == 200 and len(gt["periods"]) >= 1 and all(p.get("report_id") for p in gt["periods"]) and "kpis" in gt)
+    cur_ym = __import__("datetime").date.today().strftime("%Y-%m")
+    s, gt3 = call("/timereports/add", {"program_id": "PRG-01", "contract_id": _cid, "period": cur_ym, "period_start": cur_ym + "-01", "period_end": cur_ym + "-28"}, tok=tok)
+    s, gt4 = call("/timereports/overview-gantt", tok=tok)
+    ps = [p["period"] for p in gt4["periods"]]
+    past = [p for p in ps[1:] if p < cur_ym]; fut = [p for p in ps[1:] if p > cur_ym]
+    chk("current month first then descending", ps[0] == cur_ym and past == sorted(past, reverse=True) and fut == sorted(fut))
+    s, gt2 = call("/timereports/overview-gantt?year=2026", tok=tok)
     chk("gantt 401 unauth", call("/timereports/overview-gantt")[0] == 401)
     for st in ("submitted", "approved", "invoiced", "paid"):
         s, _ = call("/timereports/status", {"id": r2["id"], "status": st}, tok=tok)
@@ -193,8 +200,15 @@ try:
     rs = pd3["risk_summary"]
     chk("risk donut math consistent", rs["total"] == sum(rs["counts"].values()) == pd3["kpis"]["open_risks"])
     s, gt2 = call("/timereports/overview-gantt?year=2026", tok=tok)
-    weeks = [w["iso_week"] for m in gt2["months"] for w in m["weeks"]]
-    chk("52 unique non-duplicated gantt weeks", len(weeks) == len(set(weeks)) and len(set(weeks)) >= 50)
+    weeks = [w["iso_week"] for m in gt2.get("periods", []) for w in m["weeks"]]
+    chk("unique non-duplicated gantt weeks", len(weeks) == len(set(weeks)))
+    # log 8h in current period -> week fill
+    if gt3.get("id"):
+        call("/timereport/add", {"deliverable_id": "", "owner": "mokafor", "hours": 8, "week": cur_ym + "-08", "project_id": "PRJ-02", "day": cur_ym + "-08", "note": "", "time_report_id": gt3["id"]}, tok=tok)
+        s, gt5 = call("/timereports/overview-gantt", tok=tok)
+        cp = next(p for p in gt5["periods"] if p["period"] == cur_ym)
+        wk = next(w for w in cp["weeks"] if w["logged_hours"] > 0)
+        chk("8h week bar data", wk["logged_hours"] == 8 and wk["fill_pct"] > 0 and abs(wk["expected_amount"] - 8 * 1200) < 1)
     chk("mail/test (outbox fallback)", call("/mail/test", {"to": "t@localhost"}, tok=tok)[1].get("via") == "outbox")
     call("/settings/set", {"key": "smtp_host", "value": ""}, tok=tok)
     s, r3 = call("/register", {"username": "newuser1", "password": "secret1", "name": "New User"}, tok=tok)
