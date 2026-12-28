@@ -149,7 +149,7 @@ export default function GanttOverview({ onOpenPeriod, onNewPeriod }: { onOpenPer
           return (
             <Card key={m.period} className="p-3">
               <div className="flex items-center gap-2">
-                <button className="text-sm font-bold text-navy underline" onClick={() => m.report_id ? onOpenPeriod(m.report_id, 'Overview') : onNewPeriod(+m.period.slice(0, 4), +m.period.slice(5)))}>{m.label}</button>
+                <button className="text-sm font-bold text-navy underline" onClick={() => m.report_id ? onOpenPeriod(m.report_id, 'Overview') : onNewPeriod(+m.period.slice(0, 4), +m.period.slice(5))}>{m.label}</button>
                 <span className={cn('rounded-full px-2 py-0.5 text-[10px] font-bold', st.pill)}>{st.label}</span>
                 <span className="flex-1" />
                 <span className="text-[11px] tabular">{m.logged_hours}h · {money(m.expected_amount, cur)}</span>
