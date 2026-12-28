@@ -107,13 +107,13 @@ export default function GanttOverview({ onOpenPeriod, onNewPeriod }: { onOpenPer
         ))}
       </div>
       {/* gantt grid */}
+      {periods.length === 0 && (<Card className="p-8 text-center"><div className="text-sm font-semibold text-slate-500">No time reporting periods created yet</div><button onClick={() => onNewPeriod(new Date().getFullYear(), new Date().getMonth() + 1)} className="btn-glass-primary mt-3 px-4 py-2 text-xs font-bold">+ New Period</button></Card>)}
       <Card className="hidden overflow-x-auto p-0 md:block">
         <table className="w-full min-w-[980px] text-xs">
           <thead><tr className="border-b border-slate-200 text-left text-[10px] uppercase text-slate-400">
             {['Month', 'Logged', 'Expected', 'Week 1', 'Week 2', 'Week 3', 'Week 4', 'Week 5', 'Status', 'Invoice Basis'].map(h => <th key={h} className="px-2 py-2">{h}</th>)}
           </tr></thead>
           <tbody>
-            {periods.length === 0 && (<Card className="p-8 text-center"><div className="text-sm font-semibold text-slate-500">No time reporting periods created yet</div><button onClick={() => onNewPeriod(new Date().getFullYear(), new Date().getMonth() + 1)} className="btn-glass-primary mt-3 px-4 py-2 text-xs font-bold">+ New Period</button></Card>)}
             {periods.map((m: any) => {
               const st = STATUS_STYLE[m.status] || STATUS_STYLE.empty;
               return (
