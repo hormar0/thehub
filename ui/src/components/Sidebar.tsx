@@ -1,14 +1,14 @@
-import React from 'react';
-import { CalendarDays, ChartColumn, ChevronRight, Clock3, Command, Flag, Gauge, Hexagon, Layers, ListChecks, PanelLeftClose, PanelLeftOpen, PiggyBank, Settings, ShieldAlert, TriangleAlert, Users, Workflow } from 'lucide-react';
+import React, { useEffect, useState } from 'react';
+import { CalendarDays, ChartColumn, ChevronLeft, ChevronRight, Clock3, Flag, Gauge, Hexagon, Layers, ListChecks, PiggyBank, Settings, ShieldAlert, TriangleAlert, Users, Workflow } from 'lucide-react';
 import { useHub } from '../store/HubContext';
-import type { SavedView, ViewType } from '../types';
+import type { ViewType } from '../types';
 import { cn } from '../utils';
+import { api } from '../lib/api';
 import { APP_VERSION, BUILD_MODE } from '../version';
-
 
 const NAV: Array<{ label: string; icon: React.ElementType; view: ViewType }> = [
   { label: 'Program Overview', icon: Hexagon, view: 'home' },
-  { label: 'Program roadmap', icon: CalendarDays, view: 'program' },
+  { label: 'Program Kanban', icon: CalendarDays, view: 'program' },
   { label: 'Projects', icon: Layers, view: 'projects' },
   { label: 'Work (register)', icon: ListChecks, view: 'work' },
   { label: 'Gates', icon: Flag, view: 'gates' },
@@ -18,143 +18,98 @@ const NAV: Array<{ label: string; icon: React.ElementType; view: ViewType }> = [
   { label: 'Expenses', icon: PiggyBank, view: 'expenses' },
   { label: 'Resources', icon: Users, view: 'resources' },
   { label: 'Readiness', icon: Gauge, view: 'readiness' },
-  { label: 'Settings', icon: Settings, view: 'settings' },
-  { label: 'Portfolio views (list/timeline/board)', icon: ChartColumn, view: 'list' },
+  { label: 'Portfolio views', icon: ChartColumn, view: 'list' },
   { label: 'Risk board', icon: ShieldAlert, view: 'risks' },
 ];
 
-const SAVED_VIEWS: Array<{ label: string; icon: React.ElementType; value: SavedView }> = [
-  { label: 'All Initiatives', icon: Layers, value: 'all' },
-  { label: 'Needs Attention', icon: TriangleAlert, value: 'attention' },
-  { label: 'Due This Month', icon: CalendarDays, value: 'thisMonth' },
-  { label: 'My Owned Initiatives', icon: Users, value: 'mine' },
-];
+function LogoMedallion() {
+  return (
+    <span className="relative flex h-10 w-10 min-h-[40px] min-w-[40px] shrink-0 aspect-square items-center justify-center rounded-full p-[3px]"
+      style={{ background: 'linear-gradient(135deg,#FCE0D6 0%,#DF9386 38%,#B8656E 72%,#F2C1B6 100%)', boxShadow: '0 8px 20px -4px rgba(150,72,84,0.48), 0 2px 6px rgba(15,28,56,0.22), inset 0 1px 1px rgba(255,255,255,0.90)' }}>
+      <span className="relative flex h-full w-full items-center justify-center overflow-hidden rounded-full"
+        style={{ background: 'radial-gradient(circle at 30% 25%, #1E3A6E 0%, #0D1E3D 58%, #071126 100%)', boxShadow: 'inset 0 1.5px 2px rgba(255,232,224,0.35), inset 0 -2px 4px rgba(0,0,0,0.65)' }}>
+        <svg viewBox="0 0 24 24" className="h-5 w-5" style={{ filter: 'drop-shadow(0 1px 2px rgba(0,0,0,0.45))' }}>
+          <defs><linearGradient id="roseH" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stopColor="#FFF0EB" /><stop offset="0.5" stopColor="#F4C2B6" /><stop offset="1" stopColor="#D9887C" /></linearGradient></defs>
+          <path d="M6 4v16M18 4v16M6 12h12" stroke="url(#roseH)" strokeWidth="3.2" strokeLinecap="round" fill="none" />
+        </svg>
+      </span>
+    </span>
+  );
+}
 
 export default function Sidebar() {
-  React.useEffect(() => { if (window.innerWidth < 1024 && !state.sidebarCollapsed) dispatch({ type: 'toggleSidebar' }); }, []);
   const { state, dispatch } = useHub();
   const collapsed = state.sidebarCollapsed;
+  const [me, setMe] = useState<any>(null);
+  useEffect(() => { api<any>('/me').then(setMe).catch(() => {}); }, []);
+  useEffect(() => { if (window.innerWidth < 1024 && !state.sidebarCollapsed) dispatch({ type: 'toggleSidebar' }); }, []);
+  const go = (v: ViewType) => { dispatch({ type: 'setView', view: v }); if (window.innerWidth < 768) dispatch({ type: 'toggleSidebar' }); };
+  const initials = ((me?.name || me?.username || '?').split(/\s+/).map((w: string) => w[0]).join('').slice(0, 2) || '?').toUpperCase();
+
+  const asideCls = cn(
+    'glass-elevated m-3 flex h-[calc(100dvh-1.5rem)] sticky top-3 flex-col overflow-visible rounded-[26px] transition-[width] duration-200 ease-out',
+    collapsed ? 'w-[72px]' : 'w-[256px]',
+    !collapsed && 'max-md:fixed max-md:left-0 max-md:top-0 max-md:z-50 max-md:h-full max-md:rounded-l-none'
+  );
 
   return (
-    <aside
-      className={cn(
-        'glass-elevated m-2.5 flex shrink-0 flex-col rounded-[26px] sticky top-2.5 h-[calc(100dvh-1.25rem)]', collapsed ? '' : 'max-md:fixed max-md:left-2.5 max-md:top-2.5 max-md:z-50 max-md:w-64',
-        collapsed ? 'w-[68px]' : 'w-60',
-      )}
-    >
-      <div className="flex items-center gap-2"
-                onClick={() => collapsed && dispatch({ type: 'toggleSidebar' })}
-        title={collapsed ? 'Expand menu' : undefined}
-        style={{ cursor: collapsed ? 'pointer' : undefined }}
-      >
-        <span className="flex h-[34px] w-[34px] items-center justify-center rounded-full text-[17px] font-bold text-white" style={{ background: 'linear-gradient(145deg,#F8D5CC 0%,#DF9B8F 48%,#B76E79 100%)', border: '1.5px solid rgba(255,240,236,0.85)', boxShadow: '0 8px 20px -4px rgba(183,110,121,0.45), inset 0 1.5px 1px rgba(255,255,255,0.78), inset 0 -2px 4px rgba(122,60,72,0.25)' }}>H</span>
-        {!collapsed && (
-          <div className="min-w-0 flex-1">
-            <div className="truncate text-[15px] font-bold leading-tight text-slate-900">The Hub</div>
-            <div className="truncate text-[11px] font-medium text-slate-400">The Milestone Hub</div>
-          </div>
-        )}
-        <button onClick={() => dispatch({ type: 'toggleSidebar' })} title={collapsed ? 'Expand' : 'Collapse'} className="glass-recess rounded-full p-1.5 text-slate-500 hover:text-slate-900">
-          {collapsed ? <PanelLeftOpen size={14} /> : <PanelLeftClose size={14} />}
+    <>
+      {!collapsed && <div className="fixed inset-0 z-40 bg-slate-900/20 backdrop-blur-sm md:hidden" onClick={() => dispatch({ type: 'toggleSidebar' })} />}
+      <aside className={asideCls}>
+        {/* floating right-edge toggle */}
+        <button onClick={() => dispatch({ type: 'toggleSidebar' })} aria-label={collapsed ? 'Expand sidebar' : 'Collapse sidebar'}
+          className="glass-elevated absolute -right-3.5 top-6 z-30 flex h-7 w-7 items-center justify-center rounded-full border border-white/90 text-slate-600 shadow-[0_4px_12px_rgba(15,35,75,0.16)] transition-all hover:scale-105 hover:text-[#2563EB] active:scale-95">
+          {collapsed ? <ChevronRight className="h-4 w-4" /> : <ChevronLeft className="h-4 w-4" />}
         </button>
-      </div>
 
-      <div className={cn('px-3 pt-3', collapsed && 'px-2')}>
-        <button
-          onClick={() => window.dispatchEvent(new Event('hub:focus-search'))}
-          className={cn(
-            'flex w-full items-center gap-2 rounded-lg border border-white/10 bg-white/5 px-3 py-2 text-xs text-slate-300 transition-colors hover:bg-white/10 hover:text-white',
-            collapsed && 'justify-center px-0',
-          )}
-          title="Search (⌘K)"
-        >
-          <Command size={14} className="shrink-0" />
+        {/* header */}
+        <div className={cn('flex items-center gap-3 px-4 pb-3 pt-4', collapsed && 'justify-center px-2')}>
+          <button onClick={() => go('home')} title="The Hub — Program Overview" className="shrink-0"><LogoMedallion /></button>
           {!collapsed && (
-            <>
-              <span className="flex-1 text-left">Quick search…</span>
-              <kbd className="rounded border border-white/15 bg-white/5 px-1 py-0.5 text-[10px] font-semibold">⌘K</kbd>
-            </>
+            <div className="min-w-0">
+              <div className="whitespace-nowrap text-[15px] font-bold tracking-tight text-[#0F1E3A]">The Hub</div>
+              <div className="whitespace-nowrap text-[11px] font-medium text-[#B36A6E]">The Milestone Hub</div>
+            </div>
           )}
-        </button>
-      </div>
-
-      <nav className={cn('mt-4 px-3', collapsed && 'px-2')}>
-        {!collapsed && (
-          <div className="px-1 pb-1.5 text-[10px] font-bold uppercase tracking-widest text-slate-400">Workspace</div>
-        )}
-        {NAV.map((item) => {
-          const active = state.view === item.view;
-          return (
-            <button
-              key={item.label}
-              onClick={() => dispatch({ type: 'setView', view: item.view })}
-              title={item.label}
-              className={cn(
-                'mb-0.5 flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-[13px] font-medium transition-colors',
-                collapsed && 'justify-center px-0',
-                active ? 'bg-champagne/15 text-slate-400' : 'text-slate-300 hover:bg-white/5 hover:text-white',
-              )}
-            >
-              <item.icon size={16} className="shrink-0" />
-              {!collapsed && <span className="truncate">{item.label}</span>}
-            </button>
-          );
-        })}
-      </nav>
-
-      <div className={cn('mt-4 px-3', collapsed && 'px-2')}>
-        {!collapsed && (
-          <div className="px-1 pb-1.5 text-[10px] font-bold uppercase tracking-widest text-slate-400">Saved Views</div>
-        )}
-        {SAVED_VIEWS.map((v) => {
-          const active = state.savedView === v.value;
-          return (
-            <button
-              key={v.value}
-              onClick={() => dispatch({ type: 'setSavedView', value: v.value })}
-              title={v.label}
-              className={cn(
-                'mb-0.5 flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-[13px] transition-colors',
-                collapsed && 'justify-center px-0',
-                active ? 'bg-white/10 text-white' : 'text-slate-400 hover:bg-white/5 hover:text-white',
-              )}
-            >
-              <v.icon size={15} className="shrink-0" />
-              {!collapsed && <span className="truncate">{v.label}</span>}
-            </button>
-          );
-        })}
-      </div>
-
-      <div className="mt-auto border-t border-white/10 p-3">
-        <div className={cn('flex gap-1', collapsed && 'flex-col')}>
-          <button
-            onClick={() => dispatch({ type: 'toggleSidebar' })}
-            title={collapsed ? 'Expand sidebar' : 'Collapse sidebar'}
-            className={cn(
-              'flex items-center gap-2 rounded-lg px-3 py-2 text-slate-300 transition-colors hover:bg-white/10 hover:text-white',
-              collapsed ? 'justify-center px-0' : 'flex-1',
-            )}
-          >
-            {collapsed ? <ChevronRight size={16} /> : <PanelLeftClose size={16} />}
-            {!collapsed && <span className="text-xs">Collapse</span>}
-          </button>
-          <button
-            title="Workspace settings"
-            className={cn(
-              'flex items-center rounded-lg px-3 py-2 text-slate-300 transition-colors hover:bg-white/10 hover:text-white',
-              collapsed ? 'justify-center px-0' : '',
-            )}
-          >
-            <Settings size={16} />
-          </button>
         </div>
+
         {!collapsed && (
-          <div className="tabular mt-2 px-1 text-[10px] font-medium text-slate-500">
-            v{APP_VERSION} · {BUILD_MODE}
+          <div className="px-3 pb-2">
+            <input placeholder="Quick search..." className="input-glass w-full px-3.5 py-2 text-[12px] text-slate-700 placeholder:text-slate-500"
+              onKeyDown={(e) => { if (e.key === 'Enter') window.dispatchEvent(new Event('hub:focus-search')); }} />
           </div>
         )}
-      </div>
-    </aside>
+        {!collapsed && <div className="px-4 pb-1 text-[10px] font-semibold uppercase tracking-wider text-slate-500">Workspace</div>}
+
+        <nav className={cn('flex-1 min-h-0 overflow-y-auto space-y-1.5', collapsed ? 'px-2.5' : 'px-3')}>
+          {NAV.map(n => {
+            const active = state.view === n.view;
+            const Icon = n.icon;
+            return (
+              <button key={n.view} title={n.label} onClick={() => go(n.view)}
+                className={cn('flex items-center gap-2.5 rounded-2xl text-[13px] font-semibold transition',
+                  collapsed ? 'mx-auto h-11 w-11 justify-center' : 'w-full px-3 py-2',
+                  active ? 'btn-glass-primary text-white' : 'text-slate-700 hover:bg-white/60 hover:text-slate-950')}>
+                <Icon size={18} className="shrink-0" />
+                {!collapsed && <span className="truncate">{n.label}</span>}
+              </button>
+            );
+          })}
+        </nav>
+
+        <div className={cn('shrink-0 border-t border-slate-900/10 pt-2 pb-3 flex flex-col gap-2', collapsed ? 'items-center' : 'px-3')}>
+          <button title="Settings" onClick={() => go('settings')}
+            className={cn('flex items-center gap-2.5 rounded-2xl text-[13px] font-semibold text-slate-700 hover:bg-white/60 hover:text-slate-950', collapsed ? 'h-11 w-11 justify-center' : 'w-full px-3 py-2', state.view === 'settings' && 'btn-glass-primary text-white')}>
+            <Settings size={18} className="shrink-0" />
+            {!collapsed && 'Settings'}
+          </button>
+          <div className={cn('flex items-center gap-2', collapsed ? 'justify-center' : '')} title={me ? `${me.name} (${me.role})` : ''}>
+            <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-navy text-[11px] font-bold text-white">{initials}</span>
+            {!collapsed && me && <div className="min-w-0"><div className="truncate text-[12px] font-bold text-slate-800">{me.name}</div><div className="text-[10px] text-slate-500">{me.role}</div></div>}
+          </div>
+          <div className="px-1 text-[9px] text-slate-400">v{APP_VERSION}{BUILD_MODE === 'dev' ? ' dev' : ''}</div>
+        </div>
+      </aside>
+    </>
   );
 }
