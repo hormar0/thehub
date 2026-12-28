@@ -134,7 +134,7 @@ export default function GanttOverview({ onOpenPeriod, onNewPeriod }: { onOpenPer
                   <td className="px-2 py-2">{m.invoice_basis_state === 'sent' ? <button onClick={() => setIbModal(m.report_id)} className="rounded-full bg-teal-100 px-2 py-0.5 text-[10px] font-bold text-teal-700">Sent ✓</button>
                     : m.invoice_basis_state === 'ready' ? <button onClick={() => setIbModal(m.report_id)} className="flex items-center gap-1 rounded-full bg-navy px-2 py-0.5 text-[10px] font-bold text-white"><Send size={10} /> Send</button>
                     : m.invoice_basis_state === 'preview' ? <button onClick={() => setIbModal(m.report_id)} className="rounded-full bg-slate-200 px-2 py-0.5 text-[10px] font-bold text-slate-600">Preview</button>
-                    : <button onClick={() => onNewPeriod(+m.period.slice(0, 4), +m.period.slice(5)))} className="text-[10px] font-semibold text-blue-600">+ Add</button>}</td>
+                    : <button onClick={() => onNewPeriod(+m.period.slice(0, 4), +m.period.slice(5))} className="text-[10px] font-semibold text-blue-600">+ Add</button>}</td>
                 </tr>
               );
             })}
