@@ -126,7 +126,7 @@ export default function GanttOverview({ onOpenPeriod, onNewPeriod }: { onOpenPer
                     if (!w) return <td key={i} />;
                     return (
                       <td key={i} className="px-1 py-1.5">
-                        <WeekGanttBar w={w} st={m.status === 'empty' ? 'empty' : m.status} onClick={() => m.report_id ? onOpenPeriod(m.report_id, 'Time Entries', w.week_start) : onNewPeriod(+m.period.slice(0, 4), +m.period.slice(5)), w.week_start)} />
+                        <WeekGanttBar w={w} st={m.status === 'empty' ? 'empty' : m.status} onClick={() => m.report_id ? onOpenPeriod(m.report_id, 'Time Entries', w.week_start) : onNewPeriod(+m.period.slice(0, 4), +m.period.slice(5), w.week_start)} />
                       </td>
                     );
                   })}
@@ -156,7 +156,7 @@ export default function GanttOverview({ onOpenPeriod, onNewPeriod }: { onOpenPer
               </div>
               <div className="mt-2 flex gap-1 overflow-x-auto">
                 {m.weeks.map((w: any) => (
-                  <div key={w.iso_week} className="w-[118px] shrink-0"><WeekGanttBar w={w} st={m.status === 'empty' ? 'empty' : m.status} onClick={() => m.report_id ? onOpenPeriod(m.report_id, 'Time Entries', w.week_start) : onNewPeriod(+m.period.slice(0, 4), +m.period.slice(5)), w.week_start)} /></div>
+                  <div key={w.iso_week} className="w-[118px] shrink-0"><WeekGanttBar w={w} st={m.status === 'empty' ? 'empty' : m.status} onClick={() => m.report_id ? onOpenPeriod(m.report_id, 'Time Entries', w.week_start) : onNewPeriod(+m.period.slice(0, 4), +m.period.slice(5), w.week_start)} /></div>
                 ))}
               </div>
             </Card>
