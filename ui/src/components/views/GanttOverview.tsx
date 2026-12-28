@@ -118,7 +118,7 @@ export default function GanttOverview({ onOpenPeriod, onNewPeriod }: { onOpenPer
               const st = STATUS_STYLE[m.status] || STATUS_STYLE.empty;
               return (
                 <tr key={m.period} className="border-b border-slate-100">
-                  <td className="sticky left-0 z-10 cursor-pointer bg-white/70 px-2 py-2 font-bold text-navy backdrop-blur hover:underline" onClick={() => m.report_id ? onOpenPeriod(m.report_id, 'Overview') : onNewPeriod(+m.period.slice(0, 4), +m.period.slice(5)))}>{m.label}</td>
+                  <td className="sticky left-0 z-10 cursor-pointer bg-white/70 px-2 py-2 font-bold text-navy backdrop-blur hover:underline" onClick={() => m.report_id ? onOpenPeriod(m.report_id, 'Overview') : onNewPeriod(+m.period.slice(0, 4), +m.period.slice(5))}>{m.label}</td>
                   <td className="px-2 py-2 tabular">{m.logged_hours}h</td>
                   <td className="px-2 py-2 tabular">{money(m.expected_amount, cur)}</td>
                   {[0, 1, 2, 3, 4].map(i => {
