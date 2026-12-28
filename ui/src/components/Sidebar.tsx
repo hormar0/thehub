@@ -33,10 +33,10 @@ export default function Sidebar() {
   useEffect(() => { const l = () => api<any>('/menu-config').then(d => setMenu(d.items || [])).catch(() => {}); l(); window.addEventListener('hub:menu-changed', l); window.addEventListener('hub:modules-changed', l); return () => { window.removeEventListener('hub:menu-changed', l); window.removeEventListener('hub:modules-changed', l); }; }, []);
   useEffect(() => { api<any>('/me').then(setMe).catch(() => {}); }, []);
   useEffect(() => { if (window.innerWidth < 1024 && !state.sidebarCollapsed) dispatch({ type: 'toggleSidebar' }); }, []);
-  const ICONS: Record<string, React.ElementType> = { home: Hexagon, program: CalendarDays, projects: Layers, work: ListChecks, gates: Flag, ledger: Workflow, raid: TriangleAlert, time: Clock3, expenses: PiggyBank, resources: Users, readiness: Gauge, list: ChartColumn, risks: ShieldAlert, status_reports: FileBarChart2, settings: Settings };
+  const ICONS: Record<string, React.ElementType> = { home: Hexagon, program: CalendarDays, projects: Layers, work: ListChecks, gates: Flag, ledger: Workflow, raid: TriangleAlert, time: Clock3, expenses: PiggyBank, resources: Users, readiness: Gauge, list: ChartColumn, risks: ShieldAlert, status_reports: FileBarChart2, roadmap: CalendarDays, settings: Settings };
   const vis = menu.filter(m => (m.id !== 'time' || perms.can_time_report || perms.can_approve_time) && (m.id !== 'expenses' || perms.can_expenses));
   const pinned = vis.filter(m => m.pinned).slice(0, 7);
-  const overflow = [...vis.filter(m => !m.pinned), ...vis.filter(m => m.pinned).slice(7)];
+  const overflow = [...vis.filter(m => !m.pinned), ...vis.filter(m => m.pinned).slice(7), ...(vis.every(m => m.id !== 'roadmap') ? [{ id: 'roadmap', label: 'Roadmap', pinned: false }] : [])];
   const go = (v: ViewType) => { dispatch({ type: 'setView', view: v }); if (window.innerWidth < 768) dispatch({ type: 'toggleSidebar' }); };
   const initials = ((me?.name || me?.username || '?').split(/\s+/).map((w: string) => w[0]).join('').slice(0, 2) || '?').toUpperCase();
 

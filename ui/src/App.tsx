@@ -22,6 +22,7 @@ import TimeView from './components/views/TimeView';
 import ResourcesView from './components/views/ResourcesView';
 import StatusReportsView from './components/views/StatusReportsView';
 import ProjectDashboardView from './components/views/ProjectDashboardView';
+import ProgramRoadmapView from './components/views/ProgramRoadmapView';
 import InitiativeDrawer from './components/InitiativeDrawer';
 import NewInitiativeModal from './components/NewInitiativeModal';
 import RiskModal from './components/RiskModal';
@@ -65,6 +66,7 @@ export default function App() {
             {state.view === 'resources' && <ResourcesView />}
             {state.view === 'status_reports' && <StatusReportsView />}
             {state.view === 'project_dashboard' && <ProjectDashboardView projectId={state.activeProjectId} />}
+            {state.view === 'roadmap' && <ProgramRoadmapView />}
             {state.view === 'home' && <ProgramDashboard />}
             {state.view === 'program' && <ProgramFlowView />}
             {state.view === 'projects' && <ProjectsView />}

@@ -330,6 +330,36 @@ CREATE TABLE IF NOT EXISTS weekly_status_reports (
 CREATE INDEX IF NOT EXISTS idx_wsr_week ON weekly_status_reports(iso_year DESC, iso_week DESC);
 CREATE INDEX IF NOT EXISTS idx_wsr_project ON weekly_status_reports(project_id);
 
+CREATE TABLE IF NOT EXISTS roadmap_tracks (
+    id TEXT PRIMARY KEY, program_id TEXT NOT NULL REFERENCES programs(id) ON DELETE CASCADE,
+    name TEXT NOT NULL, color TEXT NOT NULL, default_milestone_type TEXT NOT NULL DEFAULT 'go_live', position INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS roadmap_releases (
+    id TEXT PRIMARY KEY, program_id TEXT NOT NULL REFERENCES programs(id) ON DELETE CASCADE,
+    code TEXT NOT NULL, release_date TEXT NOT NULL, label TEXT NOT NULL DEFAULT ''
+);
+CREATE TABLE IF NOT EXISTS roadmap_waves (
+    id TEXT PRIMARY KEY, program_id TEXT NOT NULL REFERENCES programs(id) ON DELETE CASCADE,
+    track_id TEXT NOT NULL REFERENCES roadmap_tracks(id) ON DELETE CASCADE,
+    release_id TEXT REFERENCES roadmap_releases(id) ON DELETE SET NULL,
+    name TEXT NOT NULL, date_mode TEXT NOT NULL DEFAULT 'auto',
+    start_date_override TEXT DEFAULT '', go_live_date_override TEXT DEFAULT '',
+    milestone_type TEXT NOT NULL DEFAULT 'go_live', show_project_callout INTEGER NOT NULL DEFAULT 1,
+    color_override TEXT DEFAULT '', notes TEXT DEFAULT '', created_at TEXT, updated_at TEXT
+);
+CREATE TABLE IF NOT EXISTS roadmap_wave_projects (
+    wave_id TEXT NOT NULL REFERENCES roadmap_waves(id) ON DELETE CASCADE,
+    program_id TEXT NOT NULL REFERENCES programs(id) ON DELETE CASCADE,
+    project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    sort_order INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (wave_id, project_id),
+    UNIQUE (program_id, project_id)
+);
+CREATE INDEX IF NOT EXISTS idx_rt_prog ON roadmap_tracks(program_id, position);
+CREATE INDEX IF NOT EXISTS idx_rr_prog ON roadmap_releases(program_id, release_date);
+CREATE INDEX IF NOT EXISTS idx_rw_prog ON roadmap_waves(program_id, track_id);
+CREATE INDEX IF NOT EXISTS idx_rwp ON roadmap_wave_projects(program_id, project_id);
+
 CREATE TABLE IF NOT EXISTS app_settings (
     key TEXT PRIMARY KEY,
     value TEXT NOT NULL DEFAULT ''

@@ -297,6 +297,8 @@ def init_db():
     db.execute("UPDATE users SET role='admin' WHERE user_type='admin'")
     for c, ddl in [("legal_name","ALTER TABLE customers ADD COLUMN legal_name TEXT NOT NULL DEFAULT ''"),("country_code","ALTER TABLE customers ADD COLUMN country_code TEXT NOT NULL DEFAULT ''"),("city","ALTER TABLE customers ADD COLUMN city TEXT NOT NULL DEFAULT ''"),("postal_code","ALTER TABLE customers ADD COLUMN postal_code TEXT NOT NULL DEFAULT ''"),("address","ALTER TABLE customers ADD COLUMN address TEXT NOT NULL DEFAULT ''"),("org_number","ALTER TABLE customers ADD COLUMN org_number TEXT NOT NULL DEFAULT ''"),("lei","ALTER TABLE customers ADD COLUMN lei TEXT NOT NULL DEFAULT ''"),("website","ALTER TABLE customers ADD COLUMN website TEXT NOT NULL DEFAULT ''"),("logo_url","ALTER TABLE customers ADD COLUMN logo_url TEXT NOT NULL DEFAULT ''"),("summary","ALTER TABLE customers ADD COLUMN summary TEXT NOT NULL DEFAULT ''"),("enrichment_sources","ALTER TABLE customers ADD COLUMN enrichment_sources TEXT NOT NULL DEFAULT ''"),("enriched_at","ALTER TABLE customers ADD COLUMN enriched_at TEXT")]:
         if c not in [r[1] for r in db.execute("PRAGMA table_info(customers)")]: db.execute(ddl)
+    for c, ddl in [("roadmap_track_id","ALTER TABLE projects ADD COLUMN roadmap_track_id TEXT NOT NULL DEFAULT ''"),("go_live_date","ALTER TABLE projects ADD COLUMN go_live_date TEXT NOT NULL DEFAULT ''"),("milestone_type","ALTER TABLE projects ADD COLUMN milestone_type TEXT NOT NULL DEFAULT 'go_live'"),("show_on_roadmap","ALTER TABLE projects ADD COLUMN show_on_roadmap INTEGER NOT NULL DEFAULT 1")]:
+        if c not in [r[1] for r in db.execute("PRAGMA table_info(projects)")]: db.execute(ddl)
     # --- v10 rework: contracts / mappings / time report links (idempotent) ---
     def _cols(t): return [r[1] for r in db.execute(f"PRAGMA table_info({t})")]
     for c, ddl in [("code","ALTER TABLE programs ADD COLUMN code TEXT"),
@@ -562,6 +564,33 @@ def enrich_customer_from_web(name, country="", country_code=""):
         e2["code"] = f"{base}-{cc or 'XX'}"
     if not out["found"]: out["warning"] = "No public record found — you can save manually."
     return out
+
+
+TRACK_SEEDS = [("Template", "#0B2249", "template_complete", 0), ("Deployment", "#E85D3F", "go_live", 1), ("Markets", "#1D63ED", "go_live", 2), ("Distribution", "#3B82C4", "go_live", 3), ("Manufacturing", "#4A5568", "go_live", 4)]
+RELEASE_SEEDS = [("L01_2026", "2026-06-30"), ("L01_2027", "2027-03-31"), ("L02_2027", "2027-10-31"), ("L01_2028", "2028-06-30"), ("L01_2029", "2029-04-30")]
+
+def prepopulate_program_roadmap(db, program_id, mode="from_existing"):
+    for name, color, mt, pos in TRACK_SEEDS:
+        db.execute("INSERT OR IGNORE INTO roadmap_tracks (id, program_id, name, color, default_milestone_type, position) VALUES (?,?,?,?,?,?)", ("TRK-" + program_id + "-" + name.upper(), program_id, name, color, mt, pos))
+    for code, dt in RELEASE_SEEDS:
+        db.execute("INSERT OR IGNORE INTO roadmap_releases (id, program_id, code, release_date, label) VALUES (?,?,?,?,?)", ("REL-" + program_id + "-" + code, program_id, code, dt, code))
+    tracks = {r["name"]: r["id"] for r in db.execute("SELECT * FROM roadmap_tracks WHERE program_id=?", (program_id,))}
+    rels = {r["code"]: r["id"] for r in db.execute("SELECT * FROM roadmap_releases WHERE program_id=?", (program_id,))}
+    def track_of(name, ptype):
+        n = (name + " " + (ptype or "")).lower()
+        if any(k in n for k in ("template", "version")): return tracks.get("Template")
+        if any(k in n for k in ("cutover", "pilot", "deploy")): return tracks.get("Deployment")
+        if any(k in n for k in ("market", "region", "country", "rollout", "europe", "america")): return tracks.get("Markets")
+        if any(k in n for k in ("dist", "logis", "migrat", "train", "test")): return tracks.get("Distribution")
+        if any(k in n for k in ("factory", "plant", "mfg", "gallin", "china", "manufact")): return tracks.get("Manufacturing")
+        return tracks.get("Deployment")
+    projs = rows(db.execute("SELECT * FROM projects WHERE program_id=?", (program_id,)))
+    for p in projs:
+        t = track_of(p["name"], p.get("project_type"))
+        if t and not p.get("roadmap_track_id"):
+            db.execute("UPDATE projects SET roadmap_track_id=? WHERE id=?", (t, p["id"]))
+    db.commit()
+    return {"tracks": len(tracks), "releases": len(rels), "projects": len(projs)}
 
 def _compute_project_hub_rag(db, project_id):
     p = db.execute("SELECT * FROM projects WHERE id=?", (project_id,)).fetchone()
@@ -1237,6 +1266,62 @@ async function go(){const m=document.getElementById('m');m.className='';
                               "planned_hours": p.get("planned_hours") or 0, "actual_hours": actual, "hours_variance": round(actual - (p.get("planned_hours") or 0), 1)},
                     "sap_phases": sap, "deliverables": dels, "gates": gates, "raid": raid, "wbs": wbs,
                     "recent_status_reports": wsr, "hours_by_month": hbm})
+            if path == "/api/roadmap":
+                me = self._user()
+                if not me: return self._send(401, {"error": "Not logged in"})
+                pq = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+                g = lambda k, d=None: pq.get(k, [d])[0]
+                program_id = g("program_id") or (db.execute("SELECT id FROM programs WHERE status='active' ORDER BY sort_order LIMIT 1").fetchone() or {"id": "PRG-01"})["id"]
+                view_mode = g("view_mode", "consolidated")
+                if not db.execute("SELECT 1 FROM roadmap_tracks WHERE program_id=?", (program_id,)).fetchone():
+                    prepopulate_program_roadmap(db, program_id)
+                tracks = rows(db.execute("SELECT * FROM roadmap_tracks WHERE program_id=? ORDER BY position", (program_id,)))
+                releases = rows(db.execute("SELECT * FROM roadmap_releases WHERE program_id=? ORDER BY release_date", (program_id,)))
+                waves = rows(db.execute("SELECT * FROM roadmap_waves WHERE program_id=?", (program_id,)))
+                pids = [r[0] for r in db.execute("SELECT project_id FROM program_projects WHERE program_id=?", (program_id,))] or [r[0] for r in db.execute("SELECT id FROM projects WHERE program_id=?", (program_id,))]
+                projs = rows(db.execute("SELECT * FROM projects WHERE id IN (%s)" % ",".join("?"*len(pids)), pids)) if pids else []
+                wmap = {}
+                for w in rows(db.execute("SELECT * FROM roadmap_wave_projects WHERE program_id=?", (program_id,))):
+                    wmap.setdefault(w["wave_id"], []).append(w["project_id"])
+                pmap = {p["id"]: p for p in projs}
+                bars = []
+                for w in waves:
+                    members = [pmap[i] for i in wmap.get(w["id"], []) if i in pmap]
+                    if not members: continue
+                    starts = [p["start_date"] for p in members if p.get("start_date")]
+                    ends = [p.get("go_live_date") or p.get("end_date") or "" for p in members]
+                    sd = w["start_date_override"] if w["date_mode"] == "manual" and w.get("start_date_override") else (min(starts) if starts else "")
+                    ed = w["go_live_date_override"] if w["date_mode"] == "manual" and w.get("go_live_date_override") else (max(ends) if ends else "")
+                    rags = [_compute_project_hub_rag(db, p["id"])["rag"] for p in members]
+                    rag = "red" if "red" in rags else ("amber" if "amber" in rags else "green")
+                    prog = 0
+                    for p in members:
+                        dd = rows(db.execute("SELECT COUNT(*) c, SUM(CASE WHEN state IN ('completed','accepted','approved','verified') THEN 1 ELSE 0 END) d FROM deliverables WHERE project_id=?", (p["id"],)))
+                        prog += round((dd[0]["d"] or 0) / dd[0]["c"] * 100) if dd[0]["c"] else 0
+                    prog = round(prog / len(members)) if members else 0
+                    bars.append({"id": w["id"], "kind": "wave", "track_id": w["track_id"], "release_id": w.get("release_id"), "title": w["name"], "milestone_type": w["milestone_type"], "show_project_callout": w["show_project_callout"], "date_mode": w["date_mode"], "start_date": sd, "end_date": ed, "calculated_rag": rag, "progress_pct": prog, "callout_items": [p["name"] for p in members], "projects": [{"id": p["id"], "name": p["name"], "start_date": p["start_date"], "end_date": p.get("go_live_date") or p.get("end_date"), "pm": p.get("pm"), "sap_phase": p.get("sap_phase")} for p in members]})
+                in_waves = {i for v in wmap.values() for i in v}
+                for p in projs:
+                    if view_mode != "projects" and p["id"] in in_waves: continue
+                    if not p.get("show_on_roadmap", 1): continue
+                    rag = _compute_project_hub_rag(db, p["id"])["rag"]
+                    dd = db.execute("SELECT COUNT(*) c, SUM(CASE WHEN state IN ('completed','accepted','approved','verified') THEN 1 ELSE 0 END) d FROM deliverables WHERE project_id=?", (p["id"],)).fetchone()
+                    bars.append({"id": p["id"], "kind": "project", "project_id": p["id"], "track_id": p.get("roadmap_track_id", ""), "release_id": None, "title": p["name"], "milestone_type": p.get("milestone_type", "go_live"), "show_project_callout": 0, "date_mode": "auto", "start_date": p.get("start_date", ""), "end_date": p.get("go_live_date") or p.get("end_date", ""), "calculated_rag": rag, "progress_pct": round((dd["d"] or 0) / dd["c"] * 100) if dd["c"] else 0, "callout_items": [], "projects": []})
+                # lane packer per track
+                by_track = {}
+                for b in bars: by_track.setdefault(b["track_id"], []).append(b)
+                for t in tracks:
+                    tb = sorted(by_track.get(t["id"], []), key=lambda b: b["start_date"] or "9999")
+                    lanes = []
+                    for b in tb:
+                        placed = False
+                        for li, lane in enumerate(lanes):
+                            if not lane or (b["start_date"] or "9999") >= lane[-1]:
+                                lane.append(b["start_date"] or "9999"); b["lane_row"] = li; placed = True; break
+                        if not placed:
+                            lanes.append([b["start_date"] or "9999"]); b["lane_row"] = len(lanes) - 1
+                unassigned = [p["id"] for p in projs if not p.get("roadmap_track_id") and p["id"] not in in_waves]
+                return self._send(200, {"program_id": program_id, "tracks": tracks, "releases": releases, "bars": bars, "unassigned_projects": unassigned, "programs": [{"id": p["id"], "name": p["name"]} for p in rows(db.execute("SELECT id, name FROM programs WHERE status='active'"))], "view_mode": view_mode})
             if path == "/api/menu-config":
                 me = self._user()
                 if not me: return self._send(401, {"error": "Not logged in"})
@@ -2435,6 +2520,61 @@ async function go(){const m=document.getElementById('m');m.className='';
                 if body.get("status") not in ("active", "archived"): return self._send(400, {"error": "invalid status"})
                 db.execute("UPDATE customers SET status=?, updated_at=datetime('now') WHERE id=?", (body.get("status"), cid))
                 db.commit(); return self._send(200, {"ok": True})
+            if path.startswith("/api/roadmap/"):
+                me = self._user()
+                if not me: return self._send(401, {"error": "Not logged in"})
+                if not (me["can_edit_work"] if "can_edit_work" in me.keys() else 1) and me["role"] != "admin": return self._send(403, {"error": "Read-only user type cannot modify records"})
+                sub = path[len("/api/roadmap/"):]
+                if sub == "waves/save":
+                    wid = body.get("id") or ("WAVE-" + uuid.uuid4().hex[:6].upper())
+                    cols = "program_id, track_id, release_id, name, date_mode, start_date_override, go_live_date_override, milestone_type, show_project_callout, color_override, notes"
+                    vals = []
+                    for c in cols.split(", "):
+                        v = body.get(c)
+                        if v in (None, ""): v = {"date_mode": "auto", "milestone_type": "go_live"}.get(c, None if c == "release_id" else "")
+                        vals.append(v)
+                    if db.execute("SELECT 1 FROM roadmap_waves WHERE id=?", (wid,)).fetchone():
+                        db.execute(f"UPDATE roadmap_waves SET {', '.join(c+'=?' for c in cols.split(', '))}, updated_at=datetime('now') WHERE id=?", vals + [wid])
+                    else:
+                        db.execute(f"INSERT INTO roadmap_waves (id, {cols}, created_at, updated_at) VALUES (?, {', '.join('?'*len(cols.split(', ')))}, datetime('now'), datetime('now'))", [wid] + vals)
+                    db.execute("DELETE FROM roadmap_wave_projects WHERE wave_id=?", (wid,))
+                    for i, pid in enumerate(body.get("project_ids", [])):
+                        if db.execute("SELECT 1 FROM projects WHERE id=? AND program_id=?", (pid, body.get("program_id"))).fetchone():
+                            db.execute("INSERT OR IGNORE INTO roadmap_wave_projects (wave_id, program_id, project_id, sort_order) VALUES (?,?,?,?)", (wid, body.get("program_id"), pid, i))
+                            db.execute("UPDATE projects SET roadmap_track_id=? WHERE id=?", (body.get("track_id"), pid))
+                    db.commit(); return self._send(200, {"ok": True, "id": wid})
+                if sub == "waves/delete":
+                    wid = body.get("id")
+                    db.execute("DELETE FROM roadmap_waves WHERE id=?", (wid,)); db.commit()
+                    return self._send(200, {"ok": True})
+                if sub == "project/place":
+                    db.execute("UPDATE projects SET roadmap_track_id=COALESCE(?, roadmap_track_id), go_live_date=COALESCE(NULLIF(?,''), go_live_date), milestone_type=COALESCE(?, milestone_type), show_on_roadmap=COALESCE(?, show_on_roadmap) WHERE id=?",
+                               (body.get("track_id"), body.get("go_live_date", ""), body.get("milestone_type"), body.get("show_on_roadmap"), body.get("project_id")))
+                    if body.get("unbundle"):
+                        db.execute("DELETE FROM roadmap_wave_projects WHERE project_id=? AND program_id=(SELECT program_id FROM projects WHERE id=?)", (body.get("project_id"), body.get("project_id")))
+                    db.commit(); return self._send(200, {"ok": True})
+                if sub == "tracks/save":
+                    tid = body.get("id") or ("TRK-" + uuid.uuid4().hex[:6].upper())
+                    if db.execute("SELECT 1 FROM roadmap_tracks WHERE id=?", (tid,)).fetchone():
+                        db.execute("UPDATE roadmap_tracks SET name=?, color=?, position=? WHERE id=?", (body.get("name"), body.get("color", "#1D63ED"), body.get("position", 0), tid))
+                    else:
+                        db.execute("INSERT INTO roadmap_tracks (id, program_id, name, color, position) VALUES (?,?,?,?,?)", (tid, body.get("program_id"), body.get("name"), body.get("color", "#1D63ED"), body.get("position", 0)))
+                    db.commit(); return self._send(200, {"ok": True, "id": tid})
+                if sub == "tracks/delete":
+                    db.execute("DELETE FROM roadmap_tracks WHERE id=?", (body.get("id"),)); db.commit(); return self._send(200, {"ok": True})
+                if sub == "releases/save":
+                    rid = body.get("id") or ("REL-" + uuid.uuid4().hex[:6].upper())
+                    if db.execute("SELECT 1 FROM roadmap_releases WHERE id=?", (rid,)).fetchone():
+                        db.execute("UPDATE roadmap_releases SET code=?, release_date=?, label=? WHERE id=?", (body.get("code"), body.get("release_date"), body.get("label", ""), rid))
+                    else:
+                        db.execute("INSERT INTO roadmap_releases (id, program_id, code, release_date, label) VALUES (?,?,?,?,?)", (rid, body.get("program_id"), body.get("code"), body.get("release_date"), body.get("label", "")))
+                    db.commit(); return self._send(200, {"ok": True, "id": rid})
+                if sub == "releases/delete":
+                    db.execute("DELETE FROM roadmap_releases WHERE id=?", (body.get("id"),)); db.commit(); return self._send(200, {"ok": True})
+                if sub == "prepopulate":
+                    r = prepopulate_program_roadmap(db, body.get("program_id") or "PRG-01", body.get("mode", "from_existing"))
+                    db.commit(); return self._send(200, {"ok": True, **r})
+                return self._send(404, {"error": "not found"})
             if path == "/api/menu-config":
                 me = self._user()
                 if not me: return self._send(401, {"error": "Not logged in"})
