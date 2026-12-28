@@ -3,6 +3,7 @@ import { api, ApiError } from '../../lib/api';
 import { Card, inputCls } from '../ui';
 import { cn } from '../../utils';
 import PeriodOverview from './PeriodOverview';
+import UserSelect from '../UserSelect';
 import GanttOverview from './GanttOverview';
 
 const fmtHm = (h: number) => { const m = Math.round((h || 0) * 60); return `${Math.floor(m / 60)}h${m % 60 ? ' ' + (m % 60) + 'm' : ' 0m'}`; };
@@ -12,7 +13,6 @@ function NewPeriodModal({ onClose, onCreated, prefill }: { onClose: () => void; 
   const now = new Date();
   const [programs, setPrograms] = useState<any[]>([]);
   const [contracts, setContracts] = useState<any[]>([]);
-  const [users, setUsers] = useState<any[]>([]);
   const [programId, setProgramId] = useState('');
   const [contractId, setContractId] = useState('');
   const [year, setYear] = useState(prefill?.year ?? now.getFullYear());
@@ -24,7 +24,6 @@ function NewPeriodModal({ onClose, onCreated, prefill }: { onClose: () => void; 
   useEffect(() => {
     api<any[]>('/programs').then(ps => setPrograms((ps || []).filter(p => p.status !== 'archived'))).catch(() => {});
     api<any[]>('/contracts?status=active').then(cs => setContracts(cs || [])).catch(() => {});
-    api<any[]>('/users').then(u => setUsers(u || [])).catch(() => {});
   }, []);
   const linked = useMemo(() => contracts.filter(c => (programs.find(p => p.id === programId)?.contract_ids || []).includes(c.id)), [contracts, programs, programId]);
   const daysInMonth = new Date(year, month, 0).getDate();
@@ -68,10 +67,7 @@ function NewPeriodModal({ onClose, onCreated, prefill }: { onClose: () => void; 
         </div>
         <div className="mb-2 rounded bg-slate-50 px-2 py-1 text-[11px] tabular text-slate-500">Period: {ps} → {pe}</div>
         <label className="text-[11px] font-semibold text-slate-500">Worker</label>
-        <select value={worker} onChange={e => setWorker(e.target.value)} className={cn(inputCls, 'mb-2 w-full py-1.5 text-xs')}>
-          <option value="">{selContract?.worker_name || '— session user —'}</option>
-          {(users.length ? users : [{ username: selContract?.worker_name || '' }]).map(u => <option key={u.username} value={u.username}>{u.name || u.username} ({u.username})</option>)}
-        </select>
+        <UserSelect value={worker} onChange={setWorker} className="mb-2" />
         <label className="text-[11px] font-semibold text-slate-500">Allocated hours (default {selContract?.default_period_hours ?? '—'})</label>
         <input type="number" step="any" value={alloc} onChange={e => setAlloc(e.target.value)} className={cn(inputCls, 'mb-2 w-full py-1.5 text-xs')} />
         {dup && <div className="mb-2 rounded bg-amber-50 p-2 text-[11px] text-amber-800">A report already exists (v{dup.next_version - 1}). <button className="font-bold underline" onClick={() => submit(true)}>Create new version v{dup.next_version}</button></div>}

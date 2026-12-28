@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, createContext, useContext, useCallback } from 'react';
+import { createPortal } from 'react-dom';
 import { cn } from '../utils';
 import { inputCls } from './ui';
 
@@ -17,12 +18,13 @@ export function Modal({ title, subtitle, onClose, children, footer, wide }: {
     inp?.focus();
     return () => document.removeEventListener('keydown', onKey);
   }, []);
-  return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4" onClick={onClose}>
+  return createPortal(
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/45 p-4" onClick={onClose}>
       <div ref={ref} role="dialog" aria-modal="true" aria-labelledby="dlg-title"
-        className={cn('glass-elev max-h-[90vh] w-full overflow-y-auto rounded-3xl', wide ? 'max-w-2xl' : 'max-w-md')}
+        className={cn('flex max-h-[88dvh] w-full flex-col overflow-hidden rounded-[26px] border border-white/90 shadow-2xl', wide ? 'max-w-2xl' : 'max-w-md')}
+        style={{ background: 'rgba(255,255,255,0.94)', backdropFilter: 'blur(24px)', WebkitBackdropFilter: 'blur(24px)' }}
         onClick={e => e.stopPropagation()}>
-        <div className="flex items-start border-b border-slate-100 px-5 py-3.5">
+        <div className="flex shrink-0 items-start border-b border-slate-100 px-5 py-3.5">
           <div>
             <div id="dlg-title" className="text-sm font-bold text-navy">{title}</div>
             {subtitle && <div className="text-[11px] text-slate-400">{subtitle}</div>}
@@ -30,10 +32,10 @@ export function Modal({ title, subtitle, onClose, children, footer, wide }: {
           <span className="flex-1" />
           <button onClick={onClose} aria-label="Close" className="rounded p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-600">✕</button>
         </div>
-        <div className="p-5">{children}</div>
-        {footer && <div className="flex justify-end gap-2 border-t border-slate-100 px-5 py-3">{footer}</div>}
+        <div className="flex-1 overflow-y-auto p-5">{children}</div>
+        {footer && <div className="flex shrink-0 justify-end gap-2 border-t border-slate-100 px-5 py-3">{footer}</div>}
       </div>
-    </div>
+    </div>, document.body
   );
 }
 
