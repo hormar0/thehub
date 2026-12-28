@@ -20,6 +20,7 @@ import DecisionsView from './components/views/DecisionsView';
 import ProgramFlowView from './components/views/ProgramFlowView';
 import TimeView from './components/views/TimeView';
 import ResourcesView from './components/views/ResourcesView';
+import StatusReportsView from './components/views/StatusReportsView';
 import InitiativeDrawer from './components/InitiativeDrawer';
 import NewInitiativeModal from './components/NewInitiativeModal';
 import RiskModal from './components/RiskModal';
@@ -60,6 +61,7 @@ export default function App() {
             {state.view === 'risks' && <RisksView />}
             {state.view === 'time' && <TimeView />}
             {state.view === 'resources' && <ResourcesView />}
+            {state.view === 'status_reports' && <StatusReportsView />}
             {state.view === 'home' && <ProgramDashboard />}
             {state.view === 'program' && <ProgramFlowView />}
             {state.view === 'projects' && <ProjectsView />}

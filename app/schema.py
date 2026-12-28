@@ -289,6 +289,35 @@ CREATE TABLE IF NOT EXISTS invoice_basis_log (
     sent_at TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS weekly_status_reports (
+    id TEXT PRIMARY KEY,
+    project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    program_id TEXT REFERENCES programs(id) ON DELETE SET NULL,
+    iso_year INTEGER NOT NULL,
+    iso_week INTEGER NOT NULL,
+    week_label TEXT NOT NULL,
+    week_start TEXT NOT NULL,
+    week_end TEXT NOT NULL,
+    lead_username TEXT NOT NULL DEFAULT '',
+    lead_name TEXT NOT NULL DEFAULT '',
+    hub_rag TEXT NOT NULL DEFAULT 'green' CHECK (hub_rag IN ('green','amber','red')),
+    hub_rag_reason TEXT NOT NULL DEFAULT '',
+    summary TEXT NOT NULL DEFAULT '',
+    overview_bullets_json TEXT NOT NULL DEFAULT '[]',
+    results_achieved_json TEXT NOT NULL DEFAULT '[]',
+    previewed_activities_json TEXT NOT NULL DEFAULT '[]',
+    deliverables_snapshot_json TEXT,
+    raid_snapshot_json TEXT,
+    status TEXT NOT NULL DEFAULT 'draft' CHECK (status IN ('draft','saved')),
+    saved_at TEXT, saved_by TEXT,
+    created_by TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    UNIQUE (project_id, iso_year, iso_week)
+);
+CREATE INDEX IF NOT EXISTS idx_wsr_week ON weekly_status_reports(iso_year DESC, iso_week DESC);
+CREATE INDEX IF NOT EXISTS idx_wsr_project ON weekly_status_reports(project_id);
+
 CREATE TABLE IF NOT EXISTS app_settings (
     key TEXT PRIMARY KEY,
     value TEXT NOT NULL DEFAULT ''

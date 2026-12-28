@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { CalendarDays, ChartColumn, ChevronLeft, ChevronRight, Clock3, Flag, Gauge, Hexagon, Layers, ListChecks, PiggyBank, Settings, ShieldAlert, TriangleAlert, Users, Workflow } from 'lucide-react';
+import { CalendarDays, ChartColumn, ChevronLeft, ChevronRight, Clock3, FileBarChart2, Flag, Gauge, Hexagon, Layers, ListChecks, PiggyBank, Settings, ShieldAlert, TriangleAlert, Users, Workflow } from 'lucide-react';
 import { useHub } from '../store/HubContext';
 import type { ViewType } from '../types';
 import { cn } from '../utils';
@@ -17,6 +17,7 @@ const NAV: Array<{ label: string; icon: React.ElementType; view: ViewType }> = [
   { label: 'Time reporting', icon: Clock3, view: 'time' },
   { label: 'Expenses', icon: PiggyBank, view: 'expenses' },
   { label: 'Resources', icon: Users, view: 'resources' },
+  { label: 'Status Reports', icon: FileBarChart2, view: 'status_reports' },
   { label: 'Readiness', icon: Gauge, view: 'readiness' },
   { label: 'Portfolio views', icon: ChartColumn, view: 'list' },
   { label: 'Risk board', icon: ShieldAlert, view: 'risks' },

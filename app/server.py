@@ -315,6 +315,7 @@ def init_db():
         db.execute("UPDATE programs SET customer_id=(SELECT id FROM customers WHERE name=?) WHERE customer=? AND customer_id IS NULL", (nm, nm))
     # seed labels for program management users on first seed
     db.execute("UPDATE users SET labels='program management,psg' WHERE username IN ('areinhart','rcastellanos') AND (labels IS NULL OR labels='')")
+    db.execute("INSERT OR IGNORE INTO app_modules (name, label, enabled) VALUES ('status_reports', 'Weekly Status Reports', 1)")
     # default billing keys
     for k, v in [("billing_default_currency","SEK"),("billing_pdf_max_mb","5"),("allow_shared_projects","0")]:
         db.execute("INSERT OR IGNORE INTO app_settings (key, value) VALUES (?,?)", (k, v))
@@ -450,6 +451,29 @@ def mrf_compute(db, gate_id, stale_days=7):
             "computed_at": today.isoformat()}
 
 
+
+
+def _compute_project_hub_rag(db, project_id):
+    p = db.execute("SELECT * FROM projects WHERE id=?", (project_id,)).fetchone()
+    if not p: return {"rag": "green", "reason": "", "deliverables": [], "raid": []}
+    p = dict(p)
+    today = date.today().isoformat()
+    dels = rows(db.execute("SELECT * FROM deliverables WHERE project_id=? ORDER BY due_date", (project_id,)))
+    raid = rows(db.execute("SELECT * FROM raid WHERE status NOT IN ('closed','mitigated','resolved') AND (title LIKE ? OR description LIKE ?)", (f"%{project_id}%", f"%{project_id}%")))
+    done_states = ("completed", "accepted", "approved", "verified")
+    overdue = [d for d in dels if d["state"] not in done_states and d.get("due_date") and d["due_date"] < today]
+    blocked = [d for d in dels if d["state"] == "blocked"]
+    unver = [d for d in dels if d["state"] in done_states and not (d.get("evidence_ref") or "")]
+    crit = [r for r in raid if r["severity"] in ("very_high", "critical")]
+    high = [r for r in raid if r["severity"] == "high"]
+    rag, reason = "green", "On track"
+    if crit or blocked or len(overdue) >= 2 or p.get("light") == "red":
+        rag = "red"; reason = f"{len(crit)} critical risk(s) · {len(blocked)} blocked · {len(overdue)} overdue"
+    elif high or len(overdue) == 1 or unver or p.get("light") == "amber":
+        rag = "amber"; reason = f"{len(high)} high risk(s) · {len(overdue)} overdue · {len(unver)} unverified"
+    dl = [{"id": d["id"], "title": d["title"], "status": d["state"], "due_date": d.get("due_date"), "has_evidence": bool(d.get("evidence_ref")), "rag": "red" if d in overdue or d["state"] == "blocked" else ("green" if d["state"] in done_states else "amber")} for d in dels]
+    rl = [{"id": r["id"], "type": r["type"], "title": r["title"], "severity": r["severity"], "status": r["status"], "owner": r.get("owner")} for r in raid]
+    return {"rag": rag, "reason": reason, "deliverables": dl, "raid": rl}
 
 def build_program_dashboard(db, rawpath):
     from datetime import date as _date, timedelta as _td
@@ -1068,6 +1092,60 @@ async function go(){const m=document.getElementById('m');m.className='';
 
     def _do_get(self, path, db):
         try:
+            if path == "/api/status-reports":
+                me = self._user()
+                if not me: return self._send(401, {"error": "Not logged in"})
+                pq = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+                g = lambda k, d=None: pq.get(k, [d])[0]
+                sql = "SELECT * FROM weekly_status_reports WHERE 1=1"; args = []
+                if g("program_id"): sql += " AND program_id=?"; args.append(g("program_id"))
+                if g("project_id"): sql += " AND project_id=?"; args.append(g("project_id"))
+                if g("status"): sql += " AND status=?"; args.append(g("status"))
+                if g("q"): sql += " AND (id LIKE ? OR summary LIKE ?)"; args += [f"%{g('q')}%"] * 2
+                if g("week"):
+                    y, w = g("week").split("-W"); sql += " AND iso_year=? AND iso_week=?"; args += [int(y), int(w)]
+                sql += " ORDER BY iso_year DESC, iso_week DESC, project_id ASC"
+                reps = rows(db.execute(sql, args))
+                out = []
+                for r in reps:
+                    r = dict(r)
+                    if r["status"] == "draft":
+                        rag = _compute_project_hub_rag(db, r["project_id"])
+                        db.execute("UPDATE weekly_status_reports SET hub_rag=?, hub_rag_reason=?, updated_at=datetime('now') WHERE id=?", (rag["rag"], rag["reason"], r["id"]))
+                        r["hub_rag"], r["hub_rag_reason"] = rag["rag"], rag["reason"]
+                        r["deliverables"] = rag["deliverables"]; r["raid"] = rag["raid"]
+                    else:
+                        import json as _j
+                        r["deliverables"] = _j.loads(r["deliverables_snapshot_json"] or "[]")
+                        r["raid"] = _j.loads(r["raid_snapshot_json"] or "[]")
+                    r["project_name"] = (db.execute("SELECT name FROM projects WHERE id=?", (r["project_id"],)).fetchone() or {"name": r["project_id"]})["name"]
+                    r["program_name"] = (db.execute("SELECT name FROM programs WHERE id=?", (r["program_id"],)).fetchone() or {"name": ""})["name"] if r["program_id"] else ""
+                    out.append(r)
+                db.commit()
+                today = date.today(); iso = today.isocalendar()
+                all_weeks = sorted({(r["iso_year"], r["iso_week"]) for r in rows(db.execute("SELECT DISTINCT iso_year, iso_week FROM weekly_status_reports"))}, reverse=True)
+                kpis = {"current_week_label": f"W{iso[1]:02d} · {iso[0]}", "total_projects": db.execute("SELECT COUNT(*) c FROM projects").fetchone()["c"],
+                        "saved_this_week": sum(1 for r in out if r["iso_year"] == iso[0] and r["iso_week"] == iso[1] and r["status"] == "saved"),
+                        "pending_drafts": sum(1 for r in out if r["status"] == "draft"),
+                        "rag_counts": {"green": sum(1 for r in out if r["hub_rag"] == "green"), "amber": sum(1 for r in out if r["hub_rag"] == "amber"), "red": sum(1 for r in out if r["hub_rag"] == "red")},
+                        "available_weeks": [f"{y}-W{w:02d}" for y, w in all_weeks]}
+                return self._send(200, {"reports": out, "kpis": kpis})
+            if path.startswith("/api/status-reports/") and path.count("/") == 3:
+                me = self._user()
+                if not me: return self._send(401, {"error": "Not logged in"})
+                rid = path.split("/api/status-reports/")[-1]
+                r = db.execute("SELECT * FROM weekly_status_reports WHERE id=?", (rid,)).fetchone()
+                if not r: return self._send(404, {"error": "not found"})
+                r = dict(r)
+                if r["status"] == "draft":
+                    rag = _compute_project_hub_rag(db, r["project_id"])
+                    r["deliverables"] = rag["deliverables"]; r["raid"] = rag["raid"]; r["hub_rag"] = rag["rag"]; r["hub_rag_reason"] = rag["reason"]
+                else:
+                    import json as _j
+                    r["deliverables"] = _j.loads(r["deliverables_snapshot_json"] or "[]"); r["raid"] = _j.loads(r["raid_snapshot_json"] or "[]")
+                prev = db.execute("SELECT id FROM weekly_status_reports WHERE project_id=? AND iso_year=? AND iso_week=?", (r["project_id"], r["iso_year"], r["iso_week"] - 1)).fetchone()
+                r["previous_week_report_id"] = prev["id"] if prev else None
+                return self._send(200, r)
             if path == "/api/kanban/setup":
                 me = self._user()
                 if not me: return self._send(401, {"error": "Not logged in"})
@@ -2176,6 +2254,58 @@ async function go(){const m=document.getElementById('m');m.className='';
                 cid = path.split("/api/customers/")[-1].split("/")[0]
                 if body.get("status") not in ("active", "archived"): return self._send(400, {"error": "invalid status"})
                 db.execute("UPDATE customers SET status=?, updated_at=datetime('now') WHERE id=?", (body.get("status"), cid))
+                db.commit(); return self._send(200, {"ok": True})
+            if path == "/api/status-reports/create":
+                me = self._user()
+                if not me: return self._send(401, {"error": "Not logged in"})
+                pid = body.get("project_id")
+                if not pid or not db.execute("SELECT 1 FROM projects WHERE id=?", (pid,)).fetchone(): return self._send(400, {"error": "project_id required"})
+                iso = date.today().isocalendar()
+                y, w = body.get("iso_year") or iso[0], body.get("iso_week") or iso[1]
+                dup = db.execute("SELECT id FROM weekly_status_reports WHERE project_id=? AND iso_year=? AND iso_week=?", (pid, y, w)).fetchone()
+                if dup: return self._send(409, {"exists": True, "existing_id": dup["id"]})
+                prj = db.execute("SELECT * FROM projects WHERE id=?", (pid,)).fetchone()
+                lead = body.get("lead_username") or prj["pm"] or me["username"]
+                u = db.execute("SELECT name FROM users WHERE username=?", (lead,)).fetchone()
+                ws = date.fromisocalendar(y, w, 1); we = date.fromisocalendar(y, w, 7)
+                rid = f"WSR-{pid}-{y}-W{w:02d}"
+                results = []
+                if body.get("copy_from_last_week"):
+                    prev = db.execute("SELECT previewed_activities_json FROM weekly_status_reports WHERE project_id=? AND iso_year=? AND iso_week=?", (pid, y, w - 1)).fetchone()
+                    if prev: results = json.loads(prev["previewed_activities_json"] or "[]")
+                db.execute("INSERT INTO weekly_status_reports (id, project_id, program_id, iso_year, iso_week, week_label, week_start, week_end, lead_username, lead_name, results_achieved_json, status, created_by, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,datetime('now'),datetime('now'))",
+                           (rid, pid, prj["program_id"], y, w, f"W{w:02d} · {y}", ws.isoformat(), we.isoformat(), lead, (u["name"] if u else lead), json.dumps(results), "draft", me["username"]))
+                db.commit(); return self._send(200, {"ok": True, "id": rid})
+            if path == "/api/status-reports/update":
+                me = self._user()
+                if not me: return self._send(401, {"error": "Not logged in"})
+                r = db.execute("SELECT * FROM weekly_status_reports WHERE id=?", (body.get("id"),)).fetchone()
+                if not r: return self._send(404, {"error": "not found"})
+                if r["status"] == "saved": return self._send(409, {"error": "saved report is locked — reopen first"})
+                db.execute("UPDATE weekly_status_reports SET summary=?, overview_bullets_json=?, results_achieved_json=?, previewed_activities_json=?, lead_username=?, updated_at=datetime('now') WHERE id=?",
+                           (body.get("summary", r["summary"]), json.dumps(body.get("overview_bullets", json.loads(r["overview_bullets_json"] or "[]"))), json.dumps(body.get("results_achieved", json.loads(r["results_achieved_json"] or "[]"))), json.dumps(body.get("previewed_activities", json.loads(r["previewed_activities_json"] or "[]"))), body.get("lead_username", r["lead_username"]), body.get("id")))
+                db.commit(); return self._send(200, {"ok": True})
+            if path == "/api/status-reports/save":
+                me = self._user()
+                if not me: return self._send(401, {"error": "Not logged in"})
+                r = db.execute("SELECT * FROM weekly_status_reports WHERE id=?", (body.get("id"),)).fetchone()
+                if not r: return self._send(404, {"error": "not found"})
+                rag = _compute_project_hub_rag(db, r["project_id"])
+                db.execute("UPDATE weekly_status_reports SET hub_rag=?, hub_rag_reason=?, deliverables_snapshot_json=?, raid_snapshot_json=?, status='saved', saved_at=?, saved_by=?, updated_at=datetime('now') WHERE id=?",
+                           (rag["rag"], rag["reason"], json.dumps(rag["deliverables"]), json.dumps(rag["raid"]), datetime.now(timezone.utc).isoformat(), me["username"], body.get("id")))
+                db.commit(); return self._send(200, {"ok": True, "hub_rag": rag["rag"]})
+            if path == "/api/status-reports/reopen":
+                me = self._user()
+                if not me: return self._send(401, {"error": "Not logged in"})
+                db.execute("UPDATE weekly_status_reports SET status='draft', saved_at=NULL, saved_by=NULL, updated_at=datetime('now') WHERE id=?", (body.get("id"),))
+                db.commit(); return self._send(200, {"ok": True})
+            if path == "/api/status-reports/delete":
+                me = self._user()
+                if not me: return self._send(401, {"error": "Not logged in"})
+                r = db.execute("SELECT * FROM weekly_status_reports WHERE id=?", (body.get("id"),)).fetchone()
+                if not r: return self._send(404, {"error": "not found"})
+                if r["status"] == "saved" and me["role"] != "admin": return self._send(403, {"error": "only admin can delete saved reports"})
+                db.execute("DELETE FROM weekly_status_reports WHERE id=?", (body.get("id"),))
                 db.commit(); return self._send(200, {"ok": True})
             if path == "/api/resources/import-existing":
                 me = self._user()
