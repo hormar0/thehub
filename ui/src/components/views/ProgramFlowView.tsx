@@ -6,6 +6,7 @@ import { Modal, ConfirmDialog, useToast } from '../Dialog';
 import { KanbanBoard, KanbanColumn, KanbanCard, SetupFlowStepper, LineageRibbon } from '../kanban/Kanban';
 import CopyChartButton from '../CopyChartButton';
 import { useRef } from 'react';
+import { Diamond, ChevronDown, ChevronUp } from 'lucide-react';
 
 const PHASE_COLS = (phases: any[]) => phases.map((p: any) => p.id);
 
@@ -18,6 +19,8 @@ export default function ProgramFlowView() {
   const [evidence, setEvidence] = useState<{ id: string; col: string } | null>(null);
   const [evLink, setEvLink] = useState('');
   const [conflict, setConflict] = useState<any | null>(null);
+  const [gatesOpen, setGatesOpen] = useState(true);
+  const [gateModal, setGateModal] = useState<any | null>(null);
   const [selChain, setSelChain] = useState<Array<{ label: string; missing?: boolean }>>([]);
   const boardRef = useRef<SVGSVGElement>(null);
   const load = () => {
@@ -65,13 +68,41 @@ export default function ProgramFlowView() {
         ]} />
       )}
       {selChain.length > 0 && <LineageRibbon chain={selChain} />}
+      {mode === 'phases' && (d.gates || []).length > 0 && (
+        <div className="glass-panel flex items-center gap-2 overflow-x-auto rounded-2xl px-3 py-2">
+          <button onClick={() => setGatesOpen(!gatesOpen)} className="flex shrink-0 items-center gap-1.5 text-[11px] font-bold text-navy">
+            Gates &amp; Milestones <span className="rounded-full bg-slate-200 px-1.5 text-[10px] tabular">{d.gates.length}</span> {gatesOpen ? <ChevronUp size={12} /> : <ChevronDown size={12} />}
+          </button>
+          {gatesOpen && (d.gates || []).map((g: any) => (
+            <button key={g.id} onClick={() => setGateModal(g)} title={`${g.name} — ${g.scheduled_date || g.date}`}
+              className="flex shrink-0 items-center gap-1.5 rounded-full border border-white/70 bg-white/60 px-2.5 py-1 text-[10px] font-semibold text-slate-700 hover:bg-white">
+              <Diamond size={10} className={g.status === 'passed' ? 'text-emerald-600' : g.status === 'failed' || g.status === 'held' ? 'text-rose-500' : g.status === 'in_progress' || g.status === 'passed_with_conditions' ? 'text-amber-500' : 'text-slate-400'} />
+              {g.id} · {(g.scheduled_date || g.date || '').slice(5)}
+            </button>
+          ))}
+        </div>
+      )}
       <KanbanBoard>
         {cols.map((col: string, ci: number) => {
           const colCards = cards.filter((c: any) => c.column_id === col);
           const name = colNames[ci] || col;
+          const ph = (d.phases || [])[ci];
+          const phaseGates = (d.gates || []).filter((g: any) => {
+            const gd = g.scheduled_date || g.date || '';
+            if (ph && ph.start_date && ph.end_date && gd) return ph.start_date <= gd && gd <= ph.end_date;
+            return g.phase === ph?.id || g.phase === name;
+          });
           return (
             <div key={col} className="flex items-start gap-1">
               <KanbanColumn title={name} count={colCards.length} wip={mode === 'deliverables' ? d.wip_limit : null} onDropCard={(id) => { const c = cards.find((x: any) => x.id === id); if (c) move(c, col); }}>
+                {mode === 'phases' && phaseGates.length > 0 && (
+                  <div className="-mt-1 mb-1 flex flex-wrap gap-1 px-1">
+                    {phaseGates.slice(0, 2).map((g: any) => (
+                      <button key={g.id} onClick={() => setGateModal(g)} className="rounded-full border border-white/70 bg-white/60 px-1.5 py-0.5 text-[9px] font-bold text-slate-600 hover:bg-white">◆ {g.id}</button>
+                    ))}
+                    {phaseGates.length > 2 && <span className="rounded-full bg-slate-200/70 px-1.5 py-0.5 text-[9px] font-bold text-slate-500">+{phaseGates.length - 2} more</span>}
+                  </div>
+                )}
                 {colCards.map((c: any) => (
                   <KanbanCard key={c.id} cardId={c.id} rag={c.calculated_rag} title={`${c.id} · ${c.title}`} sub={c.owner || c.sap_phase || ''}
                     meta={<div className="flex flex-wrap gap-1">{c.is_generic_owner && <span className="rounded bg-amber-100 px-1 text-[9px] font-bold text-amber-700">Generic owner</span>}{c.is_unverified && <span className="rounded bg-amber-100 px-1 text-[9px] font-bold text-amber-700">Unverified</span>}{c.target_date && <span className="text-[9px] tabular text-slate-400">{c.target_date}</span>}</div>}
@@ -79,20 +110,22 @@ export default function ProgramFlowView() {
                     onClick={() => setSelChain([{ label: c.program_name || 'Program' }, { label: c.project_id || c.id }, { label: c.title }])} />
                 ))}
               </KanbanColumn>
-              {mode === 'phases' && (d.gates || []).length > 0 && ci === Math.floor(cols.length / 2) && (
-                <div className="flex flex-col items-center gap-1 pt-3">
-                  {(d.gates || []).map((g: any) => (
-                    <div key={g.id} title={`${g.name} ${g.scheduled_date || g.date} (${g.status})`} className="flex h-7 w-7 rotate-45 items-center justify-center rounded-md border border-white/60 bg-white/70 shadow-sm backdrop-blur" style={{ borderColor: g.status === 'passed' ? '#10B981' : g.status === 'hold' ? '#EF4444' : '#F59E0B' }}>
-                      <span className="-rotate-45 text-[9px] font-bold text-slate-500">◆</span>
-                    </div>
-                  ))}
-                </div>
-              )}
             </div>
           );
         })}
       </KanbanBoard>
       <svg ref={boardRef} className="hidden" viewBox="0 0 10 10" />
+      {gateModal && (
+        <Modal title={`Gate ${gateModal.id}`} subtitle={gateModal.name} onClose={() => setGateModal(null)}
+          footer={<button onClick={() => { setGateModal(null); window.dispatchEvent(new CustomEvent('hub:goto', { detail: 'gates' })); }} className="rounded-lg bg-navy px-3 py-1.5 text-xs font-semibold text-white">View in Gates →</button>}>
+          <div className="space-y-1 text-xs text-slate-600">
+            <div><b>Name:</b> {gateModal.name}</div>
+            <div><b>Scheduled:</b> {gateModal.scheduled_date || gateModal.date}</div>
+            <div><b>Chair:</b> {gateModal.chair || '—'}</div>
+            <div><b>Status:</b> <span className="rounded-full bg-slate-100 px-2 py-0.5 text-[10px] font-bold">{gateModal.status}</span></div>
+          </div>
+        </Modal>
+      )}
       {evidence && (
         <Modal title="Evidence required" subtitle={`Moving ${evidence.id} to "${evidence.col}" — link evidence to complete, or move as Unverified.`} onClose={() => setEvidence(null)}
           footer={<>
