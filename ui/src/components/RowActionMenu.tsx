@@ -3,7 +3,7 @@ import { createPortal } from 'react-dom';
 import { MoreVertical } from 'lucide-react';
 import { cn } from '../utils';
 
-export interface RowAction { label: string; icon?: React.ElementType; onClick: () => void; destructive?: boolean; divider?: boolean; disabled?: boolean }
+export interface RowAction { label: string; icon?: React.ElementType; onClick: () => void; destructive?: boolean; divider?: boolean; disabled?: boolean; active?: boolean }
 
 export default function RowActionMenu({ actions }: { actions: RowAction[] }) {
   const [open, setOpen] = useState(false);
