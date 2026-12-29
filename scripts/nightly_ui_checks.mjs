@@ -307,7 +307,7 @@ async function contractSettingsTiles() {
   const menu = await api('/api/menu-config', { user: 'qa_admin' });
   const tiles = menu.settings_submenus || [];
   const groups = new Set(tiles.map(tile => tile.group_name));
-  record('FE-018', tiles.length === 10 && groups.size === 3 && arrayFields(tiles, ['id', 'group_name', 'label', 'subtitle', 'icon_key', 'position', 'visible']), 'Ten DB-driven Settings tiles in three groups');
+  record('FE-018', tiles.length === 11 && tiles.some(tile => tile.id === 'mistral') && groups.size === 3 && arrayFields(tiles, ['id', 'group_name', 'label', 'subtitle', 'icon_key', 'position', 'visible']), 'Eleven DB-driven Settings tiles in three groups');
   const settings = source('src/components/views/SettingsView.tsx');
   record('FE-018', settings.includes('tile.group_name') && settings.includes('tile.subtitle') && settings.includes('TILE_ICONS[tile.icon_key]') && !settings.includes('TILE_META') && !settings.includes('app_store'), 'Settings renders API metadata without hardcoded tiles or App Store');
 }
@@ -453,7 +453,7 @@ async function contractEveryView() {
     ['Resources Capacity', '/api/resources/capacity?bucket=week&periods=12', data => fields(data, ['buckets', 'rows']) && Array.isArray(data.buckets) && Array.isArray(data.rows)],
     ['Resources Actuals', '/api/resources/actuals', data => arrayFields(data, ['resource_id', 'name', 'planned', 'actual', 'status_flag'])],
     ['Readiness', '/api/readiness', data => data && typeof data === 'object'],
-    ['Settings', '/api/menu-config', data => data.settings_submenus?.length === 10],
+    ['Settings', '/api/menu-config', data => data.settings_submenus?.length === 11],
     ['Settings Customers', '/api/customers', data => Array.isArray(data)],
     ['Settings Entities', '/api/entities', data => Array.isArray(data)],
     ['Settings Contracts', '/api/contracts', data => Array.isArray(data)],

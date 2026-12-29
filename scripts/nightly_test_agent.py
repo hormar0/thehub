@@ -204,7 +204,7 @@ FE_CHECKS = {
     "FE-015": "In the phone browser, confirm milestone/go-live ◆ markers and orthogonal SVG dependency arrows render and remain aligned.",
     "FE-016": "In the phone browser at 390px and 1440px, confirm the Roadmap header and Palette control are fully usable with no header scrollbar.",
     "FE-017": "In the phone browser, copy last week's Status Report, change a critical RAID item to flip RAG red, then Save and confirm editing is blocked.",
-    "FE-018": "In the phone browser, open Settings and each of the 10 DB-driven tiles and confirm every sub-page opens without a second sidebar or App Store tile.",
+    "FE-018": "In the phone browser, open Settings and each of the 11 DB-driven tiles and confirm every sub-page opens without a second sidebar or App Store tile.",
     "FE-022": "In the phone browser as admin, change Role Menus & Sub-Menus visibility for a role, verify the sidebar/Settings tiles update, then restore defaults.",
     "FE-027": "In the phone browser at 1440×900 and 390×844, verify document.documentElement.scrollWidth <= window.innerWidth + 2 and sidebar scrollHeight <= clientHeight + 2 on every view.",
     "FE-028": "In the phone browser, click through every view as all five QA roles and confirm zero pageerror, zero console.error, and zero unexpected 4xx/5xx requests.",
