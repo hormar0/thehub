@@ -7,6 +7,9 @@ TEST_TEMP_DIR = tempfile.mkdtemp(prefix="thehub-api-")
 os.environ["HUB_DB_PATH"] = os.path.join(TEST_TEMP_DIR, "test.db")
 os.environ["HUB_EXPORT_DIR"] = tempfile.mkdtemp()
 TEST_EXPORT_DIR = os.environ["HUB_EXPORT_DIR"]
+os.environ["HUB_NIGHTLY_DIR"] = os.path.join(TEST_TEMP_DIR, "Nightly_Test_Runs")
+TEST_NIGHTLY_DIR = os.environ["HUB_NIGHTLY_DIR"]
+os.makedirs(TEST_NIGHTLY_DIR, exist_ok=True)
 with socket.socket() as sock:
     sock.bind(("127.0.0.1", 0))
     PORT = sock.getsockname()[1]
@@ -605,6 +608,65 @@ try:
     chk('login with new password', call('/login', {'username': 'mokafor', 'password': 'newpass123'})[0] == 200)
     chk('reset token single-use', call('/reset', {'token': tok2, 'password': 'other99'})[0] == 400)
     with urllib.request.urlopen(BASE + '/reset?token=' + tok2, timeout=15) as r: chk('/reset page 200', r.status == 200)
+    chk('qa nightly latest 401 unauthenticated', call('/qa/nightly/latest')[0] == 401)
+    chk('qa nightly latest 403 non-admin', call('/qa/nightly/latest', tok=vtok)[0] == 403)
+    s, qa_empty = call('/qa/nightly/latest', tok=atok)
+    chk('qa nightly latest 200 with no reports', s == 200 and qa_empty.get('latest') is None and qa_empty.get('recent_runs') == [] and qa_empty.get('directory') == TEST_NIGHTLY_DIR)
+    chk('qa nightly run 401 unauthenticated', call('/qa/nightly/run', {})[0] == 401)
+    chk('qa nightly run 403 non-admin', call('/qa/nightly/run', {}, tok=vtok)[0] == 403)
+    qa_fixture = {'verdict': 'GO', 'started_at': '2099-01-01T00:00:00+00:00', 'summary': {'total': 1, 'pass': 1, 'fail': 0, 'blocked': 0, 'manual_spotcheck': 0}, 'results': [], 'ui': {'mode': 'TEST'}}
+    with open(os.path.join(TEST_NIGHTLY_DIR, 'nightly_test_results_20990101.json'), 'w', encoding='utf-8') as handle:
+        json.dump(qa_fixture, handle)
+    s, qa_latest = call('/qa/nightly/latest', tok=atok)
+    chk('qa nightly latest reads dated JSON and recent runs', s == 200 and qa_latest.get('latest', {}).get('verdict') == 'GO' and len(qa_latest.get('recent_runs', [])) == 1 and qa_latest['recent_runs'][0]['summary']['pass'] == 1)
+    import importlib.util as _importlib_util
+    import zipfile as _zipfile
+    from xml.sax.saxutils import escape as _xml_escape
+    root_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    agent_path = os.path.join(root_dir, 'scripts', 'nightly_test_agent.py')
+    spec = _importlib_util.spec_from_file_location('thehub_nightly_test_agent', agent_path)
+    nightly_module = _importlib_util.module_from_spec(spec)
+    sys.modules[spec.name] = nightly_module
+    spec.loader.exec_module(nightly_module)
+    workbook_path = os.path.join(TEST_TEMP_DIR, 'workbook-contract.xlsx')
+    def workbook_sheet(rows):
+        xml_rows = []
+        for row_index, values in enumerate(rows, 1):
+            cells = []
+            for col_index, value in enumerate(values):
+                letters = ''
+                number = col_index + 1
+                while number:
+                    number, remainder = divmod(number - 1, 26)
+                    letters = chr(65 + remainder) + letters
+                cells.append(f'<c r="{letters}{row_index}" t="inlineStr"><is><t>{_xml_escape(str(value))}</t></is></c>')
+            xml_rows.append('<row r="' + str(row_index) + '">' + ''.join(cells) + '</row>')
+        return '<?xml version="1.0" encoding="UTF-8"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData>' + ''.join(xml_rows) + '</sheetData></worksheet>'
+    frontend_rows = [['ID', 'Plan ID', 'Priority', 'Title', 'UI check'], ['FE-001', 'TP-01', 'P0', 'Workbook-specific frontend title', 'Workbook-specific exact UI check']]
+    with _zipfile.ZipFile(workbook_path, 'w') as archive:
+        sheets = []
+        relationships = []
+        for index, name in enumerate(nightly_module.REQUIRED_SHEETS, 1):
+            sheets.append(f'<sheet name="{_xml_escape(name)}" sheetId="{index}" r:id="rId{index}"/>')
+            relationships.append(f'<Relationship Id="rId{index}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet{index}.xml"/>')
+            archive.writestr(f'xl/worksheets/sheet{index}.xml', workbook_sheet(frontend_rows if name == 'Frontend Test Cases' else []))
+        archive.writestr('xl/workbook.xml', '<?xml version="1.0" encoding="UTF-8"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets>' + ''.join(sheets) + '</sheets></workbook>')
+        archive.writestr('xl/_rels/workbook.xml.rels', '<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' + ''.join(relationships) + '</Relationships>')
+    workbook_data = nightly_module.load_workbook(workbook_path)
+    workbook_registry = nightly_module.CaseRegistry(workbook_data)
+    workbook_fe = workbook_registry.frontend_metadata()[0]
+    chk('stdlib XLSX parser loads every required tab', workbook_data.loaded and len(workbook_data.sheets) == len(nightly_module.REQUIRED_SHEETS))
+    chk('workbook FE title and exact check are dynamic', workbook_fe['title'] == 'Workbook-specific frontend title' and workbook_fe['check'] == 'Workbook-specific exact UI check' and workbook_fe['priority'] == 'P0')
+    fallback_registry = nightly_module.CaseRegistry(nightly_module.WorkbookData(users=nightly_module.fallback_users(), plans=dict(nightly_module.PLAN_TITLES)))
+    fallback_fe = fallback_registry.frontend_metadata()
+    chk('zero-browser FE metadata separates automated and manual scopes', len(fallback_fe) == 28 and {item['id'] for item in fallback_fe if item['manual']} == nightly_module.FE_MANUAL_IDS and all(item['check'] and '\n' not in item['check'] for item in fallback_fe))
+    fe_specs = {item.id: item for item in fallback_registry.frontend_specs}
+    chk('FE runner errors block automated cases and preserve manual instructions', nightly_module.frontend_error_result(fe_specs['FE-002'], 'runner unavailable')['status'] == 'BLOCKED' and nightly_module.frontend_error_result(fe_specs['FE-006'], 'runner unavailable')['status'] == 'MANUAL_SPOTCHECK' and 'MANUAL_SPOTCHECK:' in nightly_module.frontend_error_result(fe_specs['FE-006'], 'runner unavailable')['detail'] and nightly_module.frontend_error_result(fe_specs['FE-006'], 'build failed', 'FAIL')['status'] == 'FAIL')
+    p0_manual = [{'id': 'FE-001', 'priority': 'P0', 'status': 'MANUAL_SPOTCHECK'}]
+    p1_manual = [{'id': 'FE-002', 'priority': 'P1', 'status': 'MANUAL_SPOTCHECK'}]
+    chk('P0 MANUAL_SPOTCHECK forces NO-GO', nightly_module.verdict_for(p0_manual, []) == 'NO-GO')
+    chk('P1 MANUAL_SPOTCHECK remains CONDITIONAL', nightly_module.verdict_for(p1_manual, []) == 'CONDITIONAL')
+    chk('all PASS returns GO', nightly_module.verdict_for([{'id': 'BE-001', 'priority': 'P0', 'status': 'PASS'}], []) == 'GO')
     migration_db = _catalog_sqlite.connect(os.environ["HUB_DB_PATH"])
     migration_db.execute("UPDATE role_menu_configs SET updated_at=NULL WHERE user_type='admin'")
     legacy_items = [{"id": "home", "visible": True, "pinned": True}, {"id": "home", "visible": True, "pinned": False}, {"id": "dashboard", "visible": True, "pinned": True}, {"id": "list", "visible": True, "pinned": False}, {"id": "time", "visible": True, "pinned": False}]

@@ -1,9 +1,5 @@
 #!/data/data/com.termux/files/usr/bin/bash
-# Copies The Hub error log to Google Drive (via rclone remote "gdrive:") every run.
-# Install once on the tablet:
-#   pkg install -y cronie rclone
-#   rclone config            # add remote named "gdrive" (Google Drive)
-#   bash ~/thehub/setup_error_backup.sh
+# Writes The Hub error log archives to local Download/thehub for DriveSync.
 set -e
 HUB_OUT="$HOME/storage/shared/Download/thehub"
 if ! mkdir -p "$HUB_OUT" 2>/dev/null || [ ! -w "$HUB_OUT" ]; then
@@ -38,7 +34,7 @@ elif [ -f server.log ]; then
 fi
 [ -f logs/error-log.jsonl ] && cp logs/error-log.jsonl "$OUT/error-log.jsonl"
 tar czf "$HUB_OUT/thehub_errorlog_$STAMP.tgz" -C "$OUT" . && rm -rf "$OUT"
-rclone copy "$HUB_OUT/thehub_errorlog_$STAMP.tgz" gdrive:TheHubErrorLogs/ && echo "uploaded thehub_errorlog_$STAMP.tgz"
+echo "saved thehub_errorlog_$STAMP.tgz to $HUB_OUT for DriveSync"
 # keep only the newest 20 locally
 python3 -c "
 import os

@@ -116,6 +116,23 @@ bash "$HOME/thehub/update.sh"
 EOS
 chmod +x "$HOME/bin/update"
 grep -q '$HOME/bin' "$HOME/.bashrc" 2>/dev/null || echo 'export PATH="$HOME/bin:$PATH"' >> "$HOME/.bashrc"
+grep -q '# The Hub — run nightly tests' "$HOME/.bashrc" 2>/dev/null || cat >> "$HOME/.bashrc" <<'EOS'
+# The Hub — run nightly tests
+test() {
+  if [ "$#" -eq 0 ]; then
+    bash "$HOME/thehub/run_nightly_tests.sh"
+    return $?
+  fi
+  case "$1" in
+    --*|TP-*)
+      bash "$HOME/thehub/run_nightly_tests.sh" "$@"
+      ;;
+    *)
+      builtin test "$@"
+      ;;
+  esac
+}
+EOS
 
 echo "==> Version: $(git describe --tags --always)"
 

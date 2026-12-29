@@ -140,6 +140,14 @@ try:
     assert live_value(live_db) == "keep-live"
     print("PASS second consecutive update succeeds with dirty post-build ui/dist")
 
+    bashrc = (HOME / ".bashrc").read_text(encoding="utf-8")
+    assert bashrc.count("# The Hub — run nightly tests") == 1 and "builtin test \"$@\"" in bashrc
+    wrapper_probe = output([REAL_BASH, "-c", 'source "$HOME/.bashrc"\nbash() { printf "%s\\n" "$*"; }\ntest\ntest --backend-only\ntest TP-03\ntest -f "$1"\nprintf "builtin=%s\\n" "$?"\ntest -f "$2"\nprintf "missing=%s\\n" "$?"\n', "probe", str(TABLET / "notes.txt"), str(TABLET / "missing.txt")], TABLET, env)
+    assert f"{HOME}/thehub/run_nightly_tests.sh\n" in wrapper_probe
+    assert "run_nightly_tests.sh --backend-only" in wrapper_probe and "run_nightly_tests.sh TP-03" in wrapper_probe
+    assert "builtin=0" in wrapper_probe and "missing=1" in wrapper_probe
+    print("PASS guarded test wrapper routes nightly arguments and delegates ordinary builtin tests")
+
     write(TABLET / "app" / "dummy.py", "local uncommitted work\n")
     write(SEED / "app" / "dummy.py", "upstream conflicting work\n")
     git(SEED, env, "add", "--", "app/dummy.py")
@@ -160,7 +168,7 @@ try:
     assert "git pull --ff-only origin \"$BRANCH\"" in script
     assert "rm -f app/milestonehub.db" not in script and "rclone" not in script.lower()
     print("PASS unrelated local work and live runtime data remain preserved")
-    print("TOTAL 6  FAILS 0")
+    print("TOTAL 7  FAILS 0")
 except Exception:
     print(f"FAILED FIXTURE RETAINED AT {TEMP}")
     raise

@@ -125,19 +125,6 @@ async function startServer() {
   throw new Error('server did not become ready within 20 seconds');
 }
 
-function browserAvailable() {
-  for (const binary of ['chromium', 'chromium-browser', 'google-chrome', 'google-chrome-stable', 'chrome']) {
-    if (spawnSync('sh', ['-c', `command -v ${binary}`], { stdio: 'ignore' }).status === 0) return true;
-  }
-  for (const pkg of ['playwright', 'playwright-core', 'puppeteer']) {
-    try {
-      require.resolve(pkg);
-      return true;
-    } catch {}
-  }
-  return false;
-}
-
 function checkBuiltBundle() {
   const dist = path.join(UI, 'dist');
   const indexPath = path.join(dist, 'index.html');
@@ -466,9 +453,8 @@ async function renderSmoke() {
 
 try {
   await startServer();
-  const headless = browserAvailable();
-  console.log(`MODE ${headless ? 'browser-already-available-but-this-script-uses-fallback' : 'FALLBACK: no headless browser; Node bundle + React SSR + live HTTP API crawler'}`);
-  check('Test mode is explicitly reported', true, headless ? 'fallback despite available browser' : 'no browser binary or automation package found');
+  console.log('MODE Node bundle + React SSR + live HTTP API crawler; visual and interactive checks require MANUAL_SPOTCHECK');
+  check('Test mode is explicitly reported', true, 'no visual or interactive result is inferred from SSR or API checks');
   const assets = checkBuiltBundle();
   for (const asset of assets) {
     const response = await raw(asset, { auth: false });
@@ -482,7 +468,7 @@ try {
   await renderSmoke();
   check('Zero failed 4xx/5xx network requests', requests.every(request => request.status < 400), requests.filter(request => request.status >= 400).map(request => `${request.method} ${request.pathname} ${request.status}`).join(', '));
   check('All crawler requests used loopback only', requests.every(request => request.pathname.startsWith('/')));
-  console.log('NOT RUN actual browser pageerror, interactive click, scrollWidth, and sidebar scrollHeight metrics: no headless browser is installed');
+  console.log('MANUAL_SPOTCHECK: actual pageerror, console.error, interactive clicks, scrollWidth, and sidebar scrollHeight metrics were not measured');
 } catch (error) {
   check('E2E harness completed without exception', false, error.stack || String(error));
 } finally {

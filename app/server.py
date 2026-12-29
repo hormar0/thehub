@@ -8,8 +8,16 @@ import json
 import uuid
 import os
 import re
+import shlex
+import shutil
+import signal
+import socket
 import sqlite3
+import subprocess
+import sys
 import tempfile
+import threading
+import time
 import traceback
 import urllib.request
 import urllib.error
@@ -22,17 +30,20 @@ from xml.etree import ElementTree as ET
 from schema import SCHEMA, seed, seed_columns, seed_menu_catalogs, migrate_menu_configs, reset_role_menu, seed_starter_entities
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+PROJECT_ROOT = os.path.dirname(BASE_DIR)
 STATIC_DIR = os.path.join(BASE_DIR, "static")
+NIGHTLY_SCRIPT = os.path.join(PROJECT_ROOT, "scripts", "nightly_test_agent.py")
+NIGHTLY_RUN_LOCK = threading.Lock()
 MAX_BODY_BYTES = 12 * 1024 * 1024
 PUBLIC_GET_PREFIXES = ("/api/share/",)
 PUBLIC_GET_PATHS = {"/api/version"}
 PUBLIC_POST_PATHS = {"/api/login", "/api/register", "/api/forgot", "/api/reset", "/api/reset/validate", "/api/errors/log"}
-ADMIN_GET_PATHS = {"/api/errors", "/api/mistral"}
+ADMIN_GET_PATHS = {"/api/errors", "/api/mistral", "/api/qa/nightly/latest"}
 ADMIN_POST_PATHS = {
     "/api/users/add", "/api/mistral/save", "/api/mistral/test", "/api/errors/sync",
     "/api/taskapps/save", "/api/agents/update", "/api/agents/add", "/api/mail/test",
     "/api/menu-config", "/api/admin/role-menus", "/api/modules/toggle", "/api/agents/toggle",
-    "/api/exports/backup-db",
+    "/api/exports/backup-db", "/api/qa/nightly/run",
 }
 SELF_SERVICE_POST_PATHS = {"/api/preferences", "/api/logout", "/api/export/save", "/api/exports/save-file"}
 
@@ -128,6 +139,144 @@ def get_export_dir():
         except OSError:
             continue
     raise RuntimeError("No writable export directory available")
+
+
+def get_nightly_dir():
+    configured = os.environ.get("HUB_NIGHTLY_DIR")
+    candidates = []
+    if configured:
+        candidates.append(configured)
+    candidates.extend((
+        os.path.join(os.path.expanduser("~"), "storage", "shared", "Download", "thehub", "Nightly_Test_Runs"),
+        "/sdcard/Download/thehub/Nightly_Test_Runs",
+        os.path.join(PROJECT_ROOT, "exports", "Nightly_Test_Runs"),
+        os.path.join(tempfile.gettempdir(), "thehub-nightly-reports"),
+    ))
+    for candidate in dict.fromkeys(candidates):
+        try:
+            return _prepare_export_dir(candidate)
+        except OSError:
+            continue
+    raise RuntimeError("No writable nightly report directory available")
+
+
+def nightly_report_snapshot():
+    directory = get_nightly_dir()
+    reports = []
+    for filename in os.listdir(directory):
+        if not re.match(r"^nightly_test_results_\d{8}\.json$", filename):
+            continue
+        file_path = os.path.join(directory, filename)
+        if not os.path.isfile(file_path):
+            continue
+        try:
+            with open(file_path, encoding="utf-8") as handle:
+                payload = json.load(handle)
+            if not isinstance(payload, dict):
+                continue
+            stat = os.stat(file_path)
+            reports.append((stat.st_mtime, filename, file_path, payload))
+        except (OSError, ValueError, json.JSONDecodeError):
+            continue
+    reports.sort(key=lambda item: (item[0], item[1]), reverse=True)
+    recent = [{
+        "filename": filename,
+        "started_at": payload.get("started_at", ""),
+        "verdict": payload.get("verdict", ""),
+        "summary": payload.get("summary", {}),
+        "ui_mode": payload.get("ui", {}).get("mode", "") if isinstance(payload.get("ui"), dict) else "",
+    } for _, filename, _, payload in reports[:10]]
+    latest = reports[0][3] if reports else None
+    return {"latest": latest, "recent_runs": recent, "directory": directory}
+
+
+def execute_nightly_suite():
+    if not NIGHTLY_RUN_LOCK.acquire(blocking=False):
+        return 409, {"error": "A nightly QA run is already in progress"}
+    process = None
+    temp_dir = None
+    try:
+        try:
+            with socket.socket() as probe:
+                probe.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+                probe.bind(("127.0.0.1", 8099))
+        except OSError:
+            return 409, {"error": "Port 8099 is already in use"}
+        output_dir = get_nightly_dir()
+        temp_dir = tempfile.mkdtemp(prefix="thehub-qa-run-")
+        export_dir = os.path.join(temp_dir, "exports")
+        os.makedirs(export_dir, exist_ok=True)
+        env = dict(os.environ)
+        env.pop("HUB_NIGHTLY_UI_GUARD_RESULTS", None)
+        env.update({
+            "PORT": "8099",
+            "HUB_DB_PATH": os.path.join(temp_dir, "nightly.db"),
+            "HUB_EXPORT_DIR": export_dir,
+            "HUB_NIGHTLY_DIR": output_dir,
+            "HUB_PUBLIC_BASE_URL": "http://127.0.0.1:8099",
+            "PYTHONDONTWRITEBYTECODE": "1",
+        })
+        process = subprocess.Popen(
+            [sys.executable, NIGHTLY_SCRIPT, "--port", "8099"],
+            cwd=PROJECT_ROOT,
+            env=env,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            start_new_session=True,
+        )
+        try:
+            output, _ = process.communicate(timeout=420)
+        except subprocess.TimeoutExpired:
+            os.killpg(process.pid, signal.SIGTERM)
+            try:
+                output, _ = process.communicate(timeout=10)
+            except subprocess.TimeoutExpired:
+                os.killpg(process.pid, signal.SIGKILL)
+                output, _ = process.communicate()
+            return 504, {"error": "Nightly QA exceeded 420 seconds and was terminated"}
+        report_line = next((line for line in output.splitlines() if line.startswith("REPORTS ")), "")
+        verdict_line = next((line for line in output.splitlines() if line.startswith("VERDICT ")), "")
+        parts = shlex.split(report_line) if report_line else []
+        if len(parts) != 4:
+            status = 409 if "address already in use" in output.lower() else 500
+            return status, {"error": "Nightly QA did not produce a readable report", "exit_code": process.returncode}
+        report_paths = {"markdown": parts[1], "json": parts[2], "csv": parts[3]}
+        if any(os.path.commonpath((output_dir, os.path.abspath(file_path))) != output_dir for file_path in report_paths.values()):
+            return 500, {"error": "Nightly QA returned an invalid report path"}
+        try:
+            with open(report_paths["json"], encoding="utf-8") as handle:
+                report = json.load(handle)
+        except (OSError, ValueError, json.JSONDecodeError):
+            return 500, {"error": "Nightly QA report could not be read", "exit_code": process.returncode}
+        verdict = report.get("verdict") or (verdict_line.split()[1] if len(verdict_line.split()) > 1 else "CONDITIONAL")
+        snapshot = nightly_report_snapshot()
+        return 200, {
+            "ok": True,
+            "verdict": verdict,
+            "summary": report.get("summary", {}),
+            "results": report.get("results", []),
+            "reports": report_paths,
+            "latest": report,
+            "recent_runs": snapshot["recent_runs"],
+            "directory": output_dir,
+        }
+    except OSError as exc:
+        return 500, {"error": f"Nightly QA could not start: {exc}"}
+    finally:
+        if process and process.poll() is None:
+            try:
+                os.killpg(process.pid, signal.SIGTERM)
+                process.wait(timeout=10)
+            except (OSError, subprocess.TimeoutExpired):
+                try:
+                    os.killpg(process.pid, signal.SIGKILL)
+                except OSError:
+                    pass
+                process.wait(timeout=5)
+        if temp_dir:
+            shutil.rmtree(temp_dir, ignore_errors=True)
+        NIGHTLY_RUN_LOCK.release()
 
 
 def export_file_path(filename):
@@ -1997,6 +2146,8 @@ async function go(){const m=document.getElementById('m');m.className='';
             return self._send(200, rows(db.execute("SELECT * FROM evidence")))
         if path == "/api/kanban/columns":
             return self._send(200, rows(db.execute("SELECT * FROM kanban_columns ORDER BY position")))
+        if path == "/api/qa/nightly/latest":
+            return self._send(200, nightly_report_snapshot())
         if path == "/api/app-store":
             me = self._user()
             if not me: return self._send(401, {"error": "Not logged in"})
@@ -2556,6 +2707,9 @@ async function go(){const m=document.getElementById('m');m.className='';
             db.close()
 
     def _do_post(self, path, body, db):
+        if path == "/api/qa/nightly/run":
+            status, payload = execute_nightly_suite()
+            return self._send(status, payload)
         if path in ("/api/export/save", "/api/exports/save-file"):
             if "content_base64" in body:
                 encoded = body.get("content_base64")

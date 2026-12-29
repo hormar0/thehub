@@ -11,6 +11,7 @@ import os
 import posixpath
 import re
 import secrets
+import signal
 import shutil
 import sqlite3
 import subprocess
@@ -150,6 +151,65 @@ DEEP_TITLES = {
     ),
 }
 
+FE_PLAN = {
+    **{f"FE-{number:03d}": "TP-01" for number in range(1, 5)},
+    **{f"FE-{number:03d}": "TP-02" for number in range(5, 11)},
+    **{f"FE-{number:03d}": "TP-03" for number in range(11, 13)},
+    **{f"FE-{number:03d}": "TP-04" for number in range(13, 17)},
+    "FE-017": "TP-05",
+    **{f"FE-{number:03d}": "TP-06" for number in range(18, 23)},
+    **{f"FE-{number:03d}": "TP-07" for number in range(23, 26)},
+    **{f"FE-{number:03d}": "TP-08" for number in range(26, 29)},
+}
+FE_TITLES = {
+    "FE-001": "Sign in as all five QA roles and enforce session/RBAC contracts",
+    "FE-002": "Render one DB-driven sidebar with no duplicate Hub or Settings entries",
+    "FE-003": "Administer users without exposing passwords or allowing role escalation",
+    "FE-004": "Persist Dark Liquid Glass and restore Light through Display & Theme",
+    "FE-005": "Open Time Reporting with created periods sorted current month first",
+    "FE-006": "Create a New Period from + New Period without a project selector",
+    "FE-007": "Log 8h standard and 2h overtime and render live Gantt bars",
+    "FE-008": "Submit a period, freeze its snapshot, and block later edits",
+    "FE-009": "Open Invoice Basis, reject bad email, and send a valid IB-TR-* pack",
+    "FE-010": "Execute the five-stage lifecycle with consultant 403 and PM approval",
+    "FE-011": "Render Program Overview hero and seven monochrome KPIs",
+    "FE-012": "Open a Project Dashboard and handle a missing project cleanly",
+    "FE-013": "Render Roadmap years on top and Q1–Q4 on the bottom",
+    "FE-014": "Render Roadmap cards with zero visual collisions",
+    "FE-015": "Render milestone/go-live diamonds and orthogonal dependency arrows",
+    "FE-016": "Keep the Roadmap header and palette usable at 390px and 1440px",
+    "FE-017": "Copy a weekly Status Report, flip live RAG, and freeze on Save",
+    "FE-018": "Render all DB-driven Settings tiles and open their sub-pages",
+    "FE-019": "Create, enrich, rename, archive, and restore a customer",
+    "FE-020": "Create, update, and delete an entity from Settings",
+    "FE-021": "Modify a contract rate while Draft moves and locked periods stay frozen",
+    "FE-022": "Configure Role Menus & Sub-Menus and restore defaults",
+    "FE-023": "Render all 38 canonical Implex agents across five layers and three components",
+    "FE-024": "Run offline agents and enforce App Store toggle RBAC",
+    "FE-025": "Open admin Run Nightly QA and show verdict, plans, and failed IDs",
+    "FE-026": "Download exports safely and create an admin SQLite backup",
+    "FE-027": "Verify 1440px and 390px layouts have no horizontal or sidebar overflow",
+    "FE-028": "Verify zero pageerror, console.error, and unexpected failed requests across every view",
+}
+FE_P0_IDS = {"FE-001", "FE-006", "FE-008", "FE-025"}
+FE_MANUAL_IDS = {"FE-004", "FE-006", "FE-007", "FE-008", "FE-011", "FE-013", "FE-014", "FE-015", "FE-016", "FE-017", "FE-018", "FE-022", "FE-027", "FE-028"}
+FE_CHECKS = {
+    "FE-004": "In the phone browser, open Settings → Display & Theme, switch Dark Liquid Glass and back to Light Frosted, and confirm text, inputs, badges, and modals remain readable after reload.",
+    "FE-006": "In the phone browser, tap + New Period, create a current-month period with Program and Contract only, and confirm there is no Project selector.",
+    "FE-007": "In the phone browser, log 8h standard and 2h overtime and confirm the live Gantt bars are visible and color-coded.",
+    "FE-008": "In the phone browser, submit a period, attempt a later edit, and confirm the snapshot is frozen and the edit is blocked.",
+    "FE-011": "In the phone browser, open Program Overview and confirm the Unsplash Welcome Hero, live greeting/status pill, and seven monochrome KPIs render correctly.",
+    "FE-013": "In the phone browser, open Program Roadmap and confirm Years are on the top axis and Q1–Q4 are on the bottom axis under every year.",
+    "FE-014": "In the phone browser at 390px and 1440px, confirm Roadmap wave, project, milestone, and go-live cards have zero visual overlaps.",
+    "FE-015": "In the phone browser, confirm milestone/go-live ◆ markers and orthogonal SVG dependency arrows render and remain aligned.",
+    "FE-016": "In the phone browser at 390px and 1440px, confirm the Roadmap header and Palette control are fully usable with no header scrollbar.",
+    "FE-017": "In the phone browser, copy last week's Status Report, change a critical RAID item to flip RAG red, then Save and confirm editing is blocked.",
+    "FE-018": "In the phone browser, open Settings and each of the 10 DB-driven tiles and confirm every sub-page opens without a second sidebar or App Store tile.",
+    "FE-022": "In the phone browser as admin, change Role Menus & Sub-Menus visibility for a role, verify the sidebar/Settings tiles update, then restore defaults.",
+    "FE-027": "In the phone browser at 1440×900 and 390×844, verify document.documentElement.scrollWidth <= window.innerWidth + 2 and sidebar scrollHeight <= clientHeight + 2 on every view.",
+    "FE-028": "In the phone browser, click through every view as all five QA roles and confirm zero pageerror, zero console.error, and zero unexpected 4xx/5xx requests.",
+}
+
 
 @dataclass
 class CaseSpec:
@@ -159,6 +219,7 @@ class CaseSpec:
     priority: str = "P1"
     workflow: str = ""
     missing: bool = False
+    check: str = ""
 
 
 @dataclass
@@ -419,6 +480,34 @@ def fallback_specs():
     return sorted(specs, key=lambda spec: (plan_order[spec.plan_id], 0 if spec.id.startswith("BE-") else 1, spec.id))
 
 
+def frontend_check(record):
+    if not record:
+        return ""
+    raw = record.get("raw", {})
+    value = pick(raw, "check", "ui check", "test step", "step", "procedure", "action", "title", "case title", "test case", "name", "description")
+    return re.sub(r"\s+", " ", str(value or record.get("title", ""))).strip()
+
+
+def fallback_frontend_specs():
+    return [CaseSpec(case_id, FE_PLAN[case_id], title, "P0" if case_id in FE_P0_IDS else "P1", "FE", False, FE_CHECKS.get(case_id, title)) for case_id, title in FE_TITLES.items()]
+
+
+def ui_enabled(args):
+    return not args.backend_only and not args.plan and not args.workflow
+
+
+def frontend_error_result(spec, reason, automated_status="BLOCKED"):
+    check = spec.check or spec.title or spec.id
+    manual = spec.id in FE_MANUAL_IDS
+    status = "FAIL" if automated_status == "FAIL" else "MANUAL_SPOTCHECK" if manual else automated_status
+    suffix = f" MANUAL_SPOTCHECK: {check}" if manual else ""
+    return {"id": spec.id, "plan_id": spec.plan_id, "priority": spec.priority, "status": status, "duration_ms": 0.0, "detail": f"{reason}{suffix}"}
+
+
+def frontend_error_results(registry, reason, automated_status="BLOCKED"):
+    return [frontend_error_result(spec, reason, automated_status) for spec in registry.frontend_specs]
+
+
 def workbook_candidates(explicit):
     if explicit:
         return [Path(explicit).expanduser()]
@@ -494,6 +583,14 @@ class CaseRegistry:
                 self.specs.append(CaseSpec(fallback.id, record["plan_id"] if record and record["plan_id"] else fallback.plan_id, record["title"] if record else "", record["priority"] if record and re.match(r"^P[0-3]$", record["priority"]) else "P1", fallback.workflow, record is None))
             else:
                 self.specs.append(fallback)
+        frontend_records = {case["id"]: case for case in data.frontend}
+        self.frontend_specs = []
+        for fallback in fallback_frontend_specs():
+            record = frontend_records.get(fallback.id)
+            if data.loaded:
+                self.frontend_specs.append(CaseSpec(fallback.id, record["plan_id"] if record and record["plan_id"] else fallback.plan_id, record["title"] if record else "", record["priority"] if record and re.match(r"^P[0-3]$", record["priority"]) else "P1", "FE", record is None, frontend_check(record) if record else ""))
+            else:
+                self.frontend_specs.append(fallback)
         self.plan_titles = dict(PLAN_TITLES)
         self.plan_titles.update(data.plans)
 
@@ -508,6 +605,9 @@ class CaseRegistry:
                 continue
             selected.append(spec)
         return selected
+
+    def frontend_metadata(self):
+        return [{"id": spec.id, "plan_id": spec.plan_id, "priority": spec.priority, "title": spec.title, "check": spec.check or spec.title, "missing": spec.missing, "manual": spec.id in FE_MANUAL_IDS} for spec in self.frontend_specs]
 
 
 @dataclass
@@ -533,6 +633,10 @@ class NightlyAgent:
         self.users = {}
         self.state = {}
         self.global_error = ""
+        self.ui_mode = "NOT_RUN"
+        self.ui_view_checks = []
+        self.ui_static_checks = []
+        self.ui_guard_results_path = ""
         self.started_at = datetime.now(timezone.utc)
 
     def unique(self, prefix):
@@ -712,10 +816,117 @@ class NightlyAgent:
     def username(self, role):
         return {"admin": "areinhart", "qa_admin": "qa_admin", "pm": "qa_pm", "consultant": "qa_consultant", "client": "qa_client", "viewer": "qa_viewer", "mokafor": "mokafor"}[role]
 
+    def load_ui_guard_results(self, path):
+        payload = json.loads(Path(path).read_text(encoding="utf-8"))
+        checks = payload.get("checks") if isinstance(payload, dict) else None
+        self.require(isinstance(checks, list) and checks, "Static UI governance returned no check results")
+        for check in checks:
+            self.require(isinstance(check, dict) and all(key in check for key in ("id", "name", "status", "detail")), "Static UI governance returned an incomplete check")
+            self.require(check["status"] in ("PASS", "FAIL"), f"Invalid static UI status for {check.get('id')}")
+        self.ui_static_checks = checks
+        self.ui_guard_results_path = str(path)
+        return checks
+
+    def run_ui_guard(self):
+        if not self.ui_static_checks:
+            external = os.environ.get("HUB_NIGHTLY_UI_GUARD_RESULTS", "")
+            if external:
+                self.load_ui_guard_results(external)
+            else:
+                results_path = self.temp_dir / "ui-guard.json"
+                completed = subprocess.run(
+                    [sys.executable, str(ROOT / "scripts" / "check_ui_rules.py"), "--json", str(results_path)],
+                    cwd=ROOT,
+                    env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1"},
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.STDOUT,
+                    text=True,
+                    timeout=300,
+                    check=False,
+                )
+                if completed.stdout:
+                    print(completed.stdout, end="" if completed.stdout.endswith("\n") else "\n", flush=True)
+                if results_path.is_file():
+                    self.load_ui_guard_results(results_path)
+                if completed.returncode != 0:
+                    reason = "Static UI governance/typecheck/build gate failed"
+                    self.global_error = reason
+                    self.ui_mode = "STATIC_API_GUARD_FAILED"
+                    return frontend_error_results(self.registry, reason, "FAIL")
+        failures = [check for check in self.ui_static_checks if check["status"] != "PASS"]
+        if failures:
+            reason = "Static UI governance/typecheck/build gate failed: " + ", ".join(check["id"] for check in failures)
+            self.global_error = reason
+            self.ui_mode = "STATIC_API_GUARD_FAILED"
+            return frontend_error_results(self.registry, reason, "FAIL")
+        return None
+
+    def run_ui_checks(self):
+        if not ui_enabled(self.args):
+            return []
+        credentials_path = None
+        try:
+            guard_failure = self.run_ui_guard()
+            if guard_failure is not None:
+                return guard_failure
+            node = shutil.which("node")
+            if not node:
+                reason = "Node.js is unavailable; automated static/API FE contracts did not run"
+                self.global_error = reason
+                self.ui_mode = "STATIC_API_RUNNER_ERROR"
+                return frontend_error_results(self.registry, reason)
+            credentials_path = self.temp_dir / "ui-credentials.json"
+            checks_path = self.temp_dir / "ui-checks.json"
+            results_path = self.temp_dir / "ui-results.json"
+            credentials = {"users": [{key: self.users[username].get(key, "") for key in ("username", "password", "name", "user_type")} for username in self.required_usernames()]}
+            credentials_path.write_text(json.dumps(credentials), encoding="utf-8")
+            credentials_path.chmod(0o600)
+            checks_path.write_text(json.dumps(self.registry.frontend_metadata(), ensure_ascii=False), encoding="utf-8")
+            env = dict(os.environ)
+            env.update({"HUB_BASE_URL": self.base, "HUB_NIGHTLY_CREDENTIALS": str(credentials_path), "HUB_NIGHTLY_FE_CHECKS": str(checks_path), "HUB_NIGHTLY_UI_RESULTS": str(results_path), "HUB_NIGHTLY_UI_GUARD_RESULTS": self.ui_guard_results_path, "PYTHONDONTWRITEBYTECODE": "1"})
+            process = subprocess.Popen([node, str(ROOT / "scripts" / "nightly_ui_checks.mjs")], cwd=ROOT, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, start_new_session=True)
+            try:
+                output, _ = process.communicate(timeout=300)
+            except subprocess.TimeoutExpired:
+                os.killpg(process.pid, signal.SIGTERM)
+                try:
+                    output, _ = process.communicate(timeout=10)
+                except subprocess.TimeoutExpired:
+                    os.killpg(process.pid, signal.SIGKILL)
+                    output, _ = process.communicate()
+                raise PrerequisiteError("UI runner exceeded 300s and was terminated")
+            if output:
+                print(output, end="" if output.endswith("\n") else "\n", flush=True)
+            if not results_path.is_file():
+                raise PrerequisiteError(f"UI runner returned {process.returncode} without a result file: {output[-800:]}")
+            payload = json.loads(results_path.read_text(encoding="utf-8"))
+            results = payload.get("results") if isinstance(payload, dict) else None
+            expected_ids = {spec.id for spec in self.registry.frontend_specs}
+            self.require(isinstance(results, list) and len(results) == len(expected_ids) and {result.get("id") for result in results} == expected_ids, "UI runner returned an incomplete FE result set")
+            for result in results:
+                self.require(result.get("status") in ("PASS", "FAIL", "BLOCKED", "MANUAL_SPOTCHECK") and isinstance(result.get("detail"), str), f"Invalid UI result for {result.get('id')}")
+                self.require(all(key in result for key in ("id", "plan_id", "priority", "status", "duration_ms", "detail")), f"Incomplete UI result for {result.get('id')}")
+            self.ui_mode = str(payload.get("mode", "UNKNOWN"))
+            self.ui_view_checks = payload.get("view_checks") or []
+            self.ui_static_checks = payload.get("static_checks") or self.ui_static_checks
+            if payload.get("fatal"):
+                self.global_error = f"UI runner: {payload['fatal']}"
+            return results
+        except Exception as exc:
+            self.ui_mode = "STATIC_API_RUNNER_ERROR"
+            self.global_error = f"UI runner: {type(exc).__name__}: {exc}"
+            return frontend_error_results(self.registry, self.global_error)
+        finally:
+            if credentials_path and credentials_path.exists():
+                credentials_path.unlink()
+
     def run(self, specs):
         results = []
         try:
             self.temp_dir = Path(tempfile.mkdtemp(prefix="thehub-nightly-"))
+            external_guard = os.environ.get("HUB_NIGHTLY_UI_GUARD_RESULTS", "")
+            if external_guard:
+                self.load_ui_guard_results(external_guard)
             self.db_path = str(self.temp_dir / "nightly.db")
             self.export_dir = str(self.temp_dir / "exports")
             self.log_path = str(self.temp_dir / "server.log")
@@ -741,10 +952,14 @@ class NightlyAgent:
                         status, detail = "FAIL", f"{type(exc).__name__}: {exc}"
                 results.append({"id": spec.id, "plan_id": spec.plan_id, "priority": spec.priority, "status": status, "duration_ms": round((time.perf_counter() - started) * 1000, 1), "detail": detail})
                 print(f"{status:7s} {spec.id} {spec.plan_id} {spec.priority} {detail}", flush=True)
+            results.extend(self.run_ui_checks())
         except Exception as exc:
             self.global_error = f"{type(exc).__name__}: {exc}"
             for spec in specs:
                 results.append({"id": spec.id, "plan_id": spec.plan_id, "priority": spec.priority, "status": "BLOCKED", "duration_ms": 0.0, "detail": self.global_error})
+            if ui_enabled(self.args) and not any(result["id"].startswith("FE-") for result in results):
+                self.ui_mode = "STATIC_API_RUNNER_ERROR"
+                results.extend(frontend_error_results(self.registry, self.global_error))
         finally:
             self.stop_server()
             if self.temp_dir:
@@ -1706,11 +1921,14 @@ def resolve_output_dir():
 
 
 def verdict_for(results, manual_blockers):
-    if any(result["status"] == "FAIL" and result["priority"].upper() == "P0" for result in results):
+    if any(result["priority"].upper() == "P0" and result["status"] != "PASS" for result in results):
+        return "NO-GO"
+    if any(str(case.get("priority", "")).upper() == "P0" for case in manual_blockers):
         return "NO-GO"
     failures = sum(result["status"] == "FAIL" for result in results)
     blocked = sum(result["status"] == "BLOCKED" for result in results)
-    if failures == 0 and blocked == 0 and not manual_blockers:
+    spotchecks = sum(result["status"] == "MANUAL_SPOTCHECK" for result in results)
+    if failures == 0 and blocked == 0 and spotchecks == 0 and not manual_blockers:
         return "GO"
     return "CONDITIONAL"
 
@@ -1729,23 +1947,49 @@ def atomic_write(path, content):
 
 
 def write_reports(output_dir, registry, args, results, agent, started_at):
+    if ui_enabled(args):
+        existing = {result["id"] for result in results}
+        reason = agent.global_error or "UI runner did not return a result"
+        for spec in registry.frontend_specs:
+            if spec.id not in existing:
+                results.append(frontend_error_result(spec, reason, "FAIL" if agent.ui_mode == "STATIC_API_GUARD_FAILED" else "BLOCKED"))
+        if agent.ui_mode == "NOT_RUN":
+            agent.ui_mode = "STATIC_API_WITH_MANUAL_SPOTCHECK"
     finished_at = datetime.now(timezone.utc)
     verdict = verdict_for(results, registry.data.manual_blockers)
-    counts = {status: sum(result["status"] == status for result in results) for status in ("PASS", "FAIL", "BLOCKED")}
+    if any(check["status"] != "PASS" for check in agent.ui_static_checks):
+        verdict = "NO-GO"
+    counts = {status: sum(result["status"] == status for result in results) for status in ("PASS", "FAIL", "BLOCKED", "MANUAL_SPOTCHECK")}
     date_key = started_at.strftime("%Y%m%d")
     stem = f"nightly_test_results_{date_key}"
     paths = {extension: output_dir / f"{stem}.{extension}" for extension in ("md", "json", "csv")}
-    spec_by_id = {spec.id: spec for spec in registry.specs}
+    spec_by_id = {spec.id: spec for spec in registry.specs + registry.frontend_specs}
     duration_ms = round(sum(result["duration_ms"] for result in results), 1)
     payload = {
         "agent": "Manual Nightly Test Agent",
-        "schema_version": 1,
+        "schema_version": 2,
         "started_at": started_at.isoformat(),
         "finished_at": finished_at.isoformat(),
         "workbook": {"loaded": registry.data.loaded, "source": registry.data.path, "tabs": list(registry.data.sheets)},
         "selection": {"plan": args.plan, "workflow": args.workflow, "backend_only": args.backend_only, "port": args.port},
+        "ui": {
+            "mode": agent.ui_mode,
+            "scope": "PASS covers only the stated static/API assertions; visual rendering and interactive clicks require MANUAL_SPOTCHECK.",
+            "static_checks": agent.ui_static_checks,
+            "view_checks": agent.ui_view_checks,
+        },
         "verdict": verdict,
-        "summary": {"total": len(results), **{key.lower(): value for key, value in counts.items()}, "manual_blockers": len(registry.data.manual_blockers), "duration_ms": duration_ms},
+        "summary": {
+            "total": len(results),
+            **{key.lower(): value for key, value in counts.items()},
+            "manual_blockers": len(registry.data.manual_blockers),
+            "duration_ms": duration_ms,
+            "static_ui_total": len(agent.ui_static_checks),
+            "static_ui_pass": sum(check["status"] == "PASS" for check in agent.ui_static_checks),
+            "static_ui_fail": sum(check["status"] != "PASS" for check in agent.ui_static_checks),
+            "view_api_total": len(agent.ui_view_checks),
+            "view_api_pass": sum(bool(check.get("ok")) for check in agent.ui_view_checks),
+        },
         "global_error": agent.global_error,
         "plan_titles": registry.plan_titles,
         "results": results,
@@ -1753,10 +1997,14 @@ def write_reports(output_dir, registry, args, results, agent, started_at):
     }
     atomic_write(paths["json"], json.dumps(payload, ensure_ascii=False, indent=2) + "\n")
     csv_buffer = io.StringIO(newline="")
-    writer = csv.DictWriter(csv_buffer, fieldnames=("id", "plan_id", "priority", "status", "duration_ms", "detail", "title"))
+    writer = csv.DictWriter(csv_buffer, fieldnames=("record_type", "id", "plan_id", "priority", "status", "duration_ms", "detail", "title"))
     writer.writeheader()
     for result in results:
-        writer.writerow({**result, "title": spec_by_id[result["id"]].title})
+        writer.writerow({"record_type": "CASE", **result, "title": spec_by_id[result["id"]].title})
+    for check in agent.ui_static_checks:
+        writer.writerow({"record_type": "STATIC_UI", "id": check["id"], "plan_id": "UI", "priority": "GATE", "status": check["status"], "duration_ms": 0, "detail": check["detail"], "title": check["name"]})
+    for index, check in enumerate(agent.ui_view_checks, 1):
+        writer.writerow({"record_type": "VIEW_API", "id": f"VIEW-{index:03d}", "plan_id": "UI", "priority": "CONTRACT", "status": "PASS" if check.get("ok") else "FAIL", "duration_ms": 0, "detail": check.get("detail", ""), "title": f"{check.get('view', '')} {check.get('path', '')}"})
     atomic_write(paths["csv"], csv_buffer.getvalue())
     lines = [
         "# Manual Nightly Test Agent",
@@ -1766,16 +2014,31 @@ def write_reports(output_dir, registry, args, results, agent, started_at):
         f"- **Verdict:** **{verdict}**",
         f"- **Workbook:** `{registry.data.path}`",
         f"- **Selection:** plan={args.plan or 'all'}, workflow={args.workflow or 'all'}, backend_only={args.backend_only}, port={args.port}",
-        f"- **Results:** {len(results)} total / {counts['PASS']} PASS / {counts['FAIL']} FAIL / {counts['BLOCKED']} BLOCKED",
+        f"- **Results:** {len(results)} total / {counts['PASS']} PASS / {counts['FAIL']} FAIL / {counts['BLOCKED']} BLOCKED / {counts['MANUAL_SPOTCHECK']} MANUAL_SPOTCHECK",
         f"- **Manual blockers:** {len(registry.data.manual_blockers)}",
+        f"- **UI mode:** {agent.ui_mode}",
         "",
         "## Gate Verdict",
         "",
-        "`NO-GO` when any P0 case fails; `GO` only with zero failures, zero blocked cases, and zero manual blockers; otherwise `CONDITIONAL`.",
+        "`NO-GO` when any P0 case does not PASS (including FAIL, BLOCKED, or MANUAL_SPOTCHECK); `GO` only with zero failures, blocked cases, manual blockers, and MANUAL_SPOTCHECK results; otherwise `CONDITIONAL`.",
+        "",
+        "FE `PASS` covers only the stated automated static/API assertions. It does not claim visual rendering, computed layout, console cleanliness, or interactive click execution; those checks remain `MANUAL_SPOTCHECK`.",
         "",
     ]
     if agent.global_error:
         lines.extend(("## Runner Error", "", agent.global_error, ""))
+    if agent.ui_static_checks:
+        lines.extend(("## Static UI Governance", "", "| Check | Name | Status | Detail |", "|---|---|---|---|"))
+        for check in agent.ui_static_checks:
+            values = [check["id"], check["name"], check["status"], check["detail"]]
+            lines.append("| " + " | ".join(str(value).replace("|", "\\|").replace("\n", " ") for value in values) + " |")
+        lines.append("")
+    if agent.ui_view_checks:
+        lines.extend(("## Live View API Contracts", "", "| View | Endpoint | Status | Result | Detail |", "|---|---|---:|---|---|"))
+        for check in agent.ui_view_checks:
+            values = [check.get("view", ""), check.get("path", ""), check.get("status", 0), "PASS" if check.get("ok") else "FAIL", check.get("detail", "")]
+            lines.append("| " + " | ".join(str(value).replace("|", "\\|").replace("\n", " ") for value in values) + " |")
+        lines.append("")
     lines.extend(("## Results", "", "| Case | Title | Plan | Priority | Status | ms | Detail |", "|---|---|---|---|---|---:|---|"))
     for result in results:
         spec = spec_by_id[result["id"]]
@@ -1785,7 +2048,13 @@ def write_reports(output_dir, registry, args, results, agent, started_at):
     if registry.data.manual_blockers:
         for case in registry.data.manual_blockers:
             lines.append(f"- **{case['id']}** {case['title']} ({case['plan_id']})")
-    else:
+    spotchecks = [result for result in results if result["status"] == "MANUAL_SPOTCHECK"]
+    if spotchecks:
+        lines.append("### Manual phone-browser spotchecks (not executed)")
+        for result in spotchecks:
+            spec = spec_by_id[result["id"]]
+            lines.append(f"- **{result['id']}** — {spec.check or spec.title or result['id']}")
+    if not registry.data.manual_blockers and not spotchecks:
         lines.append("None")
     lines.extend(("", "## Plan Titles", ""))
     for plan_id in sorted(registry.plan_titles):
@@ -1795,9 +2064,13 @@ def write_reports(output_dir, registry, args, results, agent, started_at):
         f"Manual Nightly Test Agent — {verdict}",
         f"Started: {started_at.isoformat()}",
         f"Workbook: {registry.data.path}",
-        f"Results: {len(results)} total; {counts['PASS']} PASS; {counts['FAIL']} FAIL; {counts['BLOCKED']} BLOCKED; {len(registry.data.manual_blockers)} manual blockers",
+        f"Results: {len(results)} total; {counts['PASS']} PASS; {counts['FAIL']} FAIL; {counts['BLOCKED']} BLOCKED; {counts['MANUAL_SPOTCHECK']} MANUAL_SPOTCHECK; {len(registry.data.manual_blockers)} manual blockers",
+        f"UI mode: {agent.ui_mode}",
+        f"Static UI: {sum(check['status'] == 'PASS' for check in agent.ui_static_checks)}/{len(agent.ui_static_checks)} PASS; view API contracts: {sum(bool(check.get('ok')) for check in agent.ui_view_checks)}/{len(agent.ui_view_checks)} PASS",
+        "Scope: FE PASS is static/API only; visual rendering and interactive clicks are not claimed.",
         f"Failed IDs: {', '.join(result['id'] for result in results if result['status'] == 'FAIL') or 'none'}",
         f"Blocked IDs: {', '.join(result['id'] for result in results if result['status'] == 'BLOCKED') or 'none'}",
+        f"Manual spotcheck IDs: {', '.join(result['id'] for result in results if result['status'] == 'MANUAL_SPOTCHECK') or 'none'}",
         f"Reports: {paths['md']}; {paths['json']}; {paths['csv']}",
     ]
     if agent.global_error:
@@ -1848,8 +2121,8 @@ def main(argv=None):
         if not results:
             results = [{"id": spec.id, "plan_id": spec.plan_id, "priority": spec.priority, "status": "BLOCKED", "duration_ms": 0.0, "detail": agent.global_error} for spec in specs]
     verdict, paths, latest = write_reports(output_dir, registry, args, results, agent, started_at)
-    counts = {status: sum(result["status"] == status for result in results) for status in ("PASS", "FAIL", "BLOCKED")}
-    print(f"VERDICT {verdict}  TOTAL {len(results)}  PASS {counts['PASS']}  FAIL {counts['FAIL']}  BLOCKED {counts['BLOCKED']}  MANUAL_BLOCKERS {len(registry.data.manual_blockers)}")
+    counts = {status: sum(result["status"] == status for result in results) for status in ("PASS", "FAIL", "BLOCKED", "MANUAL_SPOTCHECK")}
+    print(f"VERDICT {verdict}  TOTAL {len(results)}  PASS {counts['PASS']}  FAIL {counts['FAIL']}  BLOCKED {counts['BLOCKED']}  MANUAL_SPOTCHECK {counts['MANUAL_SPOTCHECK']}  MANUAL_BLOCKERS {len(registry.data.manual_blockers)}")
     print(f"REPORTS {paths['md']} {paths['json']} {paths['csv']}")
     print(f"LATEST {latest}")
     return 0 if verdict == "GO" else 1
