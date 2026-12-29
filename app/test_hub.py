@@ -5,6 +5,7 @@ import traceback
 
 TEST_TEMP_DIR = tempfile.mkdtemp(prefix="thehub-api-")
 os.environ["HUB_DB_PATH"] = os.path.join(TEST_TEMP_DIR, "test.db")
+os.environ.pop("MISTRAL_API_KEY", None)
 os.environ["HUB_EXPORT_DIR"] = tempfile.mkdtemp()
 TEST_EXPORT_DIR = os.environ["HUB_EXPORT_DIR"]
 os.environ["HUB_NIGHTLY_DIR"] = os.path.join(TEST_TEMP_DIR, "Nightly_Test_Runs")
@@ -110,6 +111,45 @@ try:
     s, admin_menu = call("/menu-config", tok=atok)
     admin_ids = [item["id"] for item in admin_menu.get("sidebar_items", [])]
     chk("admin menu has canonical Roadmap + App Store without duplicates", s == 200 and all(item in admin_ids for item in ("roadmap", "app_store")) and admin_ids.count("home") == 1 and len(admin_ids) == len(set(admin_ids)) and not {"dashboard", "list"} & set(admin_ids))
+    admin_tiles = {item["id"]: item for item in admin_menu.get("settings_submenus", [])}
+    mistral_tile = admin_tiles.get("mistral", {})
+    chk("Mistral Settings tile is DB-driven, visible, and admin-only", mistral_tile.get("group_name") == "Display & System" and mistral_tile.get("label") == "Mistral AI" and mistral_tile.get("subtitle") == "API key, model & Hub chat" and mistral_tile.get("visible") is True and mistral_tile.get("admin_only") == 1 and "mistral" not in consultant_tiles)
+    chk("POST /api/chat 401 unauthenticated", call("/chat", {"message": "status"})[0] == 401)
+    s, my_chat = call("/chat", {"message": "give me a list of my deliverables", "program_id": "PRG-01", "user": "areinhart"}, tok=tok)
+    chk("chat uses session identity and returns DEL-003", s == 200 and my_chat.get("engine") == "local" and "DEL-003" in my_chat.get("reply", "") and "DEL-001" not in my_chat.get("reply", ""))
+    import sqlite3 as _chat_sqlite
+    chat_db = _chat_sqlite.connect(os.environ["HUB_DB_PATH"])
+    today = __import__("datetime").date.today()
+    today_text = today.isoformat()
+    milestone_candidates = [(row[1], 0, row[0]) for row in chat_db.execute("SELECT id, scheduled_date FROM gates WHERE scheduled_date>=? OR status IN ('upcoming','in_progress')", (today_text,))]
+    milestone_candidates += [(row[1], 1, row[0]) for row in chat_db.execute("SELECT id, start_date FROM roadmap_items WHERE item_type IN ('milestone','go_live') AND (start_date>=? OR end_date>=?)", (today_text, today_text))]
+    milestone_candidates += [(row[1], 2, row[0]) for row in chat_db.execute("SELECT id, sort_key FROM milestones WHERE sort_key>=?", (today_text,))]
+    expected_day, _source, expected_id = min(milestone_candidates) if milestone_candidates else ("", 0, "")
+    s, milestone_chat = call("/chat", {"message": "when is the next milestone"}, tok=tok)
+    reply_lines = milestone_chat.get("reply", "").splitlines()
+    expected_days = (__import__("datetime").date.fromisoformat(expected_day) - today).days if expected_day else None
+    expected_timing = f"in {expected_days} days" if expected_days is not None and expected_days > 0 else ("today" if expected_days == 0 else f"{-expected_days} days overdue" if expected_days is not None else "")
+    chk("chat next milestone has exact live date, ID, and days remaining", s == 200 and len(reply_lines) > 1 and expected_day in reply_lines[1] and expected_id in reply_lines[1] and expected_timing in reply_lines[1])
+    chk("GET /api/mistral 401 unauthenticated", call("/mistral")[0] == 401)
+    s, nonadmin_mistral = call("/mistral", tok=tok)
+    chk("GET /api/mistral allows authenticated non-admin with masked status", s == 200 and nonadmin_mistral.get("configured") is False and not nonadmin_mistral.get("api_key"))
+    chk("POST /api/mistral/save and /test 401 unauthenticated", call("/mistral/save", {})[0] == 401 and call("/mistral/test", {})[0] == 401)
+    chk("POST /api/mistral/save 403 non-admin", call("/mistral/save", {}, tok=tok)[0] == 403)
+    chk("POST /api/mistral/test 403 non-admin", call("/mistral/test", {}, tok=tok)[0] == 403)
+    s, no_mistral_key = call("/mistral/test", {}, tok=atok)
+    chk("POST /api/mistral/test returns clean 400 without saved key", s == 400 and "not configured" in no_mistral_key.get("error", ""))
+    call("/mistral/save", {"api_key": "test-key-not-a-credential", "model": "mistral-small-latest", "base_url": "https://api.mistral.ai/v1", "enabled": 0}, tok=atok)
+    call("/mistral/save", {"api_key": "", "model": "mistral-large-latest", "base_url": "https://api.mistral.ai/v1", "enabled": 0}, tok=atok)
+    s, masked_mistral = call("/mistral", tok=atok)
+    call("/mistral/save", {"api_key": masked_mistral.get("api_key", ""), "model": "mistral-large-latest", "base_url": "https://api.mistral.ai/v1", "enabled": 0}, tok=atok)
+    preserved_key = chat_db.execute("SELECT api_key FROM mistral_config WHERE id=1").fetchone()[0]
+    chk("Mistral save preserves existing key for blank and masked input", preserved_key == "test-key-not-a-credential" and masked_mistral.get("api_key", "").startswith("•••") and "test-key-not-a-credential" not in json.dumps(masked_mistral))
+    chat_db.execute("UPDATE mistral_config SET api_key='' WHERE id=1")
+    chat_db.commit()
+    s, chat_preferences = call("/preferences", tok=tok)
+    hub_chat_widget = next((widget for widget in chat_preferences.get("dashboard_config", {}).get("widgets", []) if widget.get("id") == "hub_chat"), {})
+    chk("hub_chat dashboard widget is present and visible by default", s == 200 and hub_chat_widget.get("visible") is True)
+    chat_db.close()
     s, role_payload = call("/admin/role-menus?user_type=consultant", tok=atok)
     expected_roles = {"admin", "program_manager", "consultant", "client_stakeholder", "viewer"}
     chk("role menu API exposes all five DB roles", s == 200 and set(role_payload.get("user_types", [])) == expected_roles)
@@ -125,11 +165,11 @@ try:
     catalog_db = _catalog_sqlite.connect(os.environ["HUB_DB_PATH"])
     catalog_db.row_factory = _catalog_sqlite.Row
     expected_nav = {"home", "roadmap", "program", "projects", "work", "gates", "time", "status_reports", "app_store", "ledger", "raid", "expenses", "resources", "readiness", "settings"}
-    expected_settings = {"customers", "entities", "programs", "contracts", "mapping", "users", "role_menus", "display", "billing", "mail"}
+    expected_settings = {"customers", "entities", "programs", "contracts", "mapping", "users", "role_menus", "display", "billing", "mail", "mistral"}
     nav_ids = {row[0] for row in catalog_db.execute("SELECT id FROM nav_catalog")}
     settings_ids = {row[0] for row in catalog_db.execute("SELECT id FROM settings_catalog")}
     chk("nav_catalog seeds exactly 15 canonical views", len(nav_ids) == 15 and nav_ids == expected_nav)
-    chk("settings_catalog seeds all 10 tiles in three groups", len(settings_ids) == 10 and settings_ids == expected_settings and {row[0] for row in catalog_db.execute("SELECT DISTINCT group_name FROM settings_catalog")} == {"Organization", "Access & Navigation", "Display & System"})
+    chk("settings_catalog seeds all 11 tiles in three groups", len(settings_ids) == 11 and settings_ids == expected_settings and {row[0] for row in catalog_db.execute("SELECT DISTINCT group_name FROM settings_catalog")} == {"Organization", "Access & Navigation", "Display & System"})
     role_rows = list(catalog_db.execute("SELECT * FROM role_menu_configs"))
     role_configs_valid = len(role_rows) == 5 and {row["user_type"] for row in role_rows} == expected_roles
     for row in role_rows:
@@ -684,7 +724,7 @@ try:
     restart_counts = [restart_db.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0] for table in ("nav_catalog", "settings_catalog", "role_menu_configs")]
     legacy_after_restart = restart_db.execute("SELECT COUNT(*) FROM app_settings WHERE key='sidebar_menu_config'").fetchone()[0]
     restart_db.close()
-    chk("catalog and role seeds are idempotent after restart", restart_counts == [15, 10, 5] and legacy_after_restart == 0)
+    chk("catalog and role seeds are idempotent after restart", restart_counts == [15, 11, 5] and legacy_after_restart == 0)
     chk("bounded query parsing returns 400", call("/timereports?" + "&".join(f"k{i}=v{i}" for i in range(51)), tok=atok)[0] == 400)
 except Exception:
     chk("test harness completed without exception", False)

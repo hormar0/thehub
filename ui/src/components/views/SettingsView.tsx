@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
-import { Building2, Map, Layers, FileText, Link2, Users, SlidersHorizontal, Palette, Coins, Mail, ArrowUp, ArrowDown, Pencil, Archive, Trash2, FolderInput, RefreshCw } from 'lucide-react';
+import { Building2, Map, Layers, FileText, Link2, Users, SlidersHorizontal, Palette, Coins, Mail, ArrowUp, ArrowDown, Pencil, Archive, Trash2, FolderInput, RefreshCw, Sparkles } from 'lucide-react';
 import { api, ApiError } from '../../lib/api';
 import { applyPreferences, type Preferences } from '../../lib/preferences';
 import { cn } from '../../utils';
@@ -9,6 +9,7 @@ import RowActionMenu from '../RowActionMenu';
 import UserSelect from '../UserSelect';
 import CustomerSelect from '../CustomerSelect';
 import MailSettings from './MailSettings';
+import MistralSettings from './MistralSettings';
 
 const errorText = (reason: unknown) => reason instanceof ApiError ? String(reason.data?.error || reason.message) : String(reason);
 const buttonCls = 'rounded-lg bg-navy px-3 py-1.5 text-xs font-semibold text-white disabled:opacity-40';
@@ -326,6 +327,7 @@ const TILE_ICONS: Record<string, React.ElementType> = {
   display: Palette,
   billing: Coins,
   mail: Mail,
+  mistral: Sparkles,
 };
 
 export default function SettingsView() {
@@ -336,18 +338,27 @@ export default function SettingsView() {
   useEffect(() => {
     let active = true;
     const load = () => api<any>('/menu-config').then(data => { if (active) setSubmenus(data.settings_submenus || []); }).catch(reason => { if (active) { setError(errorText(reason)); setSubmenus([]); } });
+    const openSub = (event: Event) => {
+      const next = (event as CustomEvent<string>).detail;
+      if (next) {
+        setSub(next);
+        setQuery('');
+      }
+    };
     load();
     window.addEventListener('hub:menu-changed', load);
     window.addEventListener('hub:modules-changed', load);
+    window.addEventListener('hub:open-settings', openSub);
     return () => {
       active = false;
       window.removeEventListener('hub:menu-changed', load);
       window.removeEventListener('hub:modules-changed', load);
+      window.removeEventListener('hub:open-settings', openSub);
     };
   }, []);
   if (sub) {
     const selected = (submenus || []).find(tile => tile.id === sub);
-    return <div><div className="mb-4 flex flex-wrap items-center gap-2"><button type="button" onClick={() => setSub(null)} className={secondaryCls}>← Settings</button><h2 className="text-lg font-bold text-navy">{selected?.label || sub}</h2></div>{sub === 'customers' && <CustomersTab />}{sub === 'entities' && <EntitiesTab />}{sub === 'programs' && <ProgramsTab onManageMapping={() => setSub('mapping')} />}{sub === 'contracts' && <ContractsTab />}{sub === 'mapping' && <MappingTab />}{sub === 'users' && <UsersTab />}{sub === 'role_menus' && <RoleMenusTab />}{sub === 'display' && <DisplayTab />}{sub === 'billing' && <BillingDefaults />}{sub === 'mail' && <MailSettings />}</div>;
+    return <div className="w-full min-w-0"><div className="mb-4 flex flex-wrap items-center gap-2"><button type="button" onClick={() => setSub(null)} className={secondaryCls}>← Settings</button><h2 className="text-lg font-bold text-navy">{selected?.label || sub}</h2></div>{sub === 'customers' && <CustomersTab />}{sub === 'entities' && <EntitiesTab />}{sub === 'programs' && <ProgramsTab onManageMapping={() => setSub('mapping')} />}{sub === 'contracts' && <ContractsTab />}{sub === 'mapping' && <MappingTab />}{sub === 'users' && <UsersTab />}{sub === 'role_menus' && <RoleMenusTab />}{sub === 'display' && <DisplayTab />}{sub === 'billing' && <BillingDefaults />}{sub === 'mail' && <MailSettings />}{sub === 'mistral' && <MistralSettings />}</div>;
   }
   const visible = (submenus || []).filter(tile => tile.visible !== false && (!query || `${tile.label} ${tile.subtitle} ${tile.group_name}`.toLowerCase().includes(query.toLowerCase())));
   const groups = Array.from(new Set(visible.map(tile => tile.group_name).filter(Boolean)));

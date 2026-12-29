@@ -652,6 +652,7 @@ SETTINGS_CATALOG_SEED = [
     ("display", "Display & System", "Display & Theme", "Light, Dark, background & Unsplash", "display", 7, 0),
     ("billing", "Display & System", "Billing Defaults", "Currency & notices", "billing", 8, 0),
     ("mail", "Display & System", "Mail SMTP", "Email server setup", "mail", 9, 1),
+    ("mistral", "Display & System", "Mistral AI", "API key, model & Hub chat", "mistral", 10, 1),
 ]
 
 ROLE_MENU_SEEDS = {

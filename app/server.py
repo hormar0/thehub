@@ -38,14 +38,14 @@ MAX_BODY_BYTES = 12 * 1024 * 1024
 PUBLIC_GET_PREFIXES = ("/api/share/",)
 PUBLIC_GET_PATHS = {"/api/version"}
 PUBLIC_POST_PATHS = {"/api/login", "/api/register", "/api/forgot", "/api/reset", "/api/reset/validate", "/api/errors/log"}
-ADMIN_GET_PATHS = {"/api/errors", "/api/mistral", "/api/qa/nightly/latest"}
+ADMIN_GET_PATHS = {"/api/errors", "/api/qa/nightly/latest"}
 ADMIN_POST_PATHS = {
     "/api/users/add", "/api/mistral/save", "/api/mistral/test", "/api/errors/sync",
     "/api/taskapps/save", "/api/agents/update", "/api/agents/add", "/api/mail/test",
     "/api/menu-config", "/api/admin/role-menus", "/api/modules/toggle", "/api/agents/toggle",
     "/api/exports/backup-db", "/api/qa/nightly/run",
 }
-SELF_SERVICE_POST_PATHS = {"/api/preferences", "/api/logout", "/api/export/save", "/api/exports/save-file"}
+SELF_SERVICE_POST_PATHS = {"/api/preferences", "/api/logout", "/api/export/save", "/api/exports/save-file", "/api/chat"}
 
 
 def query_params(raw_path):
@@ -931,7 +931,7 @@ def _daily_unsplash(cfg, category):
     return {"url": f"https://images.unsplash.com/{pid}?auto=format&fit=crop&w=1920&q=85", "photographer": UNSPLASH_PHOTOGRAPHERS.get(pid, "Unsplash"), "category": category, "date_key": today.isoformat(), "id": pid}
 
 DEFAULT_DASHBOARD_CFG = {"show_welcome_hero": True, "welcome_message": "", "unsplash_enabled": True, "unsplash_daily_rotate": True, "unsplash_category": "nordic", "unsplash_pinned_index": 0, "unsplash_custom_url": "", "widgets": [
-    {"id": "kpis", "visible": True}, {"id": "program_phases", "visible": True}, {"id": "burndown", "visible": True}, {"id": "projects_overview", "visible": True}, {"id": "project_status", "visible": True}, {"id": "risk_summary", "visible": True}, {"id": "by_workstream", "visible": True}]}
+    {"id": "hub_chat", "visible": True}, {"id": "kpis", "visible": True}, {"id": "program_phases", "visible": True}, {"id": "burndown", "visible": True}, {"id": "projects_overview", "visible": True}, {"id": "project_status", "visible": True}, {"id": "risk_summary", "visible": True}, {"id": "by_workstream", "visible": True}]}
 
 
 def merged_dashboard_config(value):
@@ -1458,37 +1458,259 @@ def _http_json(method, url, token, payload):
 
 
 
+def build_chat_context(db, me, program_id=""):
+    today_date = date.today()
+    today = today_date.isoformat()
+    program_id = str(program_id or "").strip()
+    username = (me["username"] or "").lower()
+    display_name = (me["name"] or "").lower()
+    owner_names = {username, display_name}
+
+    project_sql = "SELECT p.id, p.name, p.project_type, p.sap_phase, p.start_date, p.end_date, p.status, p.light, p.pm, p.program_id FROM projects p"
+    project_args = []
+    if program_id:
+        project_sql += " WHERE p.program_id=? OR EXISTS (SELECT 1 FROM program_projects pp WHERE pp.project_id=p.id AND pp.program_id=?)"
+        project_args = [program_id, program_id]
+    projects = rows(db.execute(project_sql + " ORDER BY p.start_date, p.id", project_args))
+    project_ids = [p["id"] for p in projects]
+
+    deliverable_fields = "id, title, state, due_date, gate_id, project_id, priority, evidence_ref, owner, responsible_user"
+    if program_id:
+        deliverables = rows(db.execute(
+            f"SELECT {deliverable_fields} FROM deliverables WHERE project_id IN (%s) ORDER BY due_date, id" % ",".join("?" * len(project_ids)),
+            project_ids)) if project_ids else []
+    else:
+        deliverables = rows(db.execute(f"SELECT {deliverable_fields} FROM deliverables ORDER BY due_date, id"))
+    my_deliverables = [d for d in deliverables if (d.get("responsible_user") or "").lower() == username or (d.get("owner") or "").lower() in owner_names]
+
+    done_states = {"completed", "accepted", "approved", "verified"}
+    by_state = {}
+    by_priority = {}
+    for deliverable in deliverables:
+        state = deliverable["state"] or "unknown"
+        priority = deliverable.get("priority") or "unspecified"
+        by_state[state] = by_state.get(state, 0) + 1
+        by_priority[priority] = by_priority.get(priority, 0) + 1
+    completed = sum(1 for d in deliverables if d["state"] in done_states)
+    overdue = sum(1 for d in deliverables if d["state"] not in done_states and d.get("due_date") and d["due_date"] < today)
+    blocked = sum(1 for d in deliverables if d["state"] == "blocked")
+    deliverables_summary = {
+        "total": len(deliverables), "completed": completed, "open": len(deliverables) - completed,
+        "overdue": overdue, "blocked": blocked, "by_state": by_state, "by_priority": by_priority,
+    }
+
+    gate_rows = rows(db.execute("SELECT * FROM gates ORDER BY scheduled_date, id"))
+    roadmap_sql = "SELECT id, program_id, item_type, title, project_id, gate_id, start_date, end_date FROM roadmap_items"
+    roadmap_args = []
+    if program_id:
+        roadmap_sql += " WHERE program_id=? AND item_type IN ('milestone','go_live')"
+        roadmap_args.append(program_id)
+    else:
+        roadmap_sql += " WHERE item_type IN ('milestone','go_live')"
+    roadmap_rows = rows(db.execute(roadmap_sql + " ORDER BY start_date, id", roadmap_args))
+    if program_id:
+        gate_ids = {d["gate_id"] for d in deliverables if d.get("gate_id")}
+        gate_ids.update(r["gate_id"] for r in roadmap_rows if r.get("gate_id"))
+        gate_rows = [g for g in gate_rows if g["id"] in gate_ids]
+
+    mrf_scores = {}
+    for gate in gate_rows:
+        readiness = mrf_compute(db, gate["id"])
+        mrf_scores[gate["id"]] = {"score": readiness["score"], "band": readiness["band"], "outcome": readiness["outcome"]}
+
+    upcoming = []
+    for gate in gate_rows:
+        if gate["scheduled_date"] < today and gate["status"] not in ("upcoming", "in_progress"):
+            continue
+        score = mrf_scores.get(gate["id"], {})
+        upcoming.append({
+            "id": gate["id"], "title": gate["name"], "date": gate["scheduled_date"],
+            "status": gate["status"], "source": "gate", "mrf_score": score.get("score"),
+            "mrf_band": score.get("band"), "mrf_outcome": score.get("outcome"),
+        })
+    for item in roadmap_rows:
+        start_date = item.get("start_date") or ""
+        end_date = item.get("end_date") or start_date
+        if start_date < today and end_date < today:
+            continue
+        score = mrf_scores.get(item.get("gate_id") or "", {})
+        upcoming.append({
+            "id": item["id"], "title": item["title"], "date": start_date or end_date,
+            "status": "upcoming" if start_date >= today else "in_progress", "source": "roadmap",
+            "item_type": item["item_type"], "project_id": item.get("project_id"), "gate_id": item.get("gate_id"),
+            "mrf_score": score.get("score"), "mrf_band": score.get("band"), "mrf_outcome": score.get("outcome"),
+        })
+
+    scope_dates = {g["scheduled_date"] for g in gate_rows}
+    scope_dates.update(d for item in roadmap_rows for d in (item.get("start_date"), item.get("end_date")) if d)
+    milestone_rows = rows(db.execute("SELECT id, label, sort_key, title, details FROM milestones ORDER BY sort_key, id"))
+    for milestone in milestone_rows:
+        milestone_date = milestone.get("sort_key") or ""
+        if milestone_date < today or (program_id and milestone_date not in scope_dates):
+            continue
+        upcoming.append({
+            "id": milestone["id"], "title": milestone["title"], "date": milestone_date,
+            "status": "upcoming", "source": "milestone", "label": milestone.get("label"),
+            "mrf_score": None, "mrf_band": None, "mrf_outcome": None,
+        })
+
+    source_order = {"gate": 0, "roadmap": 1, "milestone": 2}
+    upcoming.sort(key=lambda item: (item["date"] or "9999-12-31", source_order.get(item["source"], 9), item["id"]))
+    for item in upcoming:
+        try:
+            item["days_remaining"] = (date.fromisoformat(item["date"]) - today_date).days
+        except (TypeError, ValueError):
+            item["days_remaining"] = None
+    next_milestone = dict(upcoming[0]) if upcoming else None
+    next_gate_item = next((item for item in upcoming if item["source"] == "gate"), None)
+    next_gate = ({"id": next_gate_item["id"], "name": next_gate_item["title"], "scheduled_date": next_gate_item["date"], "status": next_gate_item["status"]} if next_gate_item else None)
+
+    scope_tokens = [token.lower() for token in project_ids + [d["id"] for d in deliverables] if token]
+
+    def in_program_scope(record, fields):
+        if not program_id:
+            return True
+        text = " ".join(str(record.get(field) or "") for field in fields).lower()
+        return any(token in text for token in scope_tokens)
+
+    raid_rows = rows(db.execute("SELECT * FROM raid ORDER BY raised_date DESC, id"))
+    scoped_raid = [r for r in raid_rows if in_program_scope(r, ("title", "description"))]
+    open_raid = [{
+        "id": r["id"], "type": r["type"], "title": r["title"], "severity": r["severity"],
+        "status": r["status"], "owner": r["owner"], "raised_date": r["raised_date"],
+    } for r in scoped_raid if r["status"] not in ("closed", "mitigated", "resolved")]
+    my_risks = [{
+        "id": r["id"], "type": r["type"], "title": r["title"], "severity": r["severity"],
+        "status": r["status"], "owner": r["owner"], "raised_date": r["raised_date"],
+    } for r in scoped_raid if (r.get("owner") or "").lower() in owner_names]
+
+    decision_rows = rows(db.execute("SELECT * FROM decisions WHERE status IN ('open','escalated') ORDER BY needed_by, id"))
+    open_decisions = [{
+        "id": d["id"], "title": d["title"], "status": d["status"], "owner": d["owner"],
+        "needed_by": d["needed_by"], "blocks": d.get("blocks"),
+    } for d in decision_rows if in_program_scope(d, ("title", "description", "blocks"))]
+
+    condition_rows = rows(db.execute("SELECT gate_id FROM conditions WHERE status='open'"))
+    open_conditions = sum(1 for c in condition_rows if not program_id or c["gate_id"] in {g["id"] for g in gate_rows})
+    program_light = db.execute("SELECT light FROM program_settings WHERE id=1").fetchone()
+    attention = [f"{r['id']} ({r['severity']}): {r['title']} — {r['owner']}" for r in open_raid if r["severity"] in ("critical", "very_high", "high")]
+    attention.extend(f"{d['id']} blocked: {d['title']}" for d in deliverables if d["state"] == "blocked")
+    attention.extend(f"{d['id']} escalated: {d['title']}" for d in open_decisions if d["status"] == "escalated")
+
+    return {
+        "user": {"username": me["username"], "name": me["name"], "role": me["role"]},
+        "program_id": program_id or None,
+        "today": today,
+        "next_milestone": next_milestone,
+        "upcoming_milestones": upcoming,
+        "my_deliverables": my_deliverables,
+        "deliverables_summary": deliverables_summary,
+        "my_risks": my_risks,
+        "open_raid": open_raid,
+        "open_decisions": open_decisions,
+        "projects": projects,
+        "program_phases": rows(db.execute("SELECT id, name, start_date, end_date, position FROM program_phases ORDER BY position")),
+        "program_light": program_light["light"] if program_light else "green",
+        "counts": {"open_conditions": open_conditions, "open_decisions": len(open_decisions), "blocked_deliverables": blocked},
+        "attention": attention[:6],
+        "next_gate": next_gate,
+        "gates": [{"id": g["id"], "name": g["name"], "scheduled_date": g["scheduled_date"], "status": g["status"], "mrf_score": mrf_scores.get(g["id"], {}).get("score")} for g in gate_rows],
+        "mrf_scores": mrf_scores,
+    }
+
+
+def _chat_timing(item):
+    days = item.get("days_remaining")
+    if days is None:
+        return "timing unavailable"
+    if days > 0:
+        return f"in {days} days"
+    if days == 0:
+        return "today"
+    return f"{-days} days overdue"
+
+
+def _chat_milestone_line(item):
+    mrf = f"; MRF {item['mrf_score']}/100" if item.get("mrf_score") is not None else ""
+    return f"- **{item['id']}** — {item['title']}: **{item['date']}** ({item['status']}; {_chat_timing(item)}{mrf})"
+
+
 def local_chat_answer(ctx, msg):
     m = msg.lower()
     if "my" in m and "deliverable" in m:
         items = ctx["my_deliverables"]
-        return ("You have %d deliverables: " % len(items)) + (", ".join(f"{d['id']} {d['title']} ({d['state']}, due {d['due_date']})" for d in items[:8]) or "none") if items else "No deliverables found under your name — tell me your name in the chat header."
+        if not items:
+            return f"No deliverables are assigned to {ctx['user']['name']} ({ctx['user']['username']}) in this scope."
+        lines = [f"You have {len(items)} deliverable{'s' if len(items) != 1 else ''}:"]
+        lines.extend(f"- **{d['id']}** — {d['title']}; status: {d['state']}; due: {d['due_date'] or 'not set'}; gate: {d['gate_id'] or 'not set'}; project: {d.get('project_id') or 'not set'}; priority: {d.get('priority') or 'not set'}." for d in items)
+        return "\n".join(lines)
+    if ("milestone" in m or "gate" in m) and any(word in m for word in ("next", "when", "upcoming", "schedule")):
+        upcoming = ctx["upcoming_milestones"]
+        next_item = ctx["next_milestone"]
+        if not next_item:
+            return "No upcoming or in-progress milestones or gates were found in this scope."
+        lines = [f"Next milestone/gate: **{next_item['id']}** — {next_item['title']}.", _chat_milestone_line(next_item)]
+        future_item = next((item for item in upcoming if item.get("days_remaining") is not None and item["days_remaining"] >= 0 and item["id"] != next_item["id"]), None)
+        if next_item.get("days_remaining") is not None and next_item["days_remaining"] < 0 and future_item:
+            lines.append("Next future-dated item:")
+            lines.append(_chat_milestone_line(future_item))
+        lines.append("Upcoming milestones/gates:")
+        lines.extend(_chat_milestone_line(item) for item in upcoming if item["id"] != next_item["id"])
+        return "\n".join(lines)
     if "my" in m and ("risk" in m or "raid" in m):
         items = ctx["my_risks"]
-        return ("Your risks: " + ", ".join(f"{r['id']} {r['title']} [{r['severity']}/{r['status']}]" for r in items[:8])) if items else "No RAID items under your name."
-    if "milestone" in m or "gate" in m or "status" in m:
-        g = ctx["next_gate"]
-        scores = ", ".join(f"{k}:{v['score']}{v['band'][0].upper()}" for k, v in list(ctx["mrf_scores"].items())[:8])
-        return (f"Next gate: {g['id']} {g['name']} on {g['scheduled_date']} ({g['status']}). "
-                f"Program light: {ctx['program_light']}. Open conditions: {ctx['counts']['open_conditions']}, open decisions: {ctx['counts']['open_decisions']}, blocked deliverables: {ctx['counts']['blocked_deliverables']}. MRF scores: {scores}. Attention: {'; '.join(ctx['attention'][:3]) or 'none'}.")
-    if "deliver" in m or "readiness" in m:
-        by = {}
-        for d in ctx["deliverables"]:
-            by[d["state"]] = by.get(d["state"], 0) + 1
-        return "Deliverables by state: " + ", ".join(f"{k}: {v}" for k, v in by.items()) + f". Total {len(ctx['deliverables'])}."
-    if "risk" in m or "raid" in m:
-        hi = [r for r in ctx["raid"] if r["severity"] in ("high", "very_high")]
-        return f"{len(ctx['raid'])} RAID items, {len(hi)} high/very-high: " + "; ".join(f"{r['id']} {r['title']}" for r in hi[:5])
-    if "project" in m:
-        return "Projects: " + "; ".join(f"{p['id']} {p['name']} [{p['project_type']}, SAP {p['sap_phase']}, {p['light']}]" for p in ctx["projects"])
-    return (f"The Hub today ({ctx['today']}): program light {ctx['program_light']}, next gate {ctx['next_gate']['id']} ({ctx['next_gate']['status']}), "
-            f"{len(ctx['deliverables'])} deliverables, {len(ctx['raid'])} RAID items, {len(ctx['open_decisions'])} open decisions, {len(ctx['projects'])} projects. Ask about milestones, deliverables, risks, projects, or 'my deliverables'.")
+        if not items:
+            return "No RAID items are assigned to you in this scope."
+        return "Your RAID items:\n" + "\n".join(f"- **{r['id']}** — {r['title']}; type: {r['type']}; severity: {r['severity']}; status: {r['status']}; owner: {r['owner']}." for r in items)
+    if "risk" in m or "raid" in m or "attention" in m:
+        items = ctx["open_raid"]
+        if not items:
+            return "No open RAID items need attention in this scope."
+        rank = {"critical": 0, "very_high": 1, "high": 2, "medium": 3, "low": 4}
+        items = sorted(items, key=lambda r: (rank.get(r["severity"], 9), r["raised_date"] or "", r["id"]))
+        return f"{len(items)} open RAID items, ordered by severity:\n" + "\n".join(f"- **{r['id']}** — {r['title']}; severity: {r['severity']}; status: {r['status']}; owner: {r['owner']}." for r in items)
+    if "decision" in m:
+        items = ctx["open_decisions"]
+        if not items:
+            return "No open or escalated decisions were found in this scope."
+        return f"{len(items)} open decisions:\n" + "\n".join(f"- **{d['id']}** — {d['title']}; status: {d['status']}; owner: {d['owner']}; needed by: {d['needed_by'] or 'not set'}." for d in items)
+    if "project" in m and not any(word in m for word in ("status", "summar")):
+        items = ctx["projects"]
+        if not items:
+            return "No projects were found in this scope."
+        return f"{len(items)} projects:\n" + "\n".join(f"- **{p['id']}** — {p['name']}; status: {p['status']}; light: {p['light']}; SAP phase: {p['sap_phase']}; dates: {p['start_date']} to {p['end_date']}." for p in items)
+    if "phase" in m:
+        items = ctx["program_phases"]
+        return "Program phases:\n" + "\n".join(f"- **{p['id']}** — {p['name']}: {p['start_date']} to {p['end_date']}." for p in items) if items else "No program phases were found."
+    if "deliver" in m and "status" not in m and "summar" not in m:
+        summary = ctx["deliverables_summary"]
+        states = ", ".join(f"{state}: {count}" for state, count in sorted(summary["by_state"].items())) or "none"
+        return f"Deliverables: {summary['total']} total; {summary['completed']} completed; {summary['open']} open; {summary['overdue']} overdue; {summary['blocked']} blocked. By state: {states}."
+
+    summary = ctx["deliverables_summary"]
+    next_item = ctx["next_milestone"]
+    next_text = f"**{next_item['id']}** — {next_item['title']} on **{next_item['date']}** ({next_item['status']}; {_chat_timing(next_item)})" if next_item else "No upcoming or in-progress milestone/gate found"
+    high_risks = sum(1 for r in ctx["open_raid"] if r["severity"] in ("critical", "very_high", "high"))
+    lines = [
+        f"Program status as of {ctx['today']}:",
+        f"- Next milestone/gate: {next_text}.",
+        f"- Deliverables: {summary['total']} total, {summary['completed']} completed, {summary['overdue']} overdue, {summary['blocked']} blocked.",
+        f"- RAID: {len(ctx['open_raid'])} open items, including {high_risks} high/critical; decisions: {len(ctx['open_decisions'])} open.",
+        f"- Projects: {len(ctx['projects'])}; program light: {ctx['program_light']}; open gate conditions: {ctx['counts']['open_conditions']}.",
+    ]
+    return "\n".join(lines)
 
 
-def _mistral_chat(api_key, base_url, model, system, user):
-    payload = {"model": model, "messages": [
-        {"role": "system", "content": system},
-        {"role": "user", "content": user}]}
+def _mistral_chat(api_key, base_url, model, system, user, history=None):
+    messages = [{"role": "system", "content": system}]
+    for item in (history or [])[-6:]:
+        if not isinstance(item, dict) or item.get("role") not in ("user", "assistant"):
+            continue
+        content = item.get("content")
+        if isinstance(content, str) and content.strip():
+            messages.append({"role": item["role"], "content": content.strip()[:4000]})
+    messages.append({"role": "user", "content": user})
+    payload = {"model": model, "messages": messages}
     req = urllib.request.Request(base_url.rstrip("/") + "/chat/completions",
         data=json.dumps(payload).encode(), method="POST",
         headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"})
@@ -2617,9 +2839,13 @@ async function go(){const m=document.getElementById('m');m.className='';
                 return self._send(404, {"error": "gate not found"})
             return self._send(200, mrf_compute(db, gid))
         if path == "/api/mistral":
+            me = self._user()
+            if not me:
+                return self._send(401, {"error": "Not logged in"})
             cfg = db.execute("SELECT * FROM mistral_config WHERE id=1").fetchone()
             out = dict(cfg) if cfg else {}
             out["api_key"] = ("•••" + out["api_key"][-4:]) if out.get("api_key") else ""
+            out["configured"] = bool((cfg and cfg["enabled"] == 1 and cfg["api_key"]) or os.environ.get("MISTRAL_API_KEY"))
             return self._send(200, out)
         if path == "/api/allocation":
             users = rows(db.execute("SELECT u.username, u.name, u.email, u.phone, u.project_id, u.skills, u.role, u.labels, u.user_type, u.can_time_report, u.can_approve_time, u.can_expenses, u.can_manage_contracts, u.can_manage_customers, u.can_edit_work, p.name AS project_name FROM users u LEFT JOIN projects p ON p.id = u.project_id ORDER BY u.username"))
@@ -2978,18 +3204,34 @@ async function go(){const m=document.getElementById('m');m.className='';
             db.commit()
             return self._send(200, {"ok": True, "report_on": mode})
         if path == "/api/mistral/save":
+            me = self._user()
+            if not me:
+                return self._send(401, {"error": "Not logged in"})
+            if me["role"] != "admin":
+                return self._send(403, {"error": "admin only"})
             current = db.execute("SELECT api_key FROM mistral_config WHERE id=1").fetchone()
             api_key = body.get("api_key", "")
-            if api_key.startswith("•••") and current:
+            if not isinstance(api_key, str):
+                return self._send(400, {"error": "api_key must be a string"})
+            api_key = api_key.strip()
+            if (not api_key or api_key.startswith("•••")) and current:
                 api_key = current["api_key"]
+            model = body.get("model", "mistral-large-latest")
+            if model not in ("mistral-large-latest", "mistral-medium-latest", "mistral-small-latest"):
+                return self._send(400, {"error": "invalid Mistral model"})
             base_url = body.get("base_url", "https://api.mistral.ai/v1")
-            if not base_url.startswith("https://"):
+            if not isinstance(base_url, str) or not base_url.strip().startswith("https://"):
                 return self._send(400, {"error": "base_url must use https"})
             db.execute("INSERT INTO mistral_config (id, api_key, model, base_url, enabled) VALUES (1,?,?,?,?) ON CONFLICT(id) DO UPDATE SET api_key=excluded.api_key, model=excluded.model, base_url=excluded.base_url, enabled=excluded.enabled",
-                       (api_key, body.get("model", "mistral-large-latest"), base_url, 1 if body.get("enabled") else 0))
+                       (api_key, model, base_url.strip().rstrip("/"), 1 if body.get("enabled") else 0))
             db.commit()
             return self._send(200, {"ok": True})
         if path == "/api/mistral/test":
+            me = self._user()
+            if not me:
+                return self._send(401, {"error": "Not logged in"})
+            if me["role"] != "admin":
+                return self._send(403, {"error": "admin only"})
             cfg = db.execute("SELECT * FROM mistral_config WHERE id=1").fetchone()
             if not cfg or not cfg["api_key"]:
                 return self._send(400, {"error": "Mistral API key is not configured"})
@@ -3047,36 +3289,54 @@ async function go(){const m=document.getElementById('m');m.className='';
                 return self._send(502, {"error": str(e)})
             return self._send(200, {"ok": True, "agent": name, "model": cfg["model"], "reply": reply})
         if path == "/api/chat":
-            msg = (body.get("message") or "").strip()
-            user = (body.get("user") or "").strip()
+            me = self._user()
+            if not me:
+                return self._send(401, {"error": "Not logged in"})
+            raw_message = body.get("message") or ""
+            if not isinstance(raw_message, str):
+                return self._send(400, {"error": "message must be a string"})
+            msg = raw_message.strip()
             if not msg:
                 return self._send(400, {"error": "empty message"})
-            dash = build_dashboard(db)
-            gates = rows(db.execute("SELECT id, name, status, scheduled_date FROM gates ORDER BY scheduled_date"))
-            mrf = {g["id"]: mrf_compute(db, g["id"]) for g in db.execute("SELECT id FROM gates")}
-            dels = rows(db.execute("SELECT id, title, owner, gate_id, state, due_date, dtype, priority, project_id FROM deliverables ORDER BY due_date"))
-            raid = rows(db.execute("SELECT id, type, title, severity, status, owner FROM raid ORDER BY raised_date DESC"))
-            decs = rows(db.execute("SELECT id, title, status, owner, needed_by FROM decisions WHERE status IN ('open','escalated')"))
-            projects = rows(db.execute("SELECT id, name, project_type, sap_phase, start_date, end_date, status, light FROM projects ORDER BY start_date"))
-            mine_dels = [d for d in dels if user and user.lower() in d["owner"].lower()]
-            mine_risks = [r for r in raid if user and user.lower() in r["owner"].lower()]
-            ctx = {"today": dash["today"], "program_light": dash["program_light"], "counts": dash["counts"],
-                   "attention": dash["attention"], "next_gate": dash["next_gate"],
-                   "gates": gates, "mrf_scores": {k: {"score": v["score"], "band": v["band"], "outcome": v["outcome"]} for k, v in mrf.items()},
-                   "projects": projects, "deliverables": dels, "raid": raid, "open_decisions": decs,
-                   "my_deliverables": mine_dels, "my_risks": mine_risks, "asked_by": user}
+            raw_history = body.get("history", [])
+            if not isinstance(raw_history, list):
+                return self._send(400, {"error": "history must be a list"})
+            history = []
+            for item in raw_history[-6:]:
+                if not isinstance(item, dict) or item.get("role") not in ("user", "assistant"):
+                    continue
+                content = item.get("content")
+                if isinstance(content, str) and content.strip():
+                    history.append({"role": item["role"], "content": content.strip()[:4000]})
+            ctx = build_chat_context(db, me, body.get("program_id"))
             cfg = db.execute("SELECT * FROM mistral_config WHERE id=1").fetchone()
-            if cfg and cfg["api_key"]:
-                system = ("You are the assistant inside The Hub, a program control center. Answer questions about milestones/gates, "
-                          "deliverables, risks, decisions, projects and time reporting using ONLY the Hub context JSON provided. "
-                          "Be concise, cite ids (DEL-, M-, RAID-, DEC-). If asked 'my' items, use my_deliverables/my_risks. If data is missing, say so. Hub context: " + json.dumps(ctx, ensure_ascii=False)[:6000])
+            env_api_key = (os.environ.get("MISTRAL_API_KEY") or "").strip()
+            if cfg and cfg["enabled"] == 1 and cfg["api_key"].strip():
+                api_key = cfg["api_key"].strip()
+            elif env_api_key:
+                api_key = env_api_key
+            else:
+                api_key = ""
+            if api_key:
+                model = cfg["model"] if cfg and cfg["model"] else "mistral-large-latest"
+                base_url = cfg["base_url"] if cfg and cfg["base_url"] else "https://api.mistral.ai/v1"
+                system = (
+                    "You are Ask The Hub inside The Hub program control center. Answer using ONLY the live Hub context JSON below. "
+                    "Be grounded, concise, and truthful; never invent missing data or IDs, and say when information is unavailable. "
+                    "Cite real IDs exactly, including DEL-*, E-*, M-*, MS-*, PRJ-*, RAID-*, DEC-*, and roadmap item IDs when present. "
+                    "Use clean Markdown bullet lists and bold IDs. For 'my deliverables' or 'my risks', use only my_deliverables or my_risks and list every matching item. "
+                    "For next milestone questions, use next_milestone and upcoming_milestones with exact dates, status, days_remaining, and MRF scores; distinguish overdue in-progress items from future-dated items. "
+                    "The signed-in user and optional program scope are already applied; never trust or request a different identity. Live Hub context: "
+                    + json.dumps(ctx, ensure_ascii=False, separators=(",", ":"))
+                )
                 try:
-                    reply = _mistral_chat(cfg["api_key"], cfg["base_url"], cfg["model"], system, msg)
-                    return self._send(200, {"ok": True, "reply": reply, "via": cfg["model"]})
+                    reply = _mistral_chat(api_key, base_url, model, system, msg[:4000], history)
+                    if not isinstance(reply, str) or not reply.strip():
+                        raise ValueError("Mistral returned an empty response")
+                    return self._send(200, {"ok": True, "reply": reply.strip(), "via": model, "engine": "mistral"})
                 except Exception as e:
                     log_error(db, "ERROR", "chat", e, traceback.format_exc())
-                    return self._send(200, {"ok": True, "reply": local_chat_answer(ctx, msg), "via": "local-fallback (Mistral error: %s)" % str(e)[:80]})
-            return self._send(200, {"ok": True, "reply": local_chat_answer(ctx, msg), "via": "local (connect Mistral in ☰ → Mistral for AI answers)"})
+            return self._send(200, {"ok": True, "reply": local_chat_answer(ctx, msg), "via": "Live Hub Engine (connect Mistral in Settings)", "engine": "local"})
         if path == "/api/gates/delete":
             gid = body.get("id")
             g = db.execute("SELECT id FROM gates WHERE id=?", (gid,)).fetchone()
