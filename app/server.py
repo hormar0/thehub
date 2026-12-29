@@ -616,6 +616,23 @@ AGENTS_SEED = [
     ("Template Governance Enforcement", "template", "Template Governance", "Phase 2", "R6", 0, "Naming, metadata, traceability & drift alerts.", "Design Authority", "Any template drift?", "Drift alerts.", "Design Authority rules.", "Template baseline set", "Drift report", "sliders", "#0F766E", "#115E59", 0),
 ]
 
+
+AGENTS_SEED += [
+    ("Structural Rating Engine", "structural_rating", "Milestone Hub", "Component", "MH", 1, "Objective milestone readiness from deliverables, tests & dependencies.", "Gate chairs & PMO", "How ready is this gate?", "Readiness % with drivers.", "Advisory rating only; Gate Chair decides.", "Deliverables & RAID current", "Readiness score", "gauge", "#0284C7", "#1D4ED8", 1),
+    ("Gate Pack Assembler", "gate_pack", "Milestone Hub", "Component", "MH", 0, "Compiles PSG gate packs with source citations.", "Gate chairs", "Build the gate pack", "Cited pack draft.", "Never approves the pack.", "Registers current", "Gate pack draft", "folder", "#0284C7", "#1D4ED8", 1),
+    ("Criteria & Evidence Checker", "criteria_checker", "Milestone Hub", "Component", "MH", 0, "Flags unevidenced completions as Unverified.", "Quality leads", "Any unevidenced greens?", "Unverified list.", "Makes missing evidence visible only.", "Deliverables marked done", "Unverified flags", "check-circle", "#0284C7", "#1D4ED8", 1),
+    ("Slippage Trend Analyst", "slippage", "Milestone Hub", "Component", "MH", 0, "Flags 7+ day forecast slippage early.", "PMO", "Where are we slipping?", "Slippage list.", "Never assigns blame or overwrites forecasts.", "Snapshots history", "Slippage report", "trending-down", "#0284C7", "#1D4ED8", 1),
+    ("Register Hygiene Auditor", "hygiene", "Milestone Hub", "Component", "MH", 0, "Flags missing criteria/owners/forecasts & stale updates.", "PMO", "Audit the registers", "Hygiene findings.", "Never edits registers directly.", "Registers current", "Audit report", "search-check", "#0284C7", "#1D4ED8", 1),
+    ("Process Insight Analyst", "process_insights", "Explore Compression", "Component", "XC", 0, "Ranks Signavio processes by variants, volume & cost.", "Process owners", "Which processes first?", "Ranked process list.", "Global Process Owner confirms priority.", "Signavio export", "Priority list", "bar-chart", "#D97706", "#B45309", 0),
+    ("Best-Practice Blueprint Agent", "bp_blueprint", "Explore Compression", "Component", "XC", 0, "Pre-blueprints SAP BP scope, deltas & dispositions.", "Solution architects", "Blueprint BP scope for this demand", "Blueprint draft.", "Never marks adopted without GPO sign-off.", "Demand + BP catalog", "Blueprint draft", "layout", "#D97706", "#B45309", 0),
+    ("Cloud ALM Bridge", "cloud_alm", "Explore Compression", "Component", "XC", 0, "Syncs requirements & traceability with SAP Cloud ALM.", "Solution architects", "Sync confirmed reqs to Cloud ALM", "Sync summary.", "Never writes without SA approval.", "SA-approved items", "Sync log", "cloud", "#D97706", "#B45309", 0),
+    ("Workshop Scribe", "workshop_scribe", "Wave Accelerator", "Component", "WA", 0, "Captures wave gap dispositions live.", "Workshop chairs", "Record dispositions for this workshop", "Disposition log.", "Chair confirms every disposition.", "Workshop running", "Disposition log", "pencil", "#0D9488", "#0F766E", 0),
+    ("Migration Analyst & Load Watch", "migration_analyst", "Wave Accelerator", "Component", "WA", 0, "Drafts country delta mappings & clusters mock-load errors.", "Migration leads", "Map K-003 deltas for country X", "Delta mapping draft.", "Never accepts mappings or edits data.", "K-003 present", "Delta drafts", "database", "#0D9488", "#0F766E", 0),
+    ("Role Mapping Agent", "role_mapping", "Wave Accelerator", "Component", "WA", 0, "Derives country role mappings from K-002.", "Security & rollout", "Role mapping for country X", "Mapping draft.", "Never approves or provisions access.", "K-002 workbook", "Mapping draft", "users", "#0D9488", "#0F766E", 0),
+    ("SoD Sentinel", "sod_sentinel", "Wave Accelerator", "Component", "WA", 0, "Flags SoD conflicts before provisioning.", "Security Lead", "Any SoD conflicts in this set?", "Conflict list.", "Security Lead dispositions conflicts.", "Role set defined", "SoD report", "shield-alert", "#0D9488", "#0F766E", 0),
+    ("Kit Version Guardian", "kit_guardian", "Wave Accelerator", "Component", "WA", 0, "Checks K-series kit version compliance & re-authoring.", "Rollout Lead", "Is this wave kit compliant?", "Compliance report.", "Rollout Lead rules on exceptions.", "Kit baseline", "Compliance report", "package", "#0D9488", "#0F766E", 0),
+]
+
 def seed_appstore(db):
     for m in MODULES_SEED:
         mid, name, tagline, cat, icon, af, at, feat, avail, en, ver, route, hl, so = m
@@ -2290,7 +2307,29 @@ async function go(){const m=document.getElementById('m');m.className='';
                 pre = agent["preconditions"] if "preconditions" in agent.keys() else ""
                 system = (f"You are the '{agent['name']}' agent (Implex AI Fabric). Boundary (never do): {boundary}. Preconditions: {pre}. If evidence is insufficient, say so. Hub context: {ctx}")
                 if not cfg or not cfg["api_key"]:
-                    live = f"[hub-live-engine] {agent['name']} on live Hub data: {dash.get('counts', {})}. Boundary: {boundary or 'none'}. (Connect Mistral for full LLM answers.)"
+                    n = agent["name"]
+                    if n == "Register Hygiene Auditor":
+                        bad = rows(db.execute("SELECT id, title, owner, due_date, evidence_ref FROM deliverables WHERE owner IN ('','team','tbc','unassigned') OR due_date='' OR (state IN ('completed','accepted','approved','verified') AND (evidence_ref IS NULL OR evidence_ref='')) LIMIT 20"))
+                        live = f"[hub-live-engine] Register Hygiene Auditor: {len(bad)} finding(s): " + "; ".join(f"{b['id']} ({b['title']})" for b in bad[:8])
+                    elif n == "Criteria & Evidence Checker":
+                        unv = rows(db.execute("SELECT id, title FROM deliverables WHERE state IN ('completed','accepted','approved','verified') AND (evidence_ref IS NULL OR evidence_ref='')"))
+                        live = f"[hub-live-engine] Criteria & Evidence Checker: {len(unv)} Unverified completions: " + ", ".join(u["id"] for u in unv[:10])
+                    elif n == "Slippage Trend Analyst":
+                        today_s = date.today().isoformat()
+                        slipped = rows(db.execute("SELECT id, title, due_date FROM deliverables WHERE state NOT IN ('completed','accepted','approved','verified') AND due_date < ?", (today_s,)))
+                        crit = rows(db.execute("SELECT id, title FROM raid WHERE status NOT IN ('closed','mitigated','resolved') AND severity IN ('very_high','critical')"))
+                        live = f"[hub-live-engine] Slippage Trend Analyst: {len(slipped)} overdue (" + ", ".join(s['id'] for s in slipped[:8]) + f"), {len(crit)} critical open risks."
+                    elif n in ("Structural Rating Engine", "Gate Pack Assembler"):
+                        g = db.execute("SELECT * FROM gates WHERE status IN ('upcoming','in_progress') ORDER BY scheduled_date LIMIT 1").fetchone()
+                        rd = gate_readiness(db, g["id"]) if g else None
+                        open_dec = db.execute("SELECT COUNT(*) c FROM decisions WHERE status IN ('open','escalated')").fetchone()["c"]
+                        open_raid = db.execute("SELECT COUNT(*) c FROM raid WHERE status NOT IN ('closed','mitigated','resolved')").fetchone()["c"]
+                        live = f"[hub-live-engine] {n}: gate {g['id'] if g else 'none'} readiness {rd['score'] if rd else 'n/a'}% ({rd['band'] if rd else ''}); open decisions {open_dec}, open RAID {open_raid}."
+                    elif n == "Program Pulse":
+                        ragmap = {"green": "ON TRACK", "amber": "AT RISK", "red": "DELAYED"}
+                        live = f"[hub-live-engine] Program Pulse: program {dash.get('program_light','?')} -> {ragmap.get(dash.get('program_light','green'),'ON TRACK')}; {len(dash.get('projects', []))} projects; blockers: " + "; ".join(dash.get("attention", [])[:3])
+                    else:
+                        live = f"[hub-live-engine] {n} on live Hub data: {dash.get('counts', {})}. Boundary: {boundary or 'none'}. (Connect Mistral for full LLM answers.)"
                     return self._send(200, {"ok": True, "agent": name, "engine": "hub-live-engine", "reply": live})
                 try:
                     reply = _mistral_chat(cfg["api_key"], cfg["base_url"], cfg["model"], system, prompt)
