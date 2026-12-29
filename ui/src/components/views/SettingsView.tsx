@@ -336,6 +336,7 @@ function MenuTab() {
 function CustomersPlaceholder() { return <Card className="p-6 text-sm text-slate-500">Use the Customers tab content (2-field + web enrichment) — moved here from the previous tab bar.</Card>; }
 function UsersTab() { return <Card className="p-6 text-sm text-slate-500">Users & Roles management (user_type select + capability toggles via UserSelect) lives here.</Card>; }
 function DisplayTab() {
+  const toast = useToast();
   const [p, setP] = useState<any>(null);
   useEffect(() => { api<any>('/preferences').then(setP).catch(() => {}); }, []);
   const save = async (patch: any) => { const n = { ...p, ...patch }; await api('/preferences', 'POST', n); setP(n); document.documentElement.setAttribute('data-theme', n.theme_mode === 'system' ? (window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light') : n.theme_mode); document.documentElement.setAttribute('data-bg', n.background_preset); document.documentElement.setAttribute('data-glass', n.glass_intensity); toast.push('success', 'Saved ✓'); };
@@ -378,7 +379,6 @@ function Tile({ id, onOpen }: { id: string; onOpen: () => void }) {
 }
 
 export default function SettingsView() {
-  const toast = useToast();
   const [submenus, setSubmenus] = useState<any[]>([]);
   const [sub, setSub] = useState<string | null>(null);
   const [q, setQ] = useState('');
