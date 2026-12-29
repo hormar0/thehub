@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
-import { Building2, Map, Layers, FileText, Link2, Users, SlidersHorizontal, Palette, Coins, Mail, ArrowUp, ArrowDown, Pencil, Archive, Trash2, FolderInput, RefreshCw, Sparkles } from 'lucide-react';
+import { Building2, Map, Layers, FileText, Link2, Users, SlidersHorizontal, Palette, Coins, Mail, ArrowUp, ArrowDown, Pencil, Archive, Trash2, FolderInput, RefreshCw, Sparkles, UserPlus } from 'lucide-react';
 import { api, ApiError } from '../../lib/api';
 import { applyPreferences, type Preferences } from '../../lib/preferences';
 import { cn } from '../../utils';
@@ -8,6 +8,7 @@ import { ConfirmDialog, FormField, Modal, useToast } from '../Dialog';
 import RowActionMenu from '../RowActionMenu';
 import UserSelect from '../UserSelect';
 import CustomerSelect from '../CustomerSelect';
+import CustomerCardView from './CustomerCardView';
 import MailSettings from './MailSettings';
 import MistralSettings from './MistralSettings';
 
@@ -19,15 +20,33 @@ function TextField({ label, value, onChange, type = 'text', required = false }: 
   return <FormField label={label}><input aria-label={label} required={required} type={type} step={type === 'number' ? 'any' : undefined} value={value} onChange={event => onChange(event.target.value)} className={inputCls + ' py-1.5 text-xs'} /></FormField>;
 }
 
-function CustomersTab() {
+function CustomersTab({ onOpenCustomer }: { onOpenCustomer: (id: string, addPerson?: boolean) => void }) {
   const toast = useToast();
   const [rows, setRows] = useState<any[] | null>(null);
   const [error, setError] = useState('');
   const [edit, setEdit] = useState<any | null>(null);
   const [remove, setRemove] = useState<any | null>(null);
   const [busy, setBusy] = useState(false);
+  const [showNew, setShowNew] = useState(false);
+  const [newCustomer, setNewCustomer] = useState({ name: '', country: '' });
+  const [createError, setCreateError] = useState('');
   const load = useCallback(() => api<any[]>('/customers').then(setRows).catch(reason => setError(errorText(reason))), []);
   useEffect(() => { load(); }, [load]);
+
+  const create = async (autoEnrich: boolean) => {
+    if (!newCustomer.name.trim() || !newCustomer.country.trim()) return;
+    setBusy(true);
+    setCreateError('');
+    try {
+      const result = await api<any>('/customers', 'POST', { ...newCustomer, auto_enrich: autoEnrich });
+      setShowNew(false);
+      setNewCustomer({ name: '', country: '' });
+      toast.push('success', 'Customer created — opening Customer Card');
+      await load();
+      onOpenCustomer(result.id);
+    } catch (reason) { setCreateError(errorText(reason)); } finally { setBusy(false); }
+  };
+
   const save = async () => {
     if (!edit?.name?.trim()) return;
     setBusy(true);
@@ -39,26 +58,43 @@ function CustomersTab() {
       load();
     } catch (reason) { setError(errorText(reason)); } finally { setBusy(false); }
   };
+
   const enrich = async (customer: any) => {
     setBusy(true);
     try {
-      const result = await api<any>(customer.id ? `/customers/${customer.id}/refresh` : '/customers/enrich', 'POST', { name: customer.name, country: customer.country || '', country_code: customer.country_code || '' });
-      const enriched = result.enriched || {};
-      if (customer.id) {
-        toast.push('success', result.found ? 'Customer enriched' : 'No public record found; saved data is unchanged');
-        load();
-      } else {
-        setEdit((current: any) => ({ ...current, ...Object.fromEntries(Object.entries(enriched).filter(([, value]) => Boolean(value))), primary_contact_name: current.primary_contact_name || '' }));
-        toast.push(result.found ? 'success' : 'info', result.found ? 'Public data filled; review before saving' : 'No public record found; you can save manually');
-      }
+      const result = await api<any>(`/customers/${customer.id}/refresh`, 'POST', {});
+      toast.push('success', result.found ? 'Logo and company info refreshed' : 'No newer public record found; saved data is unchanged');
+      load();
     } catch (reason) { toast.push('error', errorText(reason)); } finally { setBusy(false); }
   };
+
+  const actions = (row: any) => [
+    { label: 'Open Customer Card', icon: Building2, onClick: () => onOpenCustomer(row.id) },
+    { label: 'Add Person', icon: UserPlus, onClick: () => onOpenCustomer(row.id, true) },
+    { label: 'Edit', icon: Pencil, onClick: () => setEdit({ ...row }) },
+    { label: 'Refresh Logo & Info', icon: RefreshCw, onClick: () => enrich(row) },
+    { label: row.status === 'active' ? 'Archive' : 'Restore', icon: Archive, onClick: () => api(`/customers/${row.id}/status`, 'POST', { status: row.status === 'active' ? 'archived' : 'active' }).then(load).catch(reason => toast.push('error', errorText(reason))) },
+    { label: 'Delete', icon: Trash2, destructive: true, divider: true, onClick: () => setRemove(row) },
+  ];
+
   return (
     <Card className="p-4">
-      <div className="mb-3 flex flex-wrap items-center gap-2"><div><h3 className="text-sm font-bold text-navy">Customers</h3><p className="text-[11px] text-slate-500">Two-field quick create with optional offline-safe enrichment</p></div><span className="flex-1" /><button type="button" className={buttonCls} onClick={() => setEdit({ name: '', code: '', country: '', primary_contact_name: '', primary_contact_email: '', status: 'active' })}>+ New Customer</button></div>
+      <div className="mb-3 flex flex-wrap items-center gap-2"><div><h3 className="text-sm font-bold text-navy">Customers</h3><p className="text-[11px] text-slate-500">Two-field quick create, offline-safe logos, and external people</p></div><span className="flex-1" /><button type="button" className={buttonCls} onClick={() => { setCreateError(''); setShowNew(true); }}>+ Add New Customer</button></div>
       {error && <div className="mb-3"><ErrorState message={error} /></div>}
-      {!rows ? <LoadingState /> : rows.length === 0 ? <EmptyState>No customers yet.</EmptyState> : <div className="overflow-x-auto"><table className="w-full min-w-[640px] text-xs"><thead><tr className="border-b text-left text-[10px] uppercase text-slate-400"><th className="px-2 py-2">Customer</th><th>Code</th><th>Contact</th><th>Links</th><th>Status</th><th><span className="sr-only">Actions</span></th></tr></thead><tbody>{rows.map(row => <tr key={row.id} className="border-b border-slate-100"><td className="px-2 py-2 font-bold">{row.name}<div className="text-[10px] font-normal text-slate-400">{row.id}</div></td><td>{row.code || '—'}</td><td>{row.primary_contact_name || '—'}</td><td>{row.contract_count} contracts · {row.program_count} programs</td><td>{row.status}</td><td className="text-right"><RowActionMenu label={`Actions for ${row.name}`} actions={[{ label: 'Edit', icon: Pencil, onClick: () => setEdit({ ...row }) }, { label: 'Enrich from public sources', icon: RefreshCw, onClick: () => enrich(row) }, { label: row.status === 'active' ? 'Archive' : 'Restore', icon: Archive, onClick: () => api(`/customers/${row.id}/status`, 'POST', { status: row.status === 'active' ? 'archived' : 'active' }).then(load).catch(reason => toast.push('error', errorText(reason))) }, { label: 'Delete', icon: Trash2, destructive: true, divider: true, onClick: () => setRemove(row) }]} /></td></tr>)}</tbody></table></div>}
-      {edit && <Modal title={edit.id ? 'Edit customer' : 'New customer'} onClose={() => setEdit(null)} wide footer={<><button type="button" className={secondaryCls} onClick={() => setEdit(null)}>Cancel</button><button type="button" className={secondaryCls} disabled={busy || !edit.name?.trim()} onClick={() => enrich(edit)}>Enrich</button><button type="button" className={buttonCls} disabled={busy || !edit.name?.trim()} onClick={save}>{busy ? 'Saving…' : 'Save'}</button></>}><div className="grid gap-3 sm:grid-cols-2"><TextField label="Name *" required value={edit.name || ''} onChange={value => setEdit({ ...edit, name: value })} /><TextField label="Code" value={edit.code || ''} onChange={value => setEdit({ ...edit, code: value })} /><TextField label="Country" value={edit.country || ''} onChange={value => setEdit({ ...edit, country: value })} /><TextField label="Country code" value={edit.country_code || ''} onChange={value => setEdit({ ...edit, country_code: value })} /><FormField label="Primary contact"><UserSelect value={edit.primary_contact_name || ''} onChange={value => setEdit({ ...edit, primary_contact_name: value })} /></FormField><TextField label="Contact email" type="email" value={edit.primary_contact_email || ''} onChange={value => setEdit({ ...edit, primary_contact_email: value })} /></div>{edit.summary && <p className="mt-3 rounded-lg bg-slate-50 p-3 text-xs text-slate-600">{edit.summary}</p>}</Modal>}
+      {!rows ? <LoadingState /> : rows.length === 0 ? <EmptyState>No customers yet.</EmptyState> : <>
+        <div className="hidden overflow-x-auto sm:block"><table className="w-full min-w-[640px] text-xs"><thead><tr className="border-b text-left text-[10px] uppercase text-slate-400"><th className="px-2 py-2">Customer</th><th>People</th><th>Links</th><th>Status</th><th><span className="sr-only">Actions</span></th></tr></thead><tbody>{rows.map(row => <tr key={row.id} className="border-b border-slate-100"><td className="px-2 py-2"><button type="button" onClick={() => onOpenCustomer(row.id)} className="text-left font-bold text-navy hover:underline">{row.name}</button><div className="text-[10px] font-normal text-slate-400">{row.id}{row.code ? ` · ${row.code}` : ''}</div></td><td>{row.contact_count || 0}<div className="text-[10px] text-slate-400">{row.primary_contact_name || ''}</div></td><td>{row.contract_count} contracts · {row.program_count} programs</td><td>{row.status}</td><td className="text-right"><RowActionMenu label={`Actions for ${row.name}`} actions={actions(row)} /></td></tr>)}</tbody></table></div>
+        <div className="space-y-2 sm:hidden">{rows.map(row => <article key={row.id} className="min-w-0 rounded-xl border border-slate-200 p-3"><div className="flex items-start gap-2"><button type="button" onClick={() => onOpenCustomer(row.id)} className="min-w-0 flex-1 break-words text-left text-sm font-bold text-navy">{row.name}<span className="mt-1 block text-[10px] font-normal text-slate-400">{row.id}{row.code ? ` · ${row.code}` : ''}</span></button><RowActionMenu label={`Actions for ${row.name}`} actions={actions(row)} /></div><div className="mt-2 flex flex-wrap gap-x-3 gap-y-1 text-[11px] text-slate-500"><span>{row.contact_count || 0} people</span><span>{row.contract_count} contracts</span><span>{row.program_count} programs</span><span className="font-semibold">{row.status}</span></div></article>)}</div>
+      </>}
+      {showNew && <Modal title="+ Add New Customer" subtitle="Step 1 of 2 · Enrichment opens the full Customer Card next." onClose={() => setShowNew(false)} footer={<><button type="button" disabled={busy || !newCustomer.name.trim() || !newCustomer.country.trim()} onClick={() => create(false)} className="text-xs font-semibold text-slate-500 underline disabled:opacity-40">Skip enrichment & create</button><span className="flex-1" /><button type="button" onClick={() => create(true)} disabled={busy || !newCustomer.name.trim() || !newCustomer.country.trim()} className={buttonCls}>{busy ? 'Creating…' : 'Enrich & Next →'}</button></>}>
+        {createError && <div className="mb-3"><ErrorState message={createError} /></div>}
+        <FormField label="Customer Name *"><input autoFocus required value={newCustomer.name} onChange={event => setNewCustomer({ ...newCustomer, name: event.target.value })} className={inputCls + ' py-1.5 text-xs'} /></FormField>
+        <FormField label="Country *"><input required value={newCustomer.country} onChange={event => setNewCustomer({ ...newCustomer, country: event.target.value })} className={inputCls + ' py-1.5 text-xs'} /></FormField>
+      </Modal>}
+      {edit && <Modal title="Edit Company Profile" onClose={() => setEdit(null)} wide footer={<><button type="button" className={secondaryCls} onClick={() => setEdit(null)}>Cancel</button><button type="button" className={secondaryCls} disabled={busy} onClick={() => enrich(edit)}>Refresh Logo & Info</button><button type="button" className={buttonCls} disabled={busy || !edit.name?.trim()} onClick={save}>{busy ? 'Saving…' : 'Save'}</button></>}>
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2"><TextField label="Customer Name *" required value={edit.name || ''} onChange={value => setEdit({ ...edit, name: value })} /><TextField label="Legal name" value={edit.legal_name || ''} onChange={value => setEdit({ ...edit, legal_name: value })} /><TextField label="Code" value={edit.code || ''} onChange={value => setEdit({ ...edit, code: value })} /><TextField label="Country" value={edit.country || ''} onChange={value => setEdit({ ...edit, country: value })} /><TextField label="Country code" value={edit.country_code || ''} onChange={value => setEdit({ ...edit, country_code: value })} /><TextField label="City" value={edit.city || ''} onChange={value => setEdit({ ...edit, city: value })} /><TextField label="Website" type="url" value={edit.website || ''} onChange={value => setEdit({ ...edit, website: value })} /><TextField label="Industry" value={edit.industry || ''} onChange={value => setEdit({ ...edit, industry: value })} /></div>
+        <FormField label="Summary"><textarea rows={3} value={edit.summary || ''} onChange={event => setEdit({ ...edit, summary: event.target.value })} className={inputCls + ' mt-3'} /></FormField>
+        <FormField label="Notes"><textarea rows={3} value={edit.notes || ''} onChange={event => setEdit({ ...edit, notes: event.target.value })} className={inputCls} /></FormField>
+      </Modal>}
       {remove && <ConfirmDialog title="Delete customer?" destructive confirmLabel="Delete" message={`Delete ${remove.name}? Linked customers cannot be deleted.`} onCancel={() => setRemove(null)} onConfirm={async () => { try { await api('/customers/delete', 'POST', { id: remove.id }); setRemove(null); load(); } catch (reason) { setError(errorText(reason)); setRemove(null); } }} />}
     </Card>
   );
@@ -166,8 +202,8 @@ function ContractsTab() {
     } catch (reason) { setError(errorText(reason)); }
   };
   return (
-    <Card className="p-4"><div className="mb-3 flex items-center gap-2"><h3 className="text-sm font-bold text-navy">Contracts</h3><span className="flex-1" /><button type="button" className={buttonCls} onClick={() => setEdit({ name: '', currency: 'SEK', status: 'active', allow_pdf_attachment: 1, is_default: 0, worker_name: '', client_contact_name: '', supplier_contact_name: '', time_reporter_name: '' })}>+ New Contract</button></div>{error && <div className="mb-3"><ErrorState message={error} /></div>}{!rows ? <LoadingState /> : rows.length === 0 ? <EmptyState>No contracts yet.</EmptyState> : <div className="overflow-x-auto"><table className="w-full min-w-[700px] text-xs"><thead><tr className="border-b text-left text-[10px] uppercase text-slate-400"><th className="px-2 py-2">Contract</th><th>Client</th><th>Rate</th><th>Budget</th><th>Status</th><th /></tr></thead><tbody>{rows.map(row => <tr key={row.id} className="border-b border-slate-100"><td className="px-2 py-2 font-bold">{row.name}<div className="text-[10px] font-normal text-slate-400">{row.id}</div></td><td>{row.client_name || '—'}</td><td>{row.default_hourly_rate} {row.currency}/h</td><td>{Number(row.total_budget || 0).toLocaleString()} {row.currency}</td><td>{row.status}</td><td className="text-right"><RowActionMenu label={`Actions for ${row.name}`} actions={[{ label: 'Edit', icon: Pencil, onClick: () => setEdit({ ...row }) }, { label: row.status === 'active' ? 'Archive' : 'Restore', icon: Archive, onClick: () => api(`/contracts/${row.id}/status`, 'POST', { status: row.status === 'active' ? 'archived' : 'active' }).then(load).catch(reason => setError(errorText(reason))) }]} /></td></tr>)}</tbody></table></div>}
-      {edit && <Modal title={edit.id ? 'Edit contract' : 'New contract'} onClose={() => setEdit(null)} wide footer={<><button type="button" className={secondaryCls} onClick={() => setEdit(null)}>Cancel</button><button type="button" className={buttonCls} disabled={!edit.name?.trim()} onClick={save}>Save</button></>}><div className="grid gap-3 sm:grid-cols-2">{CONTRACT_FIELDS.map(([key, label, type]) => <TextField key={key} label={label} type={type} required={key === 'name'} value={String(edit[key] ?? '')} onChange={value => setEdit({ ...edit, [key]: value })} />)}<FormField label="Worker"><UserSelect value={edit.worker_name || ''} onChange={value => setEdit({ ...edit, worker_name: value })} /></FormField><FormField label="Client contact"><UserSelect value={edit.client_contact_name || ''} onChange={value => setEdit({ ...edit, client_contact_name: value })} /></FormField><FormField label="Supplier contact"><UserSelect value={edit.supplier_contact_name || ''} onChange={value => setEdit({ ...edit, supplier_contact_name: value })} /></FormField><FormField label="Time reporter"><UserSelect onlyTimeReporters value={edit.time_reporter_name || ''} onChange={value => setEdit({ ...edit, time_reporter_name: value })} /></FormField></div><FormField label="Self-billing notice"><textarea rows={3} value={edit.notice_text || ''} onChange={event => setEdit({ ...edit, notice_text: event.target.value })} className={inputCls + ' mt-3'} /></FormField></Modal>}
+    <Card className="p-4"><div className="mb-3 flex items-center gap-2"><h3 className="text-sm font-bold text-navy">Contracts</h3><span className="flex-1" /><button type="button" className={buttonCls} onClick={() => setEdit({ name: '', currency: 'SEK', status: 'active', allow_pdf_attachment: 1, is_default: 0, customer_id: '', worker_name: '', client_contact_name: '', supplier_contact_name: '', time_reporter_name: '' })}>+ New Contract</button></div>{error && <div className="mb-3"><ErrorState message={error} /></div>}{!rows ? <LoadingState /> : rows.length === 0 ? <EmptyState>No contracts yet.</EmptyState> : <div className="overflow-x-auto"><table className="w-full min-w-[700px] text-xs"><thead><tr className="border-b text-left text-[10px] uppercase text-slate-400"><th className="px-2 py-2">Contract</th><th>Client</th><th>Rate</th><th>Budget</th><th>Status</th><th /></tr></thead><tbody>{rows.map(row => <tr key={row.id} className="border-b border-slate-100"><td className="px-2 py-2 font-bold">{row.name}<div className="text-[10px] font-normal text-slate-400">{row.id}</div></td><td>{row.client_name || '—'}</td><td>{row.default_hourly_rate} {row.currency}/h</td><td>{Number(row.total_budget || 0).toLocaleString()} {row.currency}</td><td>{row.status}</td><td className="text-right"><RowActionMenu label={`Actions for ${row.name}`} actions={[{ label: 'Edit', icon: Pencil, onClick: () => setEdit({ ...row }) }, { label: row.status === 'active' ? 'Archive' : 'Restore', icon: Archive, onClick: () => api(`/contracts/${row.id}/status`, 'POST', { status: row.status === 'active' ? 'archived' : 'active' }).then(load).catch(reason => setError(errorText(reason))) }]} /></td></tr>)}</tbody></table></div>}
+      {edit && <Modal title={edit.id ? 'Edit contract' : 'New contract'} onClose={() => setEdit(null)} wide footer={<><button type="button" className={secondaryCls} onClick={() => setEdit(null)}>Cancel</button><button type="button" className={buttonCls} disabled={!edit.name?.trim()} onClick={save}>Save</button></>}><div className="grid gap-3 sm:grid-cols-2">{CONTRACT_FIELDS.map(([key, label, type]) => <TextField key={key} label={label} type={type} required={key === 'name'} value={String(edit[key] ?? '')} onChange={value => setEdit({ ...edit, [key]: value })} />)}<FormField label="Customer"><CustomerSelect value={edit.customer_id || ''} onChange={value => setEdit({ ...edit, customer_id: value })} onCustomerChange={customer => setEdit((current: any) => ({ ...current, customer_id: customer?.id || '', client_name: customer?.name || current.client_name }))} /></FormField><FormField label="Worker"><UserSelect value={edit.worker_name || ''} onChange={value => setEdit({ ...edit, worker_name: value })} /></FormField><FormField label="Client contact"><UserSelect value={edit.client_contact_name || ''} onChange={value => setEdit({ ...edit, client_contact_name: value })} /></FormField><FormField label="Supplier contact"><UserSelect value={edit.supplier_contact_name || ''} onChange={value => setEdit({ ...edit, supplier_contact_name: value })} /></FormField><FormField label="Time reporter"><UserSelect onlyTimeReporters value={edit.time_reporter_name || ''} onChange={value => setEdit({ ...edit, time_reporter_name: value })} /></FormField></div><FormField label="Self-billing notice"><textarea rows={3} value={edit.notice_text || ''} onChange={event => setEdit({ ...edit, notice_text: event.target.value })} className={inputCls + ' mt-3'} /></FormField></Modal>}
     </Card>
   );
 }
@@ -333,6 +369,7 @@ const TILE_ICONS: Record<string, React.ElementType> = {
 export default function SettingsView() {
   const [submenus, setSubmenus] = useState<any[] | null>(null);
   const [sub, setSub] = useState<string | null>(null);
+  const [customerRoute, setCustomerRoute] = useState<{ id: string; addPerson: boolean } | null>(null);
   const [query, setQuery] = useState('');
   const [error, setError] = useState('');
   useEffect(() => {
@@ -342,6 +379,16 @@ export default function SettingsView() {
       const next = (event as CustomEvent<string>).detail;
       if (next) {
         setSub(next);
+        setCustomerRoute(null);
+        setQuery('');
+      }
+    };
+    const openCustomer = (event: Event) => {
+      const detail = (event as CustomEvent<{ id: string; addPerson?: boolean } | string>).detail;
+      const route = typeof detail === 'string' ? { id: detail, addPerson: false } : detail;
+      if (route?.id) {
+        setSub('customers');
+        setCustomerRoute({ id: route.id, addPerson: Boolean(route.addPerson) });
         setQuery('');
       }
     };
@@ -349,20 +396,26 @@ export default function SettingsView() {
     window.addEventListener('hub:menu-changed', load);
     window.addEventListener('hub:modules-changed', load);
     window.addEventListener('hub:open-settings', openSub);
+    window.addEventListener('hub:open-customer', openCustomer);
     return () => {
       active = false;
       window.removeEventListener('hub:menu-changed', load);
       window.removeEventListener('hub:modules-changed', load);
       window.removeEventListener('hub:open-settings', openSub);
+      window.removeEventListener('hub:open-customer', openCustomer);
     };
   }, []);
   if (sub) {
     const selected = (submenus || []).find(tile => tile.id === sub);
-    return <div className="w-full min-w-0"><div className="mb-4 flex flex-wrap items-center gap-2"><button type="button" onClick={() => setSub(null)} className={secondaryCls}>← Settings</button><h2 className="text-lg font-bold text-navy">{selected?.label || sub}</h2></div>{sub === 'customers' && <CustomersTab />}{sub === 'entities' && <EntitiesTab />}{sub === 'programs' && <ProgramsTab onManageMapping={() => setSub('mapping')} />}{sub === 'contracts' && <ContractsTab />}{sub === 'mapping' && <MappingTab />}{sub === 'users' && <UsersTab />}{sub === 'role_menus' && <RoleMenusTab />}{sub === 'display' && <DisplayTab />}{sub === 'billing' && <BillingDefaults />}{sub === 'mail' && <MailSettings />}{sub === 'mistral' && <MistralSettings />}</div>;
+    return <div className="w-full min-w-0">
+      <div className="mb-4 flex flex-wrap items-center gap-2"><button type="button" onClick={() => customerRoute ? setCustomerRoute(null) : setSub(null)} className={secondaryCls}>{customerRoute ? '← Customers' : '← Settings'}</button><h2 className="text-lg font-bold text-navy">{customerRoute ? 'Customer Card' : selected?.label || sub}</h2></div>
+      {sub === 'customers' && (customerRoute ? <CustomerCardView key={`${customerRoute.id}:${customerRoute.addPerson ? 'add' : 'view'}`} customerId={customerRoute.id} initialAddPerson={customerRoute.addPerson} onBack={() => setCustomerRoute(null)} /> : <CustomersTab onOpenCustomer={(id, addPerson = false) => setCustomerRoute({ id, addPerson })} />)}
+      {sub === 'entities' && <EntitiesTab />}{sub === 'programs' && <ProgramsTab onManageMapping={() => setSub('mapping')} />}{sub === 'contracts' && <ContractsTab />}{sub === 'mapping' && <MappingTab />}{sub === 'users' && <UsersTab />}{sub === 'role_menus' && <RoleMenusTab />}{sub === 'display' && <DisplayTab />}{sub === 'billing' && <BillingDefaults />}{sub === 'mail' && <MailSettings />}{sub === 'mistral' && <MistralSettings />}
+    </div>;
   }
   const visible = (submenus || []).filter(tile => tile.visible !== false && (!query || `${tile.label} ${tile.subtitle} ${tile.group_name}`.toLowerCase().includes(query.toLowerCase())));
   const groups = Array.from(new Set(visible.map(tile => tile.group_name).filter(Boolean)));
   return (
-    <div className="w-full"><div className="mb-4 flex flex-wrap items-center gap-2"><div><h2 className="text-lg font-bold text-navy">Settings</h2><p className="text-[11px] text-slate-500">Organization, access, navigation, display, and system</p></div><span className="flex-1" /><input aria-label="Search settings" value={query} onChange={event => setQuery(event.target.value)} placeholder="Search settings…" className={inputCls + ' w-full py-1.5 text-xs sm:w-56'} /></div>{error && <div className="mb-3"><ErrorState message={error} /></div>}{!submenus ? <LoadingState /> : groups.map(group => { const tiles = visible.filter(tile => tile.group_name === group); return <section key={group} className="mb-5 w-full"><h3 className="mb-2 text-[10px] font-bold uppercase tracking-widest text-slate-400">{group}</h3><div className="grid w-full grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-3">{tiles.map(tile => { const Icon = TILE_ICONS[tile.icon_key] || Layers; return <button type="button" key={tile.id} onClick={() => setSub(tile.id)} className="glass-panel group flex w-full min-w-0 items-center gap-3 rounded-2xl p-4 text-left hover:border-blue-300 hover:shadow-md"><span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-[13px] bg-navy text-white"><Icon size={20} aria-hidden="true" /></span><span className="min-w-0 flex-1"><span className="block truncate text-sm font-bold text-navy">{tile.label}</span><span className="block truncate text-[11px] text-slate-500">{tile.subtitle}</span></span><span aria-hidden="true" className="text-slate-400 transition group-hover:translate-x-0.5">→</span></button>; })}</div></section>; })}{submenus && visible.length === 0 && <EmptyState>No settings tiles match this role or search.</EmptyState>}</div>
+    <div className="w-full"><div className="mb-4 flex flex-wrap items-center gap-2"><div><h2 className="text-lg font-bold text-navy">Settings</h2><p className="text-[11px] text-slate-500">Organization, access, navigation, display, and system</p></div><span className="flex-1" /><input aria-label="Search settings" value={query} onChange={event => setQuery(event.target.value)} placeholder="Search settings…" className={inputCls + ' w-full py-1.5 text-xs sm:w-56'} /></div>{error && <div className="mb-3"><ErrorState message={error} /></div>}{!submenus ? <LoadingState /> : groups.map(group => { const tiles = visible.filter(tile => tile.group_name === group); return <section key={group} className="mb-5 w-full"><h3 className="mb-2 text-[10px] font-bold uppercase tracking-widest text-slate-400">{group}</h3><div className="grid w-full grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-3">{tiles.map(tile => { const Icon = TILE_ICONS[tile.icon_key] || Layers; return <button type="button" key={tile.id} onClick={() => { setSub(tile.id); setCustomerRoute(null); }} className="glass-panel group flex w-full min-w-0 items-center gap-3 rounded-2xl p-4 text-left hover:border-blue-300 hover:shadow-md"><span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-[13px] bg-navy text-white"><Icon size={20} aria-hidden="true" /></span><span className="min-w-0 flex-1"><span className="block truncate text-sm font-bold text-navy">{tile.label}</span><span className="block truncate text-[11px] text-slate-500">{tile.subtitle}</span></span><span aria-hidden="true" className="text-slate-400 transition group-hover:translate-x-0.5">→</span></button>; })}</div></section>; })}{submenus && visible.length === 0 && <EmptyState>No settings tiles match this role or search.</EmptyState>}</div>
   );
 }

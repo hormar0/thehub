@@ -99,6 +99,36 @@ try:
     chk("unauth timereport 401", call("/timereport")[0] == 401)
     chk("unauth timereports 401", call("/timereports")[0] == 401)
     chk("bad login 401", call("/login", {"username": "x", "password": "y"})[0] == 401)
+    import base64 as _logo_base64
+    from unittest.mock import patch as _logo_patch
+    import server as _hub_server
+
+    def fake_logo_download(payload, content_type):
+        class Response:
+            def __init__(self, url):
+                self.url = url
+                self.headers = {"Content-Type": content_type, "Content-Length": str(len(payload))}
+            def __enter__(self): return self
+            def __exit__(self, *args): return False
+            def geturl(self): return self.url
+            def read(self, limit): return payload[:limit]
+        class Opener:
+            def open(self, request, timeout): return Response(request.full_url)
+        real_getaddrinfo = _hub_server.socket.getaddrinfo
+        def public_getaddrinfo(host, port, *args, **kwargs):
+            if host == "example.com":
+                return [(_hub_server.socket.AF_INET, _hub_server.socket.SOCK_STREAM, 6, "", ("93.184.216.34", port))]
+            return real_getaddrinfo(host, port, *args, **kwargs)
+        with _logo_patch.object(_hub_server.socket, "getaddrinfo", public_getaddrinfo), _logo_patch.object(_hub_server.urllib.request, "build_opener", return_value=Opener()):
+            return _hub_server.download_safe_logo_data_uri("https://example.com/logo.png")
+
+    chk("logo downloader blocks loopback and link-local SSRF", _hub_server.download_safe_logo_data_uri("http://127.0.0.1/logo.png") == ("", "") and _hub_server.download_safe_logo_data_uri("http://169.254.169.254/") == ("", ""))
+    png_bytes = _logo_base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=")
+    png_data_uri, png_source = fake_logo_download(png_bytes, "image/png")
+    chk("logo downloader caches valid PNG bytes", png_data_uri.startswith("data:image/png;base64,") and _logo_base64.b64decode(png_data_uri.split(",", 1)[1]) == png_bytes and png_source == "website")
+    unsafe_svg = b'<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>'
+    unsafe_event_svg = b'<svg xmlns="http://www.w3.org/2000/svg" onload="alert(1)"></svg>'
+    chk("logo downloader rejects unsafe SVG scripts and handlers", fake_logo_download(unsafe_svg, "image/svg+xml") == ("", "") and fake_logo_download(unsafe_event_svg, "image/svg+xml") == ("", ""))
     s, r = call("/login", {"username": "mokafor", "password": "hub123"}); tok = r.get("token", "")
     _s, _ar = call("/login", {"username": "areinhart", "password": "hub123"}); atok = _ar.get("token", "")
     chk("login 200 + token", s == 200 and bool(tok))
@@ -501,6 +531,73 @@ try:
     s, cl2 = call("/users/add", {"username": "viewer1", "name": "V", "password": "pw123456", "user_type": "viewer"}, tok=atok)
     s, vw = call("/login", {"username": "viewer1", "password": "pw123456"})
     vtok = vw["token"] if isinstance(vw, dict) and "token" in vw else ""
+    call("/users/add", {"username": "manager1", "name": "Customer Manager", "password": "pw123456", "user_type": "program_manager"}, tok=atok)
+    _s, manager_login = call("/login", {"username": "manager1", "password": "pw123456"})
+    mtok = manager_login.get("token", "") if isinstance(manager_login, dict) else ""
+    s, logo_customer = call("/customers", {"name": "Logo Contacts Co", "country": "Sweden", "auto_enrich": False}, tok=atok)
+    logo_customer_id = logo_customer.get("id", "")
+    chk("customer created for logo and contact contracts", s == 200 and bool(logo_customer_id))
+    logo_payload = "data:image/png;base64," + _logo_base64.b64encode(png_bytes).decode()
+    s, saved_logo = call(f"/customers/{logo_customer_id}/logo", {"logo_data": logo_payload}, tok=atok)
+    chk("POST customer logo saves custom offline data", s == 200 and saved_logo.get("logo_source") == "upload" and saved_logo.get("logo_data", "").startswith("data:image/png;base64,"))
+    s, logo_detail = call(f"/customers/{logo_customer_id}", tok=atok)
+    chk("GET customer detail returns cached logo", s == 200 and logo_detail.get("logo_data") == logo_payload and logo_detail.get("logo_source") == "upload")
+    chk("POST customer logo 403 for non-manager", call(f"/customers/{logo_customer_id}/logo", {"clear": True}, tok=tok)[0] == 403)
+    s, manager_logo = call(f"/customers/{logo_customer_id}/logo", {"logo_data": logo_payload}, tok=mtok)
+    chk("POST customer logo allows can_manage_customers manager", s == 200 and manager_logo.get("ok") is True)
+    s, cleared_logo = call(f"/customers/{logo_customer_id}/logo", {"clear": True}, tok=atok)
+    _s, cleared_detail = call(f"/customers/{logo_customer_id}", tok=atok)
+    chk("POST customer logo clear resets to initials", s == 200 and cleared_logo.get("logo_data") == "" and cleared_detail.get("logo_data") == "" and cleared_detail.get("logo_url") == "" and cleared_detail.get("logo_source") == "")
+    unsafe_data_uri = "data:image/svg+xml;base64," + _logo_base64.b64encode(unsafe_svg).decode()
+    chk("POST customer logo rejects unsafe SVG", call(f"/customers/{logo_customer_id}/logo", {"logo_data": unsafe_data_uri}, tok=atok)[0] == 400)
+    contact_db = _catalog_sqlite.connect(os.environ["HUB_DB_PATH"])
+    users_before_contact = contact_db.execute("SELECT COUNT(*) FROM users").fetchone()[0]
+    contact_db.close()
+    s, external_contact = call(f"/customers/{logo_customer_id}/contacts", {"name": "External Person", "role_title": "Director", "department": "Operations", "email": "external@example.com", "phone": "+46 70 000 00 00"}, tok=atok)
+    external_contact_id = external_contact.get("id", "")
+    contact_db = _catalog_sqlite.connect(os.environ["HUB_DB_PATH"])
+    external_row = contact_db.execute("SELECT user_username FROM customer_contacts WHERE id=?", (external_contact_id,)).fetchone()
+    users_after_contact = contact_db.execute("SELECT COUNT(*) FROM users").fetchone()[0]
+    contact_db.close()
+    chk("external contact stays decoupled from Hub users", s == 200 and external_row and external_row[0] == "" and users_after_contact == users_before_contact)
+    _s, external_detail = call(f"/customers/{logo_customer_id}", tok=atok)
+    external_view = next((item for item in external_detail.get("contacts", []) if item.get("id") == external_contact_id), {})
+    chk("GET customer detail badges external contact", external_view.get("is_hub_user") is False and external_view.get("hub_user_type") == "" and external_view.get("hub_user_active") is False)
+    consultant_grant = call(f"/customers/{logo_customer_id}/contacts/{external_contact_id}/grant-access", {"username": "forbiddenhub", "password": "pw123456"}, tok=tok)[0]
+    viewer_grant = call(f"/customers/{logo_customer_id}/contacts/{external_contact_id}/grant-access", {"username": "forbiddenhub", "password": "pw123456"}, tok=vtok)[0]
+    chk("consultant and viewer receive 403 on grant-access", consultant_grant == 403 and viewer_grant == 403)
+    chk("non-admin customer manager receives 403 on grant-access", call(f"/customers/{logo_customer_id}/contacts/{external_contact_id}/grant-access", {"username": "forbiddenhub", "password": "pw123456"}, tok=mtok)[0] == 403)
+    s, granted = call(f"/customers/{logo_customer_id}/contacts/{external_contact_id}/grant-access", {"username": "contacthub", "password": "pw123456"}, tok=atok)
+    granted_user = granted.get("user", {})
+    chk("admin grant-access creates default client_stakeholder safely", s == 200 and granted_user.get("user_type") == "client_stakeholder" and granted_user.get("can_time_report") == 0 and granted_user.get("can_expenses") == 0 and "password" not in granted_user and "pbkdf2$" not in json.dumps(granted))
+    contact_db = _catalog_sqlite.connect(os.environ["HUB_DB_PATH"])
+    grant_stored = contact_db.execute("SELECT password, can_time_report, can_expenses FROM users WHERE username='contacthub'").fetchone()
+    grant_link = contact_db.execute("SELECT user_username FROM customer_contacts WHERE id=?", (external_contact_id,)).fetchone()[0]
+    contact_db.close()
+    chk("grant-access stores PBKDF2 hash and contact link", bool(grant_stored) and grant_stored[0].startswith("pbkdf2$") and grant_stored[1] == 0 and grant_stored[2] == 0 and grant_link == "contacthub")
+    _s, granted_detail = call(f"/customers/{logo_customer_id}", tok=atok)
+    granted_view = next((item for item in granted_detail.get("contacts", []) if item.get("id") == external_contact_id), {})
+    chk("GET customer detail enriches linked Hub user", granted_view.get("is_hub_user") is True and granted_view.get("hub_user_type") == "client_stakeholder" and granted_view.get("hub_user_active") is True and granted_view.get("user_username") == "contacthub")
+    s, inline_grant = call(f"/customers/{logo_customer_id}/contacts", {"name": "Inline Hub Person", "grant_hub_access": True, "username": "inlinehub", "password": "pw123456", "user_type": "viewer"}, tok=atok)
+    chk("inline admin Hub-user creation works transactionally", s == 200 and inline_grant.get("user", {}).get("user_type") == "viewer" and inline_grant.get("contact", {}).get("user_username") == "inlinehub")
+    s, duplicate_inline = call(f"/customers/{logo_customer_id}/contacts", {"name": "Rollback Person", "grant_hub_access": True, "username": "inlinehub", "password": "pw123456"}, tok=atok)
+    contact_db = _catalog_sqlite.connect(os.environ["HUB_DB_PATH"])
+    rollback_count = contact_db.execute("SELECT COUNT(*) FROM customer_contacts WHERE name='Rollback Person'").fetchone()[0]
+    contact_db.close()
+    chk("duplicate inline username rolls back contact creation", s == 400 and rollback_count == 0)
+    s, unlinked = call(f"/customers/{logo_customer_id}/contacts/{external_contact_id}/unlink-user", {}, tok=atok)
+    contact_db = _catalog_sqlite.connect(os.environ["HUB_DB_PATH"])
+    unlink_link = contact_db.execute("SELECT user_username FROM customer_contacts WHERE id=?", (external_contact_id,)).fetchone()[0]
+    unlink_user_count = contact_db.execute("SELECT COUNT(*) FROM users WHERE username='contacthub'").fetchone()[0]
+    contact_db.close()
+    chk("unlink-user clears link without deleting user or contact", s == 200 and unlinked.get("contact", {}).get("user_username") == "" and unlink_link == "" and unlink_user_count == 1)
+    chk("non-admin receives 403 on unlink-user", call(f"/customers/{logo_customer_id}/contacts/{external_contact_id}/unlink-user", {}, tok=mtok)[0] == 403)
+    call("/customers/delete", {"id": logo_customer_id}, tok=atok)
+    contact_db = _catalog_sqlite.connect(os.environ["HUB_DB_PATH"])
+    contact_db.execute("DELETE FROM sessions WHERE username IN ('manager1','contacthub','inlinehub')")
+    contact_db.execute("DELETE FROM users WHERE username IN ('manager1','contacthub','inlinehub')")
+    contact_db.commit()
+    contact_db.close()
     s, viewer_menu = call("/menu-config", tok=vtok)
     chk("viewer role sidebar keeps roadmap but hides app-store/time/settings", any(i["id"] == "roadmap" for i in viewer_menu["sidebar_items"]) and all(i["id"] not in ("app_store", "time", "settings") for i in viewer_menu["sidebar_items"]))
     for endpoint in ("/timereport", "/timereports", "/timereports/overview-gantt"):

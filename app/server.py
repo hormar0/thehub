@@ -4,6 +4,7 @@ import binascii
 import hashlib
 import hmac
 import io
+import ipaddress
 import json
 import uuid
 import os
@@ -21,8 +22,10 @@ import time
 import traceback
 import urllib.request
 import urllib.error
+import urllib.parse
 import zipfile
 from datetime import date, datetime, timedelta, timezone
+from html.parser import HTMLParser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse, parse_qs
 from xml.etree import ElementTree as ET
@@ -35,6 +38,7 @@ STATIC_DIR = os.path.join(BASE_DIR, "static")
 NIGHTLY_SCRIPT = os.path.join(PROJECT_ROOT, "scripts", "nightly_test_agent.py")
 NIGHTLY_RUN_LOCK = threading.Lock()
 MAX_BODY_BYTES = 12 * 1024 * 1024
+LOGO_MAX_BYTES = 200 * 1024
 PUBLIC_GET_PREFIXES = ("/api/share/",)
 PUBLIC_GET_PATHS = {"/api/version"}
 PUBLIC_POST_PATHS = {"/api/login", "/api/register", "/api/forgot", "/api/reset", "/api/reset/validate", "/api/errors/log"}
@@ -388,6 +392,109 @@ def _can_access_time(me):
 def _can_manage_programs(me):
     return me["role"] == "admin" or _perms(me)["can_manage_customers"]
 
+
+def _can_manage_customer(me):
+    return me["role"] == "admin" or _perms(me)["can_manage_customers"]
+
+
+def _hub_user_active_sql(db):
+    columns = [row[1] for row in db.execute("PRAGMA table_info(users)")]
+    if "active" in columns:
+        return "COALESCE(u.active,1)"
+    if "status" in columns:
+        return "CASE WHEN lower(COALESCE(u.status,'active')) IN ('active','enabled') THEN 1 ELSE 0 END"
+    return "1"
+
+
+def _contact_row(db, customer_id, contact_id):
+    row = db.execute(f"""SELECT cc.*, u.username AS hub_username, COALESCE(u.user_type,'') AS hub_user_type,
+        {_hub_user_active_sql(db)} AS hub_user_active
+        FROM customer_contacts cc LEFT JOIN users u ON u.username=cc.user_username
+        WHERE cc.customer_id=? AND cc.id=?""", (customer_id, contact_id)).fetchone()
+    if not row:
+        return None
+    contact = dict(row)
+    linked = bool(contact.pop("hub_username", ""))
+    contact["is_hub_user"] = linked
+    contact["hub_user_type"] = contact.get("hub_user_type") or ""
+    contact["hub_user_active"] = bool(contact.get("hub_user_active")) if linked else False
+    contact["is_primary"] = bool(contact.get("is_primary"))
+    return contact
+
+
+def _contact_rows(db, customer_id):
+    ids = [row[0] for row in db.execute("SELECT id FROM customer_contacts WHERE customer_id=? ORDER BY is_primary DESC, name, created_at", (customer_id,))]
+    return [_contact_row(db, customer_id, contact_id) for contact_id in ids]
+
+
+def _safe_hub_user(db, username):
+    row = db.execute("SELECT * FROM users WHERE username=?", (username,)).fetchone()
+    if not row:
+        return None
+    columns = [row[1] for row in db.execute("PRAGMA table_info(users)")]
+    user = {key: row[key] for key in ("username", "name", "email", "phone", "role", "user_type", "labels") if key in columns}
+    for key in PERM_KEYS:
+        if key in columns:
+            user[key] = int(row[key] or 0)
+    if "active" in columns:
+        user["active"] = bool(row["active"])
+    return user
+
+
+def _create_contact_hub_user(db, contact, body):
+    contact = dict(contact)
+    username = str(body.get("username") or "").strip().lower()
+    if not username or not re.fullmatch(r"[a-z0-9][a-z0-9_.-]{0,63}", username):
+        raise ValueError("A valid, non-empty username is required")
+    if db.execute("SELECT 1 FROM users WHERE username=?", (username,)).fetchone():
+        raise ValueError("username taken")
+    user_type = body.get("user_type") or "client_stakeholder"
+    if user_type not in USER_TYPE_DEFAULTS:
+        raise ValueError("invalid user_type")
+    if user_type == "admin" and body.get("user_type") != "admin":
+        raise ValueError("admin user_type must be explicitly selected")
+    password = body.get("password") or _sec.token_urlsafe(12)
+    if len(password) < 4:
+        raise ValueError("password must contain at least 4 characters")
+    defaults = USER_TYPE_DEFAULTS[user_type]
+    db.execute("""INSERT INTO users (username, name, email, phone, project_id, skills, password, role, user_type, labels,
+        can_time_report, can_approve_time, can_expenses, can_manage_contracts, can_manage_customers, can_edit_work)
+        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""", (
+        username, contact["name"], contact.get("email", ""), contact.get("phone", ""), "", "", hash_pw(password),
+        "admin" if user_type == "admin" else "user", user_type, "",
+        defaults["can_time_report"], defaults["can_approve_time"], defaults["can_expenses"],
+        defaults["can_manage_contracts"], defaults["can_manage_customers"], defaults["can_edit_work"]))
+    return _safe_hub_user(db, username), ("" if body.get("password") else password)
+
+
+def _customer_detail(db, customer_id):
+    customer = db.execute("""SELECT c.*,
+        (SELECT COUNT(*) FROM contracts ct WHERE ct.customer_id=c.id) AS contract_count,
+        (SELECT COUNT(*) FROM programs p WHERE p.customer_id=c.id) AS program_count,
+        (SELECT COUNT(*) FROM customer_contacts cc WHERE cc.customer_id=c.id) AS contact_count
+        FROM customers c WHERE c.id=?""", (customer_id,)).fetchone()
+    if not customer:
+        return None
+    result = dict(customer)
+    result["contacts"] = _contact_rows(db, customer_id)
+    result["contracts"] = rows(db.execute("SELECT id, name, status, currency, total_budget FROM contracts WHERE customer_id=? ORDER BY name", (customer_id,)))
+    result["programs"] = rows(db.execute("SELECT id, name, code, status FROM programs WHERE customer_id=? ORDER BY name", (customer_id,)))
+    entities = {}
+    for row in rows(db.execute("""SELECT DISTINCT e.id, e.name, e.code, e.status FROM entities e
+        JOIN projects pr ON pr.entity_id=e.id JOIN programs p ON p.id=pr.program_id WHERE p.customer_id=?""", (customer_id,))):
+        entities[row["id"]] = row
+    for row in rows(db.execute("""SELECT DISTINCT e.id, e.name, e.code, e.status FROM entities e
+        JOIN projects pr ON pr.entity_id=e.id JOIN program_projects pp ON pp.project_id=pr.id
+        JOIN programs p ON p.id=pp.program_id WHERE p.customer_id=?""", (customer_id,))):
+        entities[row["id"]] = row
+    result["entities"] = sorted(entities.values(), key=lambda item: item["name"])
+    result["time_reports"] = rows(db.execute("""SELECT DISTINCT r.id, r.owner, r.period, r.period_start, r.period_end, r.status, r.contract_id, r.program_id
+        FROM time_reports r LEFT JOIN contracts c ON c.id=r.contract_id LEFT JOIN programs p ON p.id=r.program_id
+        WHERE c.customer_id=? OR p.customer_id=? ORDER BY r.period_start DESC, r.id DESC LIMIT 50""", (customer_id, customer_id)))
+    result["link_counts"] = {key: len(result[key]) for key in ("contracts", "programs", "entities", "time_reports")}
+    return result
+
+
 GENERIC_OWNERS = {"", "team", "tbc", "tbd", "unassigned", "workstream", "all", "n/a", "na"}
 
 def _bdays(d1, d2):
@@ -585,8 +692,28 @@ def init_db():
         if c not in [r[1] for r in db.execute("PRAGMA table_info(users)")]: db.execute(ddl)
     db.execute("UPDATE users SET user_type='admin', can_time_report=1, can_approve_time=1, can_expenses=1, can_manage_contracts=1, can_manage_customers=1, can_edit_work=1 WHERE role='admin'")
     db.execute("UPDATE users SET role='admin' WHERE user_type='admin'")
-    for c, ddl in [("legal_name","ALTER TABLE customers ADD COLUMN legal_name TEXT NOT NULL DEFAULT ''"),("country_code","ALTER TABLE customers ADD COLUMN country_code TEXT NOT NULL DEFAULT ''"),("city","ALTER TABLE customers ADD COLUMN city TEXT NOT NULL DEFAULT ''"),("postal_code","ALTER TABLE customers ADD COLUMN postal_code TEXT NOT NULL DEFAULT ''"),("address","ALTER TABLE customers ADD COLUMN address TEXT NOT NULL DEFAULT ''"),("org_number","ALTER TABLE customers ADD COLUMN org_number TEXT NOT NULL DEFAULT ''"),("lei","ALTER TABLE customers ADD COLUMN lei TEXT NOT NULL DEFAULT ''"),("website","ALTER TABLE customers ADD COLUMN website TEXT NOT NULL DEFAULT ''"),("logo_url","ALTER TABLE customers ADD COLUMN logo_url TEXT NOT NULL DEFAULT ''"),("summary","ALTER TABLE customers ADD COLUMN summary TEXT NOT NULL DEFAULT ''"),("enrichment_sources","ALTER TABLE customers ADD COLUMN enrichment_sources TEXT NOT NULL DEFAULT ''"),("enriched_at","ALTER TABLE customers ADD COLUMN enriched_at TEXT")]:
+    for c, ddl in [("legal_name","ALTER TABLE customers ADD COLUMN legal_name TEXT NOT NULL DEFAULT ''"),("country_code","ALTER TABLE customers ADD COLUMN country_code TEXT NOT NULL DEFAULT ''"),("city","ALTER TABLE customers ADD COLUMN city TEXT NOT NULL DEFAULT ''"),("postal_code","ALTER TABLE customers ADD COLUMN postal_code TEXT NOT NULL DEFAULT ''"),("address","ALTER TABLE customers ADD COLUMN address TEXT NOT NULL DEFAULT ''"),("org_number","ALTER TABLE customers ADD COLUMN org_number TEXT NOT NULL DEFAULT ''"),("lei","ALTER TABLE customers ADD COLUMN lei TEXT NOT NULL DEFAULT ''"),("website","ALTER TABLE customers ADD COLUMN website TEXT NOT NULL DEFAULT ''"),("logo_url","ALTER TABLE customers ADD COLUMN logo_url TEXT NOT NULL DEFAULT ''"),("logo_data","ALTER TABLE customers ADD COLUMN logo_data TEXT NOT NULL DEFAULT ''"),("logo_source","ALTER TABLE customers ADD COLUMN logo_source TEXT NOT NULL DEFAULT ''"),("summary","ALTER TABLE customers ADD COLUMN summary TEXT NOT NULL DEFAULT ''"),("enrichment_sources","ALTER TABLE customers ADD COLUMN enrichment_sources TEXT NOT NULL DEFAULT ''"),("enriched_at","ALTER TABLE customers ADD COLUMN enriched_at TEXT")]:
         if c not in [r[1] for r in db.execute("PRAGMA table_info(customers)")]: db.execute(ddl)
+    db.execute("""CREATE TABLE IF NOT EXISTS customer_contacts (
+        id TEXT PRIMARY KEY,
+        customer_id TEXT NOT NULL REFERENCES customers(id) ON DELETE CASCADE,
+        user_username TEXT NOT NULL DEFAULT '',
+        name TEXT NOT NULL,
+        role_title TEXT NOT NULL DEFAULT '',
+        department TEXT NOT NULL DEFAULT '',
+        email TEXT NOT NULL DEFAULT '',
+        phone TEXT NOT NULL DEFAULT '',
+        is_primary INTEGER NOT NULL DEFAULT 0,
+        notes TEXT NOT NULL DEFAULT '',
+        created_at TEXT,
+        updated_at TEXT
+    )""")
+    for c, ddl in [("id", "ALTER TABLE customer_contacts ADD COLUMN id TEXT NOT NULL DEFAULT ''"), ("customer_id", "ALTER TABLE customer_contacts ADD COLUMN customer_id TEXT NOT NULL DEFAULT ''"), ("user_username", "ALTER TABLE customer_contacts ADD COLUMN user_username TEXT NOT NULL DEFAULT ''"), ("name", "ALTER TABLE customer_contacts ADD COLUMN name TEXT NOT NULL DEFAULT ''"), ("role_title", "ALTER TABLE customer_contacts ADD COLUMN role_title TEXT NOT NULL DEFAULT ''"), ("department", "ALTER TABLE customer_contacts ADD COLUMN department TEXT NOT NULL DEFAULT ''"), ("email", "ALTER TABLE customer_contacts ADD COLUMN email TEXT NOT NULL DEFAULT ''"), ("phone", "ALTER TABLE customer_contacts ADD COLUMN phone TEXT NOT NULL DEFAULT ''"), ("is_primary", "ALTER TABLE customer_contacts ADD COLUMN is_primary INTEGER NOT NULL DEFAULT 0"), ("notes", "ALTER TABLE customer_contacts ADD COLUMN notes TEXT NOT NULL DEFAULT ''"), ("created_at", "ALTER TABLE customer_contacts ADD COLUMN created_at TEXT"), ("updated_at", "ALTER TABLE customer_contacts ADD COLUMN updated_at TEXT")]:
+        if c not in [r[1] for r in db.execute("PRAGMA table_info(customer_contacts)")]:
+            db.execute(ddl)
+    db.execute("UPDATE customer_contacts SET id='CONT-'||lower(hex(randomblob(8))) WHERE id IS NULL OR id=''")
+    db.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_customer_contacts_id ON customer_contacts(id)")
+    db.execute("CREATE INDEX IF NOT EXISTS idx_customer_contacts_customer_id ON customer_contacts(customer_id)")
     for c, ddl in [("roadmap_track_id","ALTER TABLE projects ADD COLUMN roadmap_track_id TEXT NOT NULL DEFAULT ''"),("go_live_date","ALTER TABLE projects ADD COLUMN go_live_date TEXT NOT NULL DEFAULT ''"),("milestone_type","ALTER TABLE projects ADD COLUMN milestone_type TEXT NOT NULL DEFAULT 'go_live'"),("show_on_roadmap","ALTER TABLE projects ADD COLUMN show_on_roadmap INTEGER NOT NULL DEFAULT 1")]:
         if c not in [r[1] for r in db.execute("PRAGMA table_info(projects)")]: db.execute(ddl)
     for t, c, ddl in [("app_modules","id","ALTER TABLE app_modules ADD COLUMN id TEXT"),("app_modules","tagline","ALTER TABLE app_modules ADD COLUMN tagline TEXT NOT NULL DEFAULT ''"),("app_modules","description","ALTER TABLE app_modules ADD COLUMN description TEXT NOT NULL DEFAULT ''"),("app_modules","category","ALTER TABLE app_modules ADD COLUMN category TEXT NOT NULL DEFAULT 'Hub Modules'"),("app_modules","icon_key","ALTER TABLE app_modules ADD COLUMN icon_key TEXT NOT NULL DEFAULT ''"),("app_modules","accent_from","ALTER TABLE app_modules ADD COLUMN accent_from TEXT NOT NULL DEFAULT '#2563EB'"),("app_modules","accent_to","ALTER TABLE app_modules ADD COLUMN accent_to TEXT NOT NULL DEFAULT '#1E40AF'"),("app_modules","featured","ALTER TABLE app_modules ADD COLUMN featured INTEGER NOT NULL DEFAULT 0"),("app_modules","availability","ALTER TABLE app_modules ADD COLUMN availability TEXT NOT NULL DEFAULT 'core'"),("app_modules","version","ALTER TABLE app_modules ADD COLUMN version TEXT NOT NULL DEFAULT '1.0.0'"),("app_modules","route_view","ALTER TABLE app_modules ADD COLUMN route_view TEXT NOT NULL DEFAULT ''"),("app_modules","highlights_json","ALTER TABLE app_modules ADD COLUMN highlights_json TEXT NOT NULL DEFAULT '[]'"),("app_modules","sort_order","ALTER TABLE app_modules ADD COLUMN sort_order INTEGER NOT NULL DEFAULT 0"),
@@ -789,10 +916,229 @@ def _fetch_json(url, timeout=6):
     except Exception:
         return None
 
+def _validate_public_logo_url(url):
+    if not isinstance(url, str) or not url.strip():
+        raise ValueError("A public image URL is required")
+    parsed = urlparse(url.strip())
+    if parsed.scheme.lower() not in ("http", "https") or not parsed.hostname:
+        raise ValueError("Only public HTTP(S) image URLs are allowed")
+    host = parsed.hostname
+    port = parsed.port or (443 if parsed.scheme.lower() == "https" else 80)
+    addresses = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
+    if not addresses:
+        raise ValueError("Hostname did not resolve")
+    for address in addresses:
+        ip = ipaddress.ip_address(address[4][0])
+        if ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_multicast or ip.is_reserved or ip.is_unspecified:
+            raise ValueError("Private or non-public network addresses are not allowed")
+    return url.strip()
+
+
+class _SafeLogoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        target = urllib.parse.urljoin(req.full_url, newurl)
+        _validate_public_logo_url(target)
+        return super().redirect_request(req, fp, code, msg, headers, target)
+
+
+def _fetch_public_logo_bytes(url, timeout, max_bytes, allow_partial=False):
+    _validate_public_logo_url(url)
+    request = urllib.request.Request(url, headers={**UA, "Accept": "image/avif,image/webp,image/png,image/svg+xml,image/*,text/html;q=0.8,*/*;q=0.5"})
+    opener = urllib.request.build_opener(_SafeLogoRedirect)
+    with opener.open(request, timeout=timeout) as response:
+        final_url = response.geturl()
+        _validate_public_logo_url(final_url)
+        try:
+            content_length = int(response.headers.get("Content-Length", "0") or "0")
+        except (TypeError, ValueError):
+            content_length = 0
+        if content_length > max_bytes and not allow_partial:
+            raise ValueError("Image exceeds the size limit")
+        payload = response.read(max_bytes + 1)
+        if len(payload) > max_bytes and not allow_partial:
+            raise ValueError("Image exceeds the size limit")
+        return payload[:max_bytes], response.headers.get("Content-Type", ""), final_url
+
+
+def _logo_mime(payload, content_type=""):
+    if not payload or len(payload) > LOGO_MAX_BYTES:
+        return ""
+    declared = (content_type or "").split(";", 1)[0].strip().lower()
+    declared = {"image/jpg": "image/jpeg", "image/icon": "image/x-icon", "image/vnd.microsoft.icon": "image/x-icon"}.get(declared, declared)
+    allowed = {"image/png", "image/jpeg", "image/webp", "image/x-icon", "image/svg+xml"}
+    detected = ""
+    if payload.startswith(b"\x89PNG\r\n\x1a\n"):
+        detected = "image/png"
+    elif payload.startswith(b"\xff\xd8\xff"):
+        detected = "image/jpeg"
+    elif len(payload) >= 12 and payload.startswith(b"RIFF") and payload[8:12] == b"WEBP":
+        detected = "image/webp"
+    elif payload.startswith(b"\x00\x00\x01\x00"):
+        detected = "image/x-icon"
+    else:
+        text = payload.lstrip(b"\xef\xbb\xbf \t\r\n").decode("utf-8", "ignore")
+        if re.search(r"<svg\b", text[:8192], re.IGNORECASE):
+            detected = "image/svg+xml"
+    if detected and declared in allowed and detected != declared:
+        return ""
+    mime = detected or (declared if declared in allowed else "")
+    if not mime:
+        return ""
+    if mime == "image/svg+xml":
+        text = payload.decode("utf-8", "ignore")
+        lowered = text.lower()
+        if "<script" in lowered or "foreignobject" in lowered or "javascript:" in lowered:
+            return ""
+        if re.search(r"<[^>]*\s+on[a-z0-9_-]+\s*=", text, re.IGNORECASE | re.DOTALL):
+            return ""
+    return mime
+
+
+def _logo_data_uri(payload, content_type=""):
+    mime = _logo_mime(payload, content_type)
+    if not mime:
+        return ""
+    return f"data:{mime};base64,{base64.b64encode(payload).decode('ascii')}"
+
+
+def validate_logo_data_uri(value):
+    if not isinstance(value, str) or len(value) > LOGO_MAX_BYTES * 2:
+        return ""
+    match = re.fullmatch(r"data:([^;,]+);base64,([A-Za-z0-9+/]*={0,2})", value.strip(), re.DOTALL)
+    if not match:
+        return ""
+    try:
+        payload = base64.b64decode(match.group(2), validate=True)
+    except (binascii.Error, ValueError):
+        return ""
+    return _logo_data_uri(payload, match.group(1))
+
+
+def _logo_source_for_url(url):
+    host = (urlparse(url).hostname or "").lower()
+    if host in ("commons.wikimedia.org", "www.wikidata.org", "wikidata.org"):
+        return "wikidata"
+    if "wikipedia.org" in host:
+        return "wikipedia"
+    if host in ("www.google.com", "google.com", "icons.duckduckgo.com"):
+        return "favicon"
+    return "website"
+
+
+def download_safe_logo_data_uri(url, source=""):
+    try:
+        payload, content_type, _final_url = _fetch_public_logo_bytes(url, 5, LOGO_MAX_BYTES)
+        data_uri = _logo_data_uri(payload, content_type)
+        return (data_uri, (source or _logo_source_for_url(url)) if data_uri else "")
+    except Exception:
+        return "", ""
+
+
+class _LogoHTMLParser(HTMLParser):
+    def __init__(self):
+        super().__init__(convert_charrefs=True)
+        self.candidates = []
+
+    def handle_starttag(self, tag, attrs):
+        values = {key.lower(): value or "" for key, value in attrs}
+        if tag.lower() == "link":
+            rel = values.get("rel", "").lower()
+            href = values.get("href", "").strip()
+            kinds = rel.split()
+            kind = "apple" if any(item.startswith("apple-touch-icon") for item in kinds) else "icon" if "icon" in kinds else ""
+            if href and kind:
+                self.candidates.append({"url": href, "kind": kind, "sizes": values.get("sizes", "")})
+        elif tag.lower() == "meta" and values.get("property", "").lower() == "og:image" and values.get("content", "").strip():
+            self.candidates.append({"url": values["content"].strip(), "kind": "og", "sizes": ""})
+
+
+def _website_logo_candidates(payload, base_url):
+    parser = _LogoHTMLParser()
+    parser.feed(payload.decode("utf-8", "ignore"))
+    rank = {"apple": 0, "icon": 1, "og": 2}
+    indexed = []
+    for index, candidate in enumerate(parser.candidates):
+        url = urllib.parse.urljoin(base_url, candidate["url"])
+        sizes = [int(value) for value in re.findall(r"(\d+)x\d+", candidate["sizes"])]
+        extension = urlparse(url).path.rsplit(".", 1)[-1].lower()
+        format_rank = 0 if extension in ("png", "svg") else 1
+        indexed.append((rank[candidate["kind"]], format_rank, -max(sizes or [0]), index, url))
+    return [item[-1] for item in sorted(indexed)]
+
+
+def _wikidata_logo_filename(wikidata_entity):
+    entity = wikidata_entity
+    if isinstance(entity, str) and entity:
+        data = _fetch_json(f"https://www.wikidata.org/w/api.php?action=wbgetentities&ids={urllib.parse.quote(entity)}&props=claims&format=json")
+        entity = (data or {}).get("entities", {}).get(entity, {})
+    if not isinstance(entity, dict):
+        return ""
+    if "entities" in entity and isinstance(entity["entities"], dict):
+        entity = next(iter(entity["entities"].values()), {})
+    for claim in entity.get("claims", {}).get("P154", []):
+        try:
+            value = claim["mainsnak"]["datavalue"]["value"]
+            if isinstance(value, str) and value.strip():
+                return value.strip()
+        except (KeyError, TypeError):
+            continue
+    return ""
+
+
+def _fetch_company_logo(name, website, wikidata_entity, wiki_summary):
+    filename = _wikidata_logo_filename(wikidata_entity)
+    if filename:
+        url = f"https://commons.wikimedia.org/wiki/Special:FilePath/{urllib.parse.quote(filename, safe='')}?width=256"
+        data_uri, source = download_safe_logo_data_uri(url, "wikidata")
+        if data_uri:
+            return data_uri, source
+    site = (website or "").strip()
+    if site and not urlparse(site).scheme:
+        site = "https://" + site
+    if site:
+        try:
+            payload, _content_type, final_url = _fetch_public_logo_bytes(site, 4, 128 * 1024, allow_partial=True)
+            for candidate in _website_logo_candidates(payload, final_url or site):
+                data_uri, source = download_safe_logo_data_uri(candidate, "website")
+                if data_uri:
+                    return data_uri, source
+        except Exception:
+            pass
+    host = (urlparse(site).hostname or "") if site else ""
+    if host:
+        try:
+            _validate_public_logo_url(site)
+        except Exception:
+            host = ""
+    if host:
+        encoded_host = urllib.parse.quote(host, safe="")
+        for url in (f"https://www.google.com/s2/favicons?domain={encoded_host}&sz=128", f"https://icons.duckduckgo.com/ip3/{encoded_host}.ico"):
+            data_uri, source = download_safe_logo_data_uri(url, "favicon")
+            if data_uri:
+                return data_uri, source
+    if isinstance(wiki_summary, dict):
+        thumbnail = wiki_summary.get("thumbnail", {})
+        url = thumbnail.get("source", "") if isinstance(thumbnail, dict) else ""
+        if url:
+            data_uri, source = download_safe_logo_data_uri(url, "wikipedia")
+            if data_uri:
+                return data_uri, source
+    return "", ""
+
+
+def fetch_company_logo(name, website, wikidata_entity, wiki_summary):
+    try:
+        return _fetch_company_logo(name, website, wikidata_entity, wiki_summary)
+    except Exception:
+        return "", ""
+
+
 def enrich_customer_from_web(name, country="", country_code=""):
     import urllib.parse as _up
     enc = _up.quote(name or "")
     out = {"found": False, "enriched": {}, "candidates": [], "sources": [], "warning": ""}
+    wikidata_entity = None
+    wiki_summary = None
     # GLEIF LEI records
     cc = (country_code or "").upper()
     for q in (f"filter[entity.legalName]={enc}", f"filter[fulltext]={enc}"):
@@ -820,6 +1166,7 @@ def enrich_customer_from_web(name, country="", country_code=""):
         ent = _fetch_json(f"https://www.wikidata.org/w/api.php?action=wbgetentities&ids={qid}&props=claims%7Cdescriptions%7Csitelinks&format=json&languages=en")
         if ent and qid in ent.get("entities", {}):
             e = ent["entities"][qid]; claims = e.get("claims", {})
+            wikidata_entity = e
             def pval(pid):
                 try: return claims[pid][0]["mainsnak"]["datavalue"]["value"]
                 except Exception: return None
@@ -837,13 +1184,19 @@ def enrich_customer_from_web(name, country="", country_code=""):
             if site:
                 summ = _fetch_json(f"https://en.wikipedia.org/api/rest_v1/page/summary/{_up.quote(site)}", timeout=5)
                 if summ:
+                    wiki_summary = summ
                     e2["summary"] = e2.get("summary") or (summ.get("extract", "")[:400])
-                    if summ.get("thumbnail", {}).get("source"): e2["logo_url"] = summ["thumbnail"]["source"]
             if e2.get("website") or e2.get("summary"): out["sources"].append("Wikidata")
             if any(e2.values()): out["found"] = True
             out["sources"] = list(dict.fromkeys(out["sources"] + ["Wikipedia"] if site else out["sources"]))
-    # code generation
     e2 = out["enriched"]
+    logo_data, logo_source = fetch_company_logo(name, e2.get("website", ""), wikidata_entity, wiki_summary)
+    if logo_data:
+        e2["logo_data"] = logo_data
+        e2["logo_source"] = logo_source
+        out["logo_data"] = logo_data
+        out["logo_source"] = logo_source
+    # code generation
     if e2 and not e2.get("code"):
         import re as _re
         base = _re.sub(r"[^A-Za-z0-9]", "", (name or "X").upper())[:5] or "CUST"
@@ -2382,12 +2735,20 @@ async function go(){const m=document.getElementById('m');m.className='';
             u = self._user()
             if not u: return self._send(401, {"error": "Not logged in"})
             return self._send(200, {"permissions": _perms(u), "username": u["username"], "name": u["name"], "role": u["role"], "user_type": u["user_type"] if "user_type" in u.keys() else "consultant", "labels": u["labels"] if "labels" in u.keys() else ""})
+        customer_match = re.fullmatch(r"/api/customers/([^/]+)", path)
+        if customer_match:
+            me = self._user()
+            if not me: return self._send(401, {"error": "Not logged in"})
+            detail = _customer_detail(db, customer_match.group(1))
+            if not detail:
+                return self._send(404, {"error": "customer not found"})
+            return self._send(200, detail)
         if path == "/api/customers":
             me = self._user()
             if not me: return self._send(401, {"error": "Not logged in"})
             st = ""
             if "status=" in self.path: st = query_params(self.path).get("status", [""])[0]
-            q = "SELECT c.*, (SELECT COUNT(*) FROM contracts ct WHERE ct.customer_id=c.id) AS contract_count, (SELECT COUNT(*) FROM programs p WHERE p.customer_id=c.id) AS program_count, (SELECT COUNT(*) FROM projects pr JOIN program_projects pp ON pp.project_id=pr.id JOIN programs p2 ON p2.id=pp.program_id WHERE p2.customer_id=c.id) AS project_count FROM customers c"
+            q = "SELECT c.*, (SELECT COUNT(*) FROM contracts ct WHERE ct.customer_id=c.id) AS contract_count, (SELECT COUNT(*) FROM programs p WHERE p.customer_id=c.id) AS program_count, (SELECT COUNT(*) FROM projects pr JOIN program_projects pp ON pp.project_id=pr.id JOIN programs p2 ON p2.id=pp.program_id WHERE p2.customer_id=c.id) AS project_count, (SELECT COUNT(*) FROM customer_contacts cc WHERE cc.customer_id=c.id) AS contact_count FROM customers c"
             args = ()
             if st in ("active","archived"): q += " WHERE c.status=?"; args = (st,)
             return self._send(200, rows(db.execute(q + " ORDER BY c.name", args)))
@@ -2913,7 +3274,7 @@ async function go(){const m=document.getElementById('m');m.className='';
                 return self._send(403, {"error": "admin only"})
             if me and path not in SELF_SERVICE_POST_PATHS and path not in ADMIN_POST_PATHS:
                 permissions = _perms(me)
-                if path.startswith("/api/timereport") or path in ("/api/settings/set", "/api/users/update"):
+                if path.startswith("/api/timereport") or path.startswith("/api/customers") or path in ("/api/settings/set", "/api/users/update"):
                     pass
                 elif path.startswith("/api/expenses") and not permissions["can_expenses"] and me["role"] != "admin":
                     return self._send(403, {"error": "Expenses are not enabled for your user type"})
@@ -3650,6 +4011,135 @@ async function go(){const m=document.getElementById('m');m.className='';
             db.execute("UPDATE time_reports SET program_id=?, contract_id=?, needs_link=0, updated_at=datetime('now') WHERE id=?", (body.get("program_id"), body.get("contract_id"), rid))
             log_history(db, rid, "link_changed", "Program/Contract link", None, f"{body.get('program_id')} / {body.get('contract_id')}", me["username"])
             db.commit(); return self._send(200, {"ok": True})
+        contact_collection_match = re.fullmatch(r"/api/customers/([^/]+)/contacts", path)
+        if contact_collection_match:
+            me = self._user()
+            if not me: return self._send(401, {"error": "Not logged in"})
+            if not _can_manage_customer(me):
+                return self._send(403, {"error": "Customer management not enabled for your user type"})
+            customer_id = contact_collection_match.group(1)
+            if not db.execute("SELECT 1 FROM customers WHERE id=?", (customer_id,)).fetchone():
+                return self._send(404, {"error": "customer not found"})
+            contact_id = body.get("id") or ""
+            existing = db.execute("SELECT * FROM customer_contacts WHERE id=? AND customer_id=?", (contact_id, customer_id)).fetchone() if contact_id else None
+            if contact_id and not existing:
+                return self._send(404, {"error": "contact not found"})
+            grant_access = bool(body.get("grant_hub_access"))
+            if grant_access and me["role"] != "admin":
+                return self._send(403, {"error": "only admin can grant Hub access"})
+            name = str(body.get("name") if body.get("name") is not None else (existing["name"] if existing else "")).strip()
+            if not name:
+                return self._send(400, {"error": "name required"})
+            linked_username = str(body.get("user_username") if "user_username" in body else (existing["user_username"] if existing else "")).strip().lower()
+            if linked_username and not db.execute("SELECT 1 FROM users WHERE username=?", (linked_username,)).fetchone():
+                return self._send(400, {"error": "linked Hub user not found"})
+            if grant_access and linked_username:
+                return self._send(400, {"error": "contact already has a linked Hub user"})
+            def contact_value(key):
+                return body.get(key) if body.get(key) is not None else (existing[key] if existing else "")
+            contact_id = contact_id or "CONT-" + uuid.uuid4().hex[:8].upper()
+            is_primary = bool(body.get("is_primary")) if "is_primary" in body else bool(existing["is_primary"]) if existing else False
+            contact = {"id": contact_id, "customer_id": customer_id, "name": name, "role_title": contact_value("role_title"), "department": contact_value("department"), "email": contact_value("email"), "phone": contact_value("phone"), "notes": contact_value("notes")}
+            user = None
+            temporary_password = ""
+            try:
+                if is_primary:
+                    db.execute("UPDATE customer_contacts SET is_primary=0, updated_at=datetime('now') WHERE customer_id=? AND id<>?", (customer_id, contact_id))
+                if existing:
+                    db.execute("""UPDATE customer_contacts SET user_username=?, name=?, role_title=?, department=?, email=?, phone=?, is_primary=?, notes=?, updated_at=datetime('now')
+                        WHERE id=? AND customer_id=?""", (linked_username, name, contact["role_title"], contact["department"], contact["email"], contact["phone"], 1 if is_primary else 0, contact["notes"], contact_id, customer_id))
+                else:
+                    db.execute("""INSERT INTO customer_contacts (id, customer_id, user_username, name, role_title, department, email, phone, is_primary, notes, created_at, updated_at)
+                        VALUES (?,?,?,?,?,?,?,?,?,?,datetime('now'),datetime('now'))""", (contact_id, customer_id, linked_username, name, contact["role_title"], contact["department"], contact["email"], contact["phone"], 1 if is_primary else 0, contact["notes"]))
+                if grant_access:
+                    user, temporary_password = _create_contact_hub_user(db, contact, body)
+                    linked_username = user["username"]
+                    db.execute("UPDATE customer_contacts SET user_username=?, updated_at=datetime('now') WHERE id=? AND customer_id=?", (linked_username, contact_id, customer_id))
+                db.commit()
+            except (ValueError, sqlite3.IntegrityError) as exc:
+                db.rollback()
+                return self._send(400, {"error": str(exc)})
+            result = {"ok": True, "id": contact_id, "contact": _contact_row(db, customer_id, contact_id)}
+            if user:
+                result["user"] = user
+                if temporary_password:
+                    result["temporary_password"] = temporary_password
+            return self._send(200, result)
+        grant_match = re.fullmatch(r"/api/customers/([^/]+)/contacts/([^/]+)/grant-access", path)
+        if grant_match:
+            me = self._user()
+            if not me: return self._send(401, {"error": "Not logged in"})
+            if me["role"] != "admin":
+                return self._send(403, {"error": "only admin can grant Hub access"})
+            customer_id, contact_id = grant_match.groups()
+            contact = db.execute("SELECT * FROM customer_contacts WHERE id=? AND customer_id=?", (contact_id, customer_id)).fetchone()
+            if not contact:
+                return self._send(404, {"error": "contact not found"})
+            if contact["user_username"]:
+                return self._send(409, {"error": "contact already has a linked Hub user"})
+            try:
+                user, temporary_password = _create_contact_hub_user(db, contact, body)
+                db.execute("UPDATE customer_contacts SET user_username=?, updated_at=datetime('now') WHERE id=? AND customer_id=?", (user["username"], contact_id, customer_id))
+                db.commit()
+            except (ValueError, sqlite3.IntegrityError) as exc:
+                db.rollback()
+                return self._send(400, {"error": str(exc)})
+            result = {"ok": True, "contact": _contact_row(db, customer_id, contact_id), "user": user}
+            if temporary_password:
+                result["temporary_password"] = temporary_password
+            return self._send(200, result)
+        unlink_match = re.fullmatch(r"/api/customers/([^/]+)/contacts/([^/]+)/unlink-user", path)
+        if unlink_match:
+            me = self._user()
+            if not me: return self._send(401, {"error": "Not logged in"})
+            if me["role"] != "admin":
+                return self._send(403, {"error": "only admin can unlink Hub users"})
+            customer_id, contact_id = unlink_match.groups()
+            contact = db.execute("SELECT * FROM customer_contacts WHERE id=? AND customer_id=?", (contact_id, customer_id)).fetchone()
+            if not contact:
+                return self._send(404, {"error": "contact not found"})
+            db.execute("UPDATE customer_contacts SET user_username='', updated_at=datetime('now') WHERE id=? AND customer_id=?", (contact_id, customer_id))
+            db.commit()
+            return self._send(200, {"ok": True, "contact": _contact_row(db, customer_id, contact_id)})
+        delete_contact_match = re.fullmatch(r"/api/customers/([^/]+)/contacts/([^/]+)/delete", path)
+        if delete_contact_match:
+            me = self._user()
+            if not me: return self._send(401, {"error": "Not logged in"})
+            if not _can_manage_customer(me):
+                return self._send(403, {"error": "Customer management not enabled for your user type"})
+            customer_id, contact_id = delete_contact_match.groups()
+            if not db.execute("SELECT 1 FROM customer_contacts WHERE id=? AND customer_id=?", (contact_id, customer_id)).fetchone():
+                return self._send(404, {"error": "contact not found"})
+            db.execute("DELETE FROM customer_contacts WHERE id=? AND customer_id=?", (contact_id, customer_id))
+            db.commit()
+            return self._send(200, {"ok": True, "id": contact_id})
+        logo_match = re.fullmatch(r"/api/customers/([^/]+)/logo", path)
+        if logo_match:
+            me = self._user()
+            if not me: return self._send(401, {"error": "Not logged in"})
+            if not _can_manage_customer(me):
+                return self._send(403, {"error": "Customer management not enabled for your user type"})
+            customer_id = logo_match.group(1)
+            if not db.execute("SELECT 1 FROM customers WHERE id=?", (customer_id,)).fetchone():
+                return self._send(404, {"error": "customer not found"})
+            if body.get("clear"):
+                db.execute("UPDATE customers SET logo_data='', logo_source='', logo_url='', updated_at=datetime('now') WHERE id=?", (customer_id,))
+                db.commit()
+                return self._send(200, {"ok": True, "logo_data": "", "logo_source": ""})
+            if body.get("logo_data") is not None:
+                data_uri = validate_logo_data_uri(body.get("logo_data"))
+                if not data_uri:
+                    return self._send(400, {"error": "Invalid or unsafe image data URI (maximum 200 KB)"})
+                source = "upload"
+            elif body.get("logo_url"):
+                data_uri, source = download_safe_logo_data_uri(body.get("logo_url"), "upload")
+                if not data_uri:
+                    return self._send(400, {"error": "Could not fetch a safe public image from that URL"})
+            else:
+                return self._send(400, {"error": "logo_data, logo_url, or clear is required"})
+            db.execute("UPDATE customers SET logo_data=?, logo_source=?, logo_url='', updated_at=datetime('now') WHERE id=?", (data_uri, source, customer_id))
+            db.commit()
+            return self._send(200, {"ok": True, "logo_data": data_uri, "logo_source": source})
         if path == "/api/customers":
             me = self._user()
             if not me: return self._send(401, {"error": "Not logged in"})
@@ -3659,24 +4149,34 @@ async function go(){const m=document.getElementById('m');m.className='';
             if body.get("status") and body["status"] not in ("active", "archived"):
                 return self._send(400, {"error": "invalid status"})
             cid = body.get("id") or ("CUST-" + uuid.uuid4().hex[:6].upper())
-            if not body.get("id") and body.get("auto_enrich") and body.get("name"):
+            existing = db.execute("SELECT * FROM customers WHERE id=?", (cid,)).fetchone()
+            is_new = not existing
+            logo_data = ""
+            logo_source = ""
+            if is_new and body.get("auto_enrich") and body.get("name"):
                 r = enrich_customer_from_web(body.get("name", ""), body.get("country", ""), body.get("country_code", ""))
                 e = r["enriched"]
                 for k, v in e.items():
                     if v and not body.get(k): body[k] = v
                 body["enrichment_sources"] = json.dumps(r["sources"])
                 body["enriched_at"] = datetime.now(timezone.utc).isoformat()
+                logo_data = r.get("logo_data", "")
+                logo_source = r.get("logo_source", "")
+            elif is_new:
+                logo_data, logo_source = fetch_company_logo(body.get("name", ""), body.get("website", ""), None, None)
             cols = "name, legal_name, code, country, country_code, city, postal_code, address, org_number, lei, industry, website, logo_url, summary, primary_contact_name, primary_contact_email, enrichment_sources, enriched_at, status, notes"
             vals = [body.get(c) if body.get(c) not in (None, "") else ("active" if c == "status" else "") for c in cols.split(", ")]
-            if db.execute("SELECT 1 FROM customers WHERE id=?", (cid,)).fetchone():
-                old = db.execute("SELECT name FROM customers WHERE id=?", (cid,)).fetchone()["name"]
+            if existing:
+                old = existing["name"]
                 db.execute(f"UPDATE customers SET {', '.join(c+'=?' for c in cols.split(', '))}, updated_at=datetime('now') WHERE id=?", vals + [cid])
                 if body.get("name") and body.get("name") != old:
                     db.execute("UPDATE contracts SET client_name=? WHERE customer_id=?", (body.get("name"), cid))
                     db.execute("UPDATE programs SET customer=? WHERE customer_id=?", (body.get("name"), cid))
             else:
                 db.execute(f"INSERT INTO customers (id, {cols}, created_at, updated_at) VALUES (?, {', '.join('?'*len(cols.split(', ')))}, datetime('now'), datetime('now'))", [cid] + vals)
-            db.commit(); return self._send(200, {"ok": True, "id": cid})
+                if logo_data:
+                    db.execute("UPDATE customers SET logo_data=?, logo_source=? WHERE id=?", (logo_data, logo_source, cid))
+            db.commit(); return self._send(200, {"ok": True, "id": cid, "logo_source": logo_source})
         if path.endswith("/status") and path.startswith("/api/customers/"):
             me = self._user()
             if not me: return self._send(401, {"error": "Not logged in"})
@@ -4104,8 +4604,8 @@ async function go(){const m=document.getElementById('m');m.className='';
             r = enrich_customer_from_web(cu["name"], cu["country"], cu["country_code"])
             e = r["enriched"]
             if e:
-                db.execute("UPDATE customers SET legal_name=COALESCE(NULLIF(?, ''), legal_name), lei=COALESCE(NULLIF(?, ''), lei), org_number=COALESCE(NULLIF(?, ''), org_number), address=COALESCE(NULLIF(?, ''), address), city=COALESCE(NULLIF(?, ''), city), postal_code=COALESCE(NULLIF(?, ''), postal_code), industry=COALESCE(NULLIF(?, ''), industry), website=COALESCE(NULLIF(?, ''), website), logo_url=COALESCE(NULLIF(?, ''), logo_url), summary=COALESCE(NULLIF(?, ''), summary), enrichment_sources=?, enriched_at=datetime('now'), updated_at=datetime('now') WHERE id=?",
-                           (e.get("legal_name", ""), e.get("lei", ""), e.get("org_number", ""), e.get("address", ""), e.get("city", ""), e.get("postal_code", ""), e.get("industry", ""), e.get("website", ""), e.get("logo_url", ""), e.get("summary", ""), json.dumps(r["sources"]), cid))
+                db.execute("UPDATE customers SET legal_name=COALESCE(NULLIF(?, ''), legal_name), lei=COALESCE(NULLIF(?, ''), lei), org_number=COALESCE(NULLIF(?, ''), org_number), address=COALESCE(NULLIF(?, ''), address), city=COALESCE(NULLIF(?, ''), city), postal_code=COALESCE(NULLIF(?, ''), postal_code), industry=COALESCE(NULLIF(?, ''), industry), website=COALESCE(NULLIF(?, ''), website), logo_url=COALESCE(NULLIF(?, ''), logo_url), logo_data=COALESCE(NULLIF(?, ''), logo_data), logo_source=COALESCE(NULLIF(?, ''), logo_source), summary=COALESCE(NULLIF(?, ''), summary), enrichment_sources=?, enriched_at=datetime('now'), updated_at=datetime('now') WHERE id=?",
+                           (e.get("legal_name", ""), e.get("lei", ""), e.get("org_number", ""), e.get("address", ""), e.get("city", ""), e.get("postal_code", ""), e.get("industry", ""), e.get("website", ""), e.get("logo_url", ""), e.get("logo_data", ""), e.get("logo_source", ""), e.get("summary", ""), json.dumps(r["sources"]), cid))
                 db.commit()
             return self._send(200, r)
         if path == "/api/resources/import-existing":

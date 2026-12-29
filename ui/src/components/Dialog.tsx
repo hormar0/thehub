@@ -103,8 +103,9 @@ export function ConfirmDialog({ title, message, confirmLabel = 'Confirm', cancel
   );
 }
 
-type Toast = { id: number; kind: 'success' | 'error' | 'info'; text: string };
-const ToastContext = createContext<{ push: (kind: Toast['kind'], text: string) => void }>({ push: () => {} });
+type ToastAction = { label: string; onClick: () => void };
+type Toast = { id: number; kind: 'success' | 'error' | 'info'; text: string; action?: ToastAction };
+const ToastContext = createContext<{ push: (kind: Toast['kind'], text: string, action?: ToastAction) => void }>({ push: () => {} });
 export const useToast = () => useContext(ToastContext);
 
 export function ToastProvider({ children }: { children: React.ReactNode }) {
@@ -115,9 +116,9 @@ export function ToastProvider({ children }: { children: React.ReactNode }) {
     return () => activeTimers.forEach(window.clearTimeout);
   }, []);
   const dismiss = useCallback((id: number) => setToasts(current => current.filter(toast => toast.id !== id)), []);
-  const push = useCallback((kind: Toast['kind'], text: string) => {
+  const push = useCallback((kind: Toast['kind'], text: string, action?: ToastAction) => {
     const id = Date.now() + Math.random();
-    setToasts(current => [...current, { id, kind, text }]);
+    setToasts(current => [...current, { id, kind, text, action }]);
     const timer = window.setTimeout(() => {
       dismiss(id);
       timers.current = timers.current.filter(activeTimer => activeTimer !== timer);
@@ -141,6 +142,7 @@ export function ToastProvider({ children }: { children: React.ReactNode }) {
             <div key={toast.id} role={toast.kind === 'error' ? 'alert' : 'status'} className={cn('pointer-events-auto flex items-start gap-2 rounded-xl border px-3 py-2 text-xs font-semibold shadow-lg',
               toast.kind === 'success' ? 'border-emerald-200 bg-emerald-50 text-emerald-800' : toast.kind === 'error' ? 'border-rose-200 bg-rose-50 text-rose-800' : 'border-blue-200 bg-blue-50 text-blue-800')}>
               <span className="min-w-0 flex-1 break-words">{toast.text}</span>
+              {toast.action && <button type="button" onClick={() => { dismiss(toast.id); toast.action?.onClick(); }} className="shrink-0 rounded-lg bg-slate-100 px-2 py-1 text-[10px] font-bold underline">{toast.action.label}</button>}
               <button type="button" aria-label="Dismiss notification" onClick={() => dismiss(toast.id)} className="rounded p-0.5 opacity-70 hover:opacity-100">✕</button>
             </div>
           ))}

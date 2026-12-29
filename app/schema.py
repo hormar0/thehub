@@ -127,6 +127,8 @@ CREATE TABLE IF NOT EXISTS customers (
     industry TEXT NOT NULL DEFAULT '',
     website TEXT NOT NULL DEFAULT '',
     logo_url TEXT NOT NULL DEFAULT '',
+    logo_data TEXT NOT NULL DEFAULT '',
+    logo_source TEXT NOT NULL DEFAULT '',
     summary TEXT NOT NULL DEFAULT '',
     primary_contact_name TEXT NOT NULL DEFAULT '',
     primary_contact_email TEXT NOT NULL DEFAULT '',
@@ -136,6 +138,23 @@ CREATE TABLE IF NOT EXISTS customers (
     notes TEXT NOT NULL DEFAULT '',
     created_at TEXT, updated_at TEXT
 );
+
+CREATE TABLE IF NOT EXISTS customer_contacts (
+    id TEXT PRIMARY KEY,
+    customer_id TEXT NOT NULL REFERENCES customers(id) ON DELETE CASCADE,
+    user_username TEXT NOT NULL DEFAULT '',
+    name TEXT NOT NULL,
+    role_title TEXT NOT NULL DEFAULT '',
+    department TEXT NOT NULL DEFAULT '',
+    email TEXT NOT NULL DEFAULT '',
+    phone TEXT NOT NULL DEFAULT '',
+    is_primary INTEGER NOT NULL DEFAULT 0,
+    notes TEXT NOT NULL DEFAULT '',
+    created_at TEXT,
+    updated_at TEXT
+);
+
+CREATE INDEX IF NOT EXISTS idx_customer_contacts_customer_id ON customer_contacts(customer_id);
 
 CREATE TABLE IF NOT EXISTS entities (
     id TEXT PRIMARY KEY,

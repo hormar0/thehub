@@ -4,7 +4,7 @@ import { useHub } from '../store/HubContext';
 import { ErrorState, inputCls } from './ui';
 import { Modal, FormField, useToast } from './Dialog';
 
-export default function UserSelect({ value, onChange, labelFilter, showAllToggle, onlyTimeReporters, className, ariaLabel = 'User' }: {
+export default function UserSelect({ value, onChange, labelFilter, showAllToggle, onlyTimeReporters, className, ariaLabel = 'User', allowCreate = true }: {
   value: string;
   onChange: (value: string) => void;
   labelFilter?: string[];
@@ -12,6 +12,7 @@ export default function UserSelect({ value, onChange, labelFilter, showAllToggle
   onlyTimeReporters?: boolean;
   className?: string;
   ariaLabel?: string;
+  allowCreate?: boolean;
 }) {
   const toast = useToast();
   const { state } = useHub();
@@ -44,7 +45,7 @@ export default function UserSelect({ value, onChange, labelFilter, showAllToggle
           {filtered.map(user => <option key={user.username} value={user.username}>{user.name || user.username} ({user.username})</option>)}
           {legacy.map(username => <option key={username} value={username}>{username} (legacy)</option>)}
         </select>
-        {state.me?.role === 'admin' && <button type="button" onClick={() => setShowNew(true)} aria-label={`New user for ${ariaLabel}`} title="New user" className="btn-glass shrink-0 px-2 py-1.5 text-[10px] font-bold">+ New</button>}
+        {allowCreate && state.me?.role === 'admin' && <button type="button" onClick={() => setShowNew(true)} aria-label={`New user for ${ariaLabel}`} title="New user" className="btn-glass shrink-0 px-2 py-1.5 text-[10px] font-bold">+ New</button>}
       </div>
       {labelFilter && showAllToggle && <label className="mt-1 flex items-center gap-1 text-[10px] font-semibold text-slate-500"><input type="checkbox" checked={showAll} onChange={event => setShowAll(event.target.checked)} />Show all users</label>}
       {error && <div className="mt-1"><ErrorState message={error} /></div>}
