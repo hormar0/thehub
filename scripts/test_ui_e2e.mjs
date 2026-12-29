@@ -70,6 +70,30 @@ function arrayFields(value, names) {
   return Array.isArray(value) && value.every(item => fields(item, names));
 }
 
+function roadmapCollisionFree(payload) {
+  const items = payload.items || [];
+  const itemIds = new Set(items.map(item => item.id));
+  const entries = [...items, ...(payload.bars || []).filter(bar => !itemIds.has(bar.id))];
+  return (payload.tracks || []).every(track => {
+    const lanes = new Map();
+    for (const entry of entries.filter(item => item.track_id === track.id)) {
+      if (!Number.isInteger(entry.lane_row)) return false;
+      if (!lanes.has(entry.lane_row)) lanes.set(entry.lane_row, []);
+      lanes.get(entry.lane_row).push(entry);
+    }
+    return [...lanes.values()].every(lane => {
+      let latestEnd = '';
+      for (const entry of lane.sort((a, b) => (a.start_date || '0000-01-01').localeCompare(b.start_date || '0000-01-01'))) {
+        const start = entry.start_date || '0000-01-01';
+        const end = entry.end_date || start;
+        if (latestEnd && start <= latestEnd) return false;
+        latestEnd = latestEnd > end ? latestEnd : end;
+      }
+      return true;
+    });
+  });
+}
+
 async function freePort() {
   const server = net.createServer();
   await new Promise((resolve, reject) => server.once('error', reject).listen(0, '127.0.0.1', resolve));
@@ -206,6 +230,9 @@ async function crawlApis() {
   check('shell preferences + daily Unsplash shape', fields(preferences, ['theme_mode', 'background_preset', 'glass_intensity', 'dashboard_config', 'unsplash_photo']) && preferences.unsplash_photo.url.startsWith('https://images.unsplash.com/'));
   const menu = await api('/menu-config');
   check('shell menu shape', arrayFields(menu.sidebar_items, ['id', 'label', 'visible', 'pinned']) && arrayFields(menu.settings_submenus, ['id', 'label', 'visible']) && menu.is_admin === true);
+  const menuIds = menu.sidebar_items.map(item => item.id);
+  check('DB catalog menu is canonical with Roadmap + App Store and no duplicate Home/legacy entries', menuIds.includes('roadmap') && menuIds.includes('app_store') && menuIds.filter(id => id === 'home').length === 1 && new Set(menuIds).size === menuIds.length && !menuIds.includes('dashboard') && !menuIds.includes('list'));
+  check('Settings API supplies catalog metadata for every tile', menu.settings_submenus.length === 10 && menu.settings_submenus.every(tile => fields(tile, ['group_name', 'label', 'subtitle', 'icon_key', 'position'])));
   const users = await api('/users');
   check('UserSelect payload has no password columns', arrayFields(users, ['username', 'name', 'user_type']) && users.every(user => !('password' in user)));
 
@@ -218,19 +245,25 @@ async function crawlApis() {
   check('Program Overview burndown shape', arrayFields(dashboard.burndown.series, ['date', 'ideal_remaining', 'actual_remaining']) && fields(dashboard.burndown.summary, ['total', 'completed', 'remaining', 'velocity_per_week', 'on_track_status']));
 
   const roadmap = await api('/roadmap?program_id=PRG-01&view_mode=consolidated');
-  check('Roadmap payload shape', fields(roadmap, ['settings', 'tracks', 'bars', 'items', 'dependencies', 'all_program_projects', 'programs', 'today']) && fields(roadmap.settings, ['start_year', 'length_years', 'end_year']) && arrayFields(roadmap.tracks, ['id', 'name', 'position']));
+  check('Roadmap payload shape', fields(roadmap, ['settings', 'tracks', 'bars', 'items', 'dependencies', 'track_layout', 'layout_height', 'all_program_projects', 'programs', 'today']) && fields(roadmap.settings, ['start_year', 'length_years', 'end_year']) && arrayFields(roadmap.tracks, ['id', 'name', 'position']));
   const roadmapTypes = new Set(roadmap.items.map(item => item.item_type));
   check('Roadmap waves/projects/milestones/go-lives exist', ['wave', 'project', 'milestone', 'go_live'].every(type => roadmapTypes.has(type)) && roadmap.dependencies.length > 0 && roadmap.dependencies.every(dep => typeof dep.is_violation === 'boolean'));
-  check('Roadmap entity scopes and standalone projects shape', arrayFields(roadmap.all_program_projects, ['id', 'name', 'start_date', 'end_date', 'entity_id', 'entity_name']));
+  check('Roadmap entity scopes and standalone projects shape', arrayFields(roadmap.all_program_projects, ['id', 'name', 'start_date', 'end_date', 'entity_id', 'entity_name', 'entity_scopes']) && ['PRJ-R1', 'PRJ-R2', 'PRJ-R3', 'PRJ-R4'].every(projectId => roadmap.all_program_projects.find(project => project.id === projectId)?.entity_scopes.length > 0));
 
   const layoutModule = loadPureTs('src/lib/roadmapLayout.ts');
   const layout = layoutModule.createRoadmapLayout(roadmap);
   check('Roadmap layout year range exactly matches settings', layout.startYear === roadmap.settings.start_year && layout.endYear === roadmap.settings.end_year && layout.years.length === roadmap.settings.length_years && layout.years[0] === roadmap.settings.start_year && layout.years.at(-1) === roadmap.settings.end_year);
   check('Roadmap layout assigns every track and clamps dates', roadmap.tracks.every(track => Array.isArray(layout.rowsByTrack[track.id])) && layout.x('0001-01-01') === layout.left && layout.x('9999-01-01') === layout.left + layout.years.length * layout.yearWidth);
+  check('Roadmap API and TS layout are collision-free', roadmapCollisionFree(roadmap));
+  const roadmapEntries = [...roadmap.items, ...roadmap.bars.filter(bar => !roadmap.items.some(item => item.id === bar.id))];
+  check('Roadmap dynamic row and track metrics are consistent', roadmapEntries.every(entry => Number.isFinite(layout.rowTopById.get(entry.id)) && layout.rowHeightById.get(entry.id) > 0) && Object.values(layout.trackHeights).every(height => height >= 84) && layout.height === 36 + Object.values(layout.trackHeights).reduce((sum, height) => sum + height, 0) + 28);
   const arrow = layoutModule.orthogonalDependencyPath(10, 20, 110, 80);
   check('Roadmap dependency path is orthogonal', arrow === 'M10,20 H60 V80 H110');
   const roadmapSource = fs.readFileSync(path.join(UI, 'src/components/views/ProgramRoadmapView.tsx'), 'utf8');
   check('Roadmap component renders years top, quarters bottom, and SVG arrows', roadmapSource.includes('layout.years.map') && roadmapSource.includes('[1, 2, 3, 4].map(quarter') && roadmapSource.includes('<svg aria-label="Roadmap dependency arrows"') && roadmapSource.includes('orthogonalDependencyPath'));
+  const roadmapHeader = roadmapSource.match(/<header[\s\S]*?<\/header>/)?.[0] || '';
+  check('Roadmap header wraps without horizontal scroll and keeps one ActionMenu', roadmapHeader.includes('flex-wrap') && !roadmapHeader.includes('overflow-x-auto') && roadmapHeader.includes('Palette (') && (roadmapHeader.match(/<ActionMenu\b/g) || []).length === 1);
+  check('Roadmap swimlanes use dynamic minimum heights and row metrics', roadmapSource.includes('min-h-[84px]') && roadmapSource.includes('layout.trackHeights') && roadmapSource.includes('layout.rowTopById'));
 
   const programs = await api('/programs');
   const program = await api('/program');
@@ -335,11 +368,14 @@ async function crawlApis() {
   check('Display & Theme returns to Light Frosted', light.theme_mode === 'light' && light.unsplash_photo.url.startsWith('https://images.unsplash.com/'));
 
   const settingsSource = fs.readFileSync(path.join(UI, 'src/components/views/SettingsView.tsx'), 'utf8');
-  check('Settings has all grouped tiles and no App Store tile', ['Organization', 'Access & Navigation', 'Display & System', 'Customers', 'Entities', 'Programs', 'Contracts', 'Mapping', 'Users & Roles', 'Role Menus & Sub-Menus', 'Display & Theme', 'Billing Defaults', 'Mail SMTP'].every(label => settingsSource.includes(label)) && !settingsSource.includes('app_store'));
+  const settingsLabels = ['Customers', 'Entities', 'Programs', 'Contracts', 'Mapping', 'Users & Roles', 'Role Menus & Sub-Menus', 'Display & Theme', 'Billing Defaults', 'Mail SMTP'];
+  const settingsGroups = new Set(menu.settings_submenus.map(tile => tile.group_name));
+  check('Settings renders API catalog metadata with no hardcoded tile metadata or App Store tile', settingsLabels.every(label => menu.settings_submenus.some(tile => tile.label === label)) && settingsGroups.size === 3 && !settingsSource.includes('TILE_META') && settingsSource.includes('tile.group_name') && settingsSource.includes('tile.subtitle') && settingsSource.includes('TILE_ICONS[tile.icon_key]') && !settingsSource.includes('app_store'));
   const dashboardSource = fs.readFileSync(path.join(UI, 'src/components/views/ProgramDashboard.tsx'), 'utf8');
   check('Program Overview source has real greeting, Unsplash hero, and one customize menu', dashboardSource.includes('state.me?.name') && dashboardSource.includes('prefs?.unsplash_photo') && dashboardSource.includes('label="Customize program overview"') && dashboardSource.includes('Open Multi-Year Roadmap'));
   const sidebarSource = fs.readFileSync(path.join(UI, 'src/components/Sidebar.tsx'), 'utf8');
   check('Sidebar has one aside, no vertical scroll class, More flyout, and no forced role-bypassing entries', (sidebarSource.match(/<aside\b/g) || []).length === 1 && !sidebarSource.includes('overflow-y-auto') && !sidebarSource.includes('overflow-y-scroll') && sidebarSource.includes('More (⋯)') && !sidebarSource.includes("visible.every(item => item.id !== 'roadmap')") && !sidebarSource.includes("visible.every(item => item.id !== 'app_store')"));
+  check('Sidebar brand links Home without a second Hub or Settings menu entry', sidebarSource.includes('aria-label="Go to Program Overview"') && !sidebarSource.includes('aria-label="Settings"') && !sidebarSource.includes('The Hub</div>') && sidebarSource.includes('new Map(menu.filter'));
   const appSource = fs.readFileSync(path.join(UI, 'src', 'App.tsx'), 'utf8');
   const cssSource = fs.readFileSync(path.join(UI, 'src', 'index.css'), 'utf8');
   check('Desktop/mobile containment contracts are present', appSource.includes('overflow-y-auto overflow-x-hidden') && appSource.includes('min-w-0 flex-1') && cssSource.includes('max-width: 100%') && cssSource.includes('@media (max-width: 640px)'));

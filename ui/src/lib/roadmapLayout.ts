@@ -44,32 +44,81 @@ export function roadmapRows(data: any, trackId: string): RoadmapRow[] {
   return [...items, ...bars];
 }
 
+function roadmapRowHeight(row: RoadmapRow) {
+  if (row.kind === 'wave') return 54 + 30 * Math.max(1, row.projects.length) + 16 * Math.min(3, row.callout_items.length);
+  if (row.kind === 'milestone' || row.kind === 'go_live') return 52;
+  return 44;
+}
+
 export function createRoadmapLayout(data: any, yearWidth = 190, left = 150) {
   const settings = data.settings || {};
   const startYear = Number(settings.start_year) || new Date().getFullYear();
   const lengthYears = Math.max(1, Number(settings.length_years) || 5);
   const endYear = startYear + lengthYears - 1;
   const years = Array.from({ length: lengthYears }, (_, index) => startYear + index);
-  const rowsByTrack: Record<string, RoadmapRow[]> = {};
-  const laneById = new Map<string, number>();
-  let maximumLanes = 1;
-  (data.tracks || []).forEach((track: any) => {
-    const rows = roadmapRows(data, track.id).sort((a, b) => a.start_date.localeCompare(b.start_date));
-    rowsByTrack[track.id] = rows;
-    const laneEnds: string[] = [];
-    rows.forEach(row => {
-      let lane = laneEnds.findIndex(end => !end || row.start_date > end);
-      if (lane < 0) lane = laneEnds.length;
-      laneEnds[lane] = row.end_date || row.start_date;
-      laneById.set(row.id, lane);
-    });
-    maximumLanes = Math.max(maximumLanes, laneEnds.length);
-  });
   const axisHeight = 36;
   const quarterHeight = 28;
-  const trackHeight = Math.max(180, maximumLanes * 72 + 44);
+  const rowsByTrack: Record<string, RoadmapRow[]> = {};
+  const laneById = new Map<string, number>();
+  const rowTopById = new Map<string, number>();
+  const rowHeightById = new Map<string, number>();
+  const trackTops: Record<string, number> = {};
+  const trackHeights: Record<string, number> = {};
+  const trackLaneCounts: Record<string, number> = {};
+  let nextTop = axisHeight;
+
+  (data.tracks || []).forEach((track: any) => {
+    const rows = roadmapRows(data, track.id).sort((a, b) => a.start_date.localeCompare(b.start_date) || a.end_date.localeCompare(b.end_date) || a.id.localeCompare(b.id));
+    rowsByTrack[track.id] = rows;
+    const serverTrack = data.track_layout?.[track.id];
+    const hasServerMetrics = serverTrack && rows.every(row => Number.isFinite(row.raw?.lane_row) && Number.isFinite(row.raw?.row_top) && Number.isFinite(row.raw?.row_height));
+    let trackHeight = 84;
+    let laneCount = 0;
+
+    if (hasServerMetrics) {
+      rows.forEach(row => {
+        laneById.set(row.id, Number(row.raw.lane_row));
+        rowTopById.set(row.id, Number(row.raw.row_top));
+        rowHeightById.set(row.id, Number(row.raw.row_height));
+      });
+      trackTops[track.id] = Number(serverTrack.top);
+      trackHeight = Math.max(84, Number(serverTrack.height));
+      laneCount = Number(serverTrack.lane_count) || 0;
+    } else {
+      const lanes: Array<{ end: string; height: number; rows: RoadmapRow[] }> = [];
+      rows.forEach(row => {
+        const start = row.start_date || '0000-01-01';
+        const end = row.end_date || start;
+        const height = roadmapRowHeight(row);
+        let laneIndex = lanes.findIndex(lane => !lane.end || start > lane.end);
+        if (laneIndex < 0) {
+          laneIndex = lanes.length;
+          lanes.push({ end: '', height: 0, rows: [] });
+        }
+        const lane = lanes[laneIndex];
+        lane.end = lane.end > end ? lane.end : end;
+        lane.height = Math.max(lane.height, height);
+        lane.rows.push(row);
+        laneById.set(row.id, laneIndex);
+        rowHeightById.set(row.id, height);
+      });
+      let cursor = 12;
+      lanes.forEach(lane => {
+        lane.rows.forEach(row => rowTopById.set(row.id, cursor));
+        cursor += lane.height + 12;
+      });
+      trackHeight = Math.max(84, cursor + 4);
+      trackTops[track.id] = nextTop;
+      laneCount = lanes.length;
+    }
+
+    trackHeights[track.id] = trackHeight;
+    trackLaneCounts[track.id] = laneCount;
+    nextTop += trackHeight;
+  });
+
   const width = left + years.length * yearWidth + 40;
-  const height = axisHeight + (data.tracks || []).length * trackHeight + quarterHeight;
+  const height = data.layout_height != null && Number.isFinite(Number(data.layout_height)) ? Number(data.layout_height) : nextTop + quarterHeight;
   const x = (value: string) => {
     if (!value || !/^\d{4}-\d{2}-\d{2}/.test(value)) return left;
     const year = Number(value.slice(0, 4));
@@ -78,7 +127,11 @@ export function createRoadmapLayout(data: any, yearWidth = 190, left = 150) {
     const offset = (year - startYear) + (month - 1) / 12 + (day - 1) / 365;
     return Math.max(left, Math.min(left + years.length * yearWidth, left + offset * yearWidth));
   };
-  return { startYear, endYear, lengthYears, years, yearWidth, left, axisHeight, quarterHeight, trackHeight, width, height, x, rowsByTrack, laneById };
+  return {
+    startYear, endYear, lengthYears, years, yearWidth, left, axisHeight, quarterHeight,
+    trackHeight: Math.max(84, ...Object.values(trackHeights)), trackTops, trackHeights, trackLaneCounts,
+    rowTopById, rowHeightById, width, height, x, rowsByTrack, laneById,
+  };
 }
 
 export function orthogonalDependencyPath(sourceX: number, sourceY: number, targetX: number, targetY: number) {

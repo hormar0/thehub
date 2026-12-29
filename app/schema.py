@@ -1,4 +1,5 @@
 """Database schema and seed data for the Milestone Hub control center."""
+import json
 import sqlite3
 
 SCHEMA = """
@@ -421,11 +422,40 @@ CREATE TABLE IF NOT EXISTS user_preferences (
     updated_at TEXT
 );
 
+CREATE TABLE IF NOT EXISTS nav_catalog (
+    id TEXT PRIMARY KEY,
+    label TEXT NOT NULL,
+    icon_key TEXT NOT NULL DEFAULT '',
+    default_pinned INTEGER NOT NULL DEFAULT 0,
+    position INTEGER NOT NULL,
+    requires_module TEXT NOT NULL DEFAULT '',
+    requires_perm TEXT NOT NULL DEFAULT '',
+    admin_only INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE TABLE IF NOT EXISTS settings_catalog (
+    id TEXT PRIMARY KEY,
+    group_name TEXT NOT NULL,
+    label TEXT NOT NULL,
+    subtitle TEXT NOT NULL DEFAULT '',
+    icon_key TEXT NOT NULL DEFAULT '',
+    position INTEGER NOT NULL,
+    admin_only INTEGER NOT NULL DEFAULT 0
+);
+
 CREATE TABLE IF NOT EXISTS role_menu_configs (
     user_type TEXT PRIMARY KEY CHECK (user_type IN ('admin','program_manager','consultant','client_stakeholder','viewer')),
     sidebar_items_json TEXT NOT NULL,
     settings_submenus_json TEXT NOT NULL,
     updated_at TEXT, updated_by TEXT
+);
+
+CREATE TABLE IF NOT EXISTS project_entities (
+    project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    entity_id TEXT NOT NULL REFERENCES entities(id) ON DELETE CASCADE,
+    is_primary INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT,
+    PRIMARY KEY (project_id, entity_id)
 );
 
 CREATE TABLE IF NOT EXISTS app_settings (
@@ -592,6 +622,175 @@ CREATE TABLE IF NOT EXISTS evidence (
     checked_date TEXT NOT NULL
 );
 """
+
+NAV_CATALOG_SEED = [
+    ("home", "Program Overview", "home", 1, 0, "", "", 0),
+    ("roadmap", "Program Roadmap", "roadmap", 1, 1, "roadmap", "", 0),
+    ("program", "Program Kanban", "program", 1, 2, "kanban", "", 0),
+    ("projects", "Projects", "projects", 1, 3, "", "", 0),
+    ("work", "Deliverables", "work", 1, 4, "", "", 0),
+    ("gates", "Gates", "gates", 0, 5, "gates_readiness", "", 0),
+    ("time", "Time Reporting", "time", 0, 6, "time_reporting", "can_time_report", 0),
+    ("status_reports", "Status Reports", "status", 0, 7, "status_reports", "", 0),
+    ("app_store", "App Store", "app_store", 0, 8, "", "", 0),
+    ("ledger", "Decisions", "ledger", 0, 9, "decisions", "", 0),
+    ("raid", "RAID", "raid", 0, 10, "risks", "", 0),
+    ("expenses", "Expenses", "expenses", 0, 11, "expenses", "can_expenses", 0),
+    ("resources", "Resources", "resources", 0, 12, "resources", "", 0),
+    ("readiness", "Readiness", "readiness", 0, 13, "gates_readiness", "", 0),
+    ("settings", "Settings", "settings", 1, 14, "", "", 0),
+]
+
+SETTINGS_CATALOG_SEED = [
+    ("customers", "Organization", "Customers", "Accounts & web lookup", "customers", 0, 0),
+    ("entities", "Organization", "Entities", "Markets & plants", "entities", 1, 0),
+    ("programs", "Organization", "Programs", "Portfolios & types", "programs", 2, 0),
+    ("contracts", "Organization", "Contracts", "Rates & budgets", "contracts", 3, 0),
+    ("mapping", "Organization", "Mapping", "Program-project links", "mapping", 4, 0),
+    ("users", "Access & Navigation", "Users & Roles", "User types & capabilities", "users", 5, 1),
+    ("role_menus", "Access & Navigation", "Role Menus & Sub-Menus", "Sidebar & tiles per role", "role_menus", 6, 1),
+    ("display", "Display & System", "Display & Theme", "Light, Dark, background & Unsplash", "display", 7, 0),
+    ("billing", "Display & System", "Billing Defaults", "Currency & notices", "billing", 8, 0),
+    ("mail", "Display & System", "Mail SMTP", "Email server setup", "mail", 9, 1),
+]
+
+ROLE_MENU_SEEDS = {
+    "admin": {
+        "sidebar": tuple(row[0] for row in NAV_CATALOG_SEED),
+        "settings": tuple(row[0] for row in SETTINGS_CATALOG_SEED),
+    },
+    "program_manager": {
+        "sidebar": ("home", "roadmap", "program", "projects", "work", "gates", "time", "status_reports", "app_store", "settings"),
+        "settings": ("customers", "entities", "programs", "contracts", "mapping", "display", "billing"),
+    },
+    "consultant": {
+        "sidebar": ("home", "roadmap", "program", "projects", "work", "time", "status_reports", "app_store", "settings"),
+        "settings": ("customers", "entities", "programs", "contracts", "mapping", "display"),
+    },
+    "client_stakeholder": {
+        "sidebar": ("home", "roadmap", "status_reports", "gates", "raid"),
+        "settings": ("display",),
+    },
+    "viewer": {
+        "sidebar": ("home", "roadmap", "status_reports"),
+        "settings": ("display",),
+    },
+}
+
+STARTER_ENTITY_SEEDS = [
+    ("ENT-CHINA-PLANT", "China Plant", "CN-PLANT", "PRJ-R1"),
+    ("ENT-GALLIN-PLANT", "Gallin Plant", "GALLIN-PLANT", "PRJ-R2"),
+    ("ENT-WESTERN-EUROPE", "Western Europe Market", "WE-MARKET", "PRJ-R3"),
+    ("ENT-NORTH-AMERICA", "North America Market", "NA-MARKET", "PRJ-R4"),
+]
+
+
+def _catalog_rows(db, table):
+    cursor = db.execute(f"SELECT * FROM {table} ORDER BY position")
+    names = [description[0] for description in cursor.description]
+    return [dict(zip(names, row)) for row in cursor.fetchall()]
+
+
+def _stored_items(value):
+    try:
+        parsed = json.loads(value or "[]")
+    except (TypeError, ValueError):
+        return []
+    return [item for item in parsed if isinstance(item, dict)] if isinstance(parsed, list) else []
+
+
+def _default_role_config(db, user_type):
+    if user_type not in ROLE_MENU_SEEDS:
+        raise ValueError("invalid user_type")
+    visible_sidebar = set(ROLE_MENU_SEEDS[user_type]["sidebar"])
+    visible_settings = set(ROLE_MENU_SEEDS[user_type]["settings"])
+    sidebar = [{"id": row["id"], "visible": row["id"] in visible_sidebar, "pinned": bool(row["default_pinned"] and row["id"] in visible_sidebar), "position": row["position"]} for row in _catalog_rows(db, "nav_catalog")]
+    settings = [{"id": row["id"], "visible": row["id"] in visible_settings, "position": row["position"]} for row in _catalog_rows(db, "settings_catalog")]
+    return sidebar, settings
+
+
+def seed_menu_catalogs(db):
+    db.executemany("INSERT OR IGNORE INTO nav_catalog (id, label, icon_key, default_pinned, position, requires_module, requires_perm, admin_only) VALUES (?,?,?,?,?,?,?,?)", NAV_CATALOG_SEED)
+    db.executemany("INSERT OR IGNORE INTO settings_catalog (id, group_name, label, subtitle, icon_key, position, admin_only) VALUES (?,?,?,?,?,?,?)", SETTINGS_CATALOG_SEED)
+    for user_type in ROLE_MENU_SEEDS:
+        if db.execute("SELECT 1 FROM role_menu_configs WHERE user_type=?", (user_type,)).fetchone():
+            continue
+        sidebar, settings = _default_role_config(db, user_type)
+        db.execute("INSERT OR IGNORE INTO role_menu_configs (user_type, sidebar_items_json, settings_submenus_json) VALUES (?,?,?)", (user_type, json.dumps(sidebar), json.dumps(settings)))
+
+
+def _migrate_role_items(catalog, stored, user_type, kind):
+    catalog_by_id = {row["id"]: row for row in catalog}
+    stored_map = {}
+    ordered_ids = []
+    for item in stored:
+        item_id = item.get("id")
+        if item_id in catalog_by_id and item_id not in stored_map:
+            stored_map[item_id] = item
+            ordered_ids.append(item_id)
+    ordered_ids.extend(row["id"] for row in catalog if row["id"] not in stored_map)
+    migrated = []
+    for position, item_id in enumerate(ordered_ids):
+        meta = catalog_by_id[item_id]
+        previous = stored_map.get(item_id)
+        if previous:
+            visible = bool(previous.get("visible", True))
+            pinned = bool(previous.get("pinned", meta.get("default_pinned", 0)))
+        elif kind == "sidebar":
+            visible = item_id in ("roadmap", "app_store", "settings") and user_type in ("admin", "program_manager", "consultant")
+            pinned = bool(meta.get("default_pinned", 0) and visible)
+        else:
+            visible = item_id in ROLE_MENU_SEEDS[user_type]["settings"]
+            pinned = False
+        item = {"id": item_id, "visible": visible, "position": position}
+        if kind == "sidebar":
+            item["pinned"] = pinned
+        migrated.append(item)
+    return migrated
+
+
+def migrate_menu_configs(db):
+    legacy_row = db.execute("SELECT value FROM app_settings WHERE key='sidebar_menu_config'").fetchone()
+    legacy_items = _stored_items(legacy_row[0]) if legacy_row else []
+    admin_row = db.execute("SELECT updated_at FROM role_menu_configs WHERE user_type='admin'").fetchone()
+    for user_type in ROLE_MENU_SEEDS:
+        row = db.execute("SELECT * FROM role_menu_configs WHERE user_type=?", (user_type,)).fetchone()
+        if not row:
+            continue
+        stored_sidebar = _stored_items(row["sidebar_items_json"])
+        if user_type == "admin" and legacy_items and not row["updated_at"]:
+            stored_sidebar = legacy_items
+        sidebar = _migrate_role_items(_catalog_rows(db, "nav_catalog"), stored_sidebar, user_type, "sidebar")
+        settings = _migrate_role_items(_catalog_rows(db, "settings_catalog"), _stored_items(row["settings_submenus_json"]), user_type, "settings")
+        db.execute("UPDATE role_menu_configs SET sidebar_items_json=?, settings_submenus_json=? WHERE user_type=?", (json.dumps(sidebar), json.dumps(settings), user_type))
+    db.execute("DELETE FROM app_settings WHERE key='sidebar_menu_config'")
+
+
+def reset_role_menu(db, user_type, kind=None, updated_by=""):
+    if kind not in (None, "sidebar", "settings"):
+        raise ValueError("invalid role menu kind")
+    sidebar, settings = _default_role_config(db, user_type)
+    if kind:
+        row = db.execute("SELECT * FROM role_menu_configs WHERE user_type=?", (user_type,)).fetchone()
+        if row:
+            if kind == "sidebar":
+                settings = _stored_items(row["settings_submenus_json"])
+            else:
+                sidebar = _stored_items(row["sidebar_items_json"])
+    db.execute("INSERT OR REPLACE INTO role_menu_configs (user_type, sidebar_items_json, settings_submenus_json, updated_at, updated_by) VALUES (?,?,?,datetime('now'),?)", (user_type, json.dumps(sidebar), json.dumps(settings), updated_by))
+
+
+def seed_starter_entities(db):
+    for entity_id, name, code, project_id in STARTER_ENTITY_SEEDS:
+        db.execute("INSERT OR IGNORE INTO entities (id, name, code, status, created_at, updated_at) VALUES (?,?,?,'active',datetime('now'),datetime('now'))", (entity_id, name, code))
+        entity = db.execute("SELECT id FROM entities WHERE id=? OR name=? LIMIT 1", (entity_id, name)).fetchone()
+        project = db.execute("SELECT entity_id FROM projects WHERE id=?", (project_id,)).fetchone()
+        if not entity or not project:
+            continue
+        linked_entity_id = entity[0]
+        primary = 0 if project["entity_id"] and project["entity_id"] != linked_entity_id else 1
+        db.execute("INSERT OR IGNORE INTO project_entities (project_id, entity_id, is_primary, created_at) VALUES (?,?,?,datetime('now'))", (project_id, linked_entity_id, primary))
+        db.execute("UPDATE projects SET entity_id=? WHERE id=? AND (entity_id IS NULL OR entity_id='')", (linked_entity_id, project_id))
 
 
 def seed(db: sqlite3.Connection):

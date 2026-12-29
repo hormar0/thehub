@@ -57,6 +57,34 @@ def call(p, body=None, tok=None):
 results = []
 def chk(name, cond): results.append((name, bool(cond))); print(("PASS" if cond else "FAIL"), name, flush=True)
 
+
+def roadmap_entries(payload):
+    items = payload.get("items", [])
+    item_ids = {item["id"] for item in items}
+    return items + [bar for bar in payload.get("bars", []) if bar["id"] not in item_ids]
+
+
+def roadmap_collision_free(payload):
+    entries = roadmap_entries(payload)
+    for track in payload.get("tracks", []):
+        lanes = {}
+        for entry in entries:
+            if entry.get("track_id") != track["id"]:
+                continue
+            if not isinstance(entry.get("lane_row"), int):
+                return False
+            lanes.setdefault(entry["lane_row"], []).append(entry)
+        for lane_entries in lanes.values():
+            latest_end = ""
+            for entry in sorted(lane_entries, key=lambda item: item.get("start_date") or "0000-01-01"):
+                start = entry.get("start_date") or "0000-01-01"
+                end = entry.get("end_date") or start
+                if latest_end and start <= latest_end:
+                    return False
+                latest_end = max(latest_end, end)
+    return True
+
+
 try:
     s0, b0 = call("/version")
     chk("GET /api/version 200", s0 == 200)
@@ -70,6 +98,64 @@ try:
     s, r = call("/login", {"username": "mokafor", "password": "hub123"}); tok = r.get("token", "")
     _s, _ar = call("/login", {"username": "areinhart", "password": "hub123"}); atok = _ar.get("token", "")
     chk("login 200 + token", s == 200 and bool(tok))
+    s, consultant_menu = call("/menu-config", tok=tok)
+    consultant_ids = [item["id"] for item in consultant_menu.get("sidebar_items", [])]
+    chk("consultant menu includes Roadmap + App Store + Settings", s == 200 and all(item in consultant_ids for item in ("roadmap", "app_store", "settings")))
+    required_tiles = {"display", "customers", "entities", "programs", "contracts", "mapping"}
+    consultant_tiles = {item["id"]: item for item in consultant_menu.get("settings_submenus", [])}
+    chk("consultant Settings tiles are DB-configurable with metadata", required_tiles <= set(consultant_tiles) and all(all(key in consultant_tiles[tile] for key in ("group_name", "label", "subtitle", "icon_key", "position")) for tile in required_tiles))
+    s, admin_menu = call("/menu-config", tok=atok)
+    admin_ids = [item["id"] for item in admin_menu.get("sidebar_items", [])]
+    chk("admin menu has canonical Roadmap + App Store without duplicates", s == 200 and all(item in admin_ids for item in ("roadmap", "app_store")) and admin_ids.count("home") == 1 and len(admin_ids) == len(set(admin_ids)) and not {"dashboard", "list"} & set(admin_ids))
+    s, role_payload = call("/admin/role-menus?user_type=consultant", tok=atok)
+    expected_roles = {"admin", "program_manager", "consultant", "client_stakeholder", "viewer"}
+    chk("role menu API exposes all five DB roles", s == 200 and set(role_payload.get("user_types", [])) == expected_roles)
+    import sqlite3 as _catalog_sqlite
+
+    def project_entity_state(project_id):
+        connection = _catalog_sqlite.connect(os.environ["HUB_DB_PATH"])
+        project_entity = connection.execute("SELECT entity_id FROM projects WHERE id=?", (project_id,)).fetchone()[0]
+        scopes = list(connection.execute("SELECT entity_id, is_primary FROM project_entities WHERE project_id=? ORDER BY entity_id", (project_id,)))
+        connection.close()
+        return project_entity, scopes
+
+    catalog_db = _catalog_sqlite.connect(os.environ["HUB_DB_PATH"])
+    catalog_db.row_factory = _catalog_sqlite.Row
+    expected_nav = {"home", "roadmap", "program", "projects", "work", "gates", "time", "status_reports", "app_store", "ledger", "raid", "expenses", "resources", "readiness", "settings"}
+    expected_settings = {"customers", "entities", "programs", "contracts", "mapping", "users", "role_menus", "display", "billing", "mail"}
+    nav_ids = {row[0] for row in catalog_db.execute("SELECT id FROM nav_catalog")}
+    settings_ids = {row[0] for row in catalog_db.execute("SELECT id FROM settings_catalog")}
+    chk("nav_catalog seeds exactly 15 canonical views", len(nav_ids) == 15 and nav_ids == expected_nav)
+    chk("settings_catalog seeds all 10 tiles in three groups", len(settings_ids) == 10 and settings_ids == expected_settings and {row[0] for row in catalog_db.execute("SELECT DISTINCT group_name FROM settings_catalog")} == {"Organization", "Access & Navigation", "Display & System"})
+    role_rows = list(catalog_db.execute("SELECT * FROM role_menu_configs"))
+    role_configs_valid = len(role_rows) == 5 and {row["user_type"] for row in role_rows} == expected_roles
+    for row in role_rows:
+        sidebar_ids = {item["id"] for item in json.loads(row["sidebar_items_json"])}
+        tile_ids = {item["id"] for item in json.loads(row["settings_submenus_json"])}
+        role_configs_valid = role_configs_valid and sidebar_ids == expected_nav and tile_ids == expected_settings
+    chk("role_menu_configs seeds full catalogs for all five roles", role_configs_valid)
+    consultant_row = catalog_db.execute("SELECT * FROM role_menu_configs WHERE user_type='consultant'").fetchone()
+    consultant_sidebar = {item["id"]: item for item in json.loads(consultant_row["sidebar_items_json"])}
+    consultant_settings = {item["id"]: item for item in json.loads(consultant_row["settings_submenus_json"])}
+    chk("consultant role row enables required nav and tiles", all(consultant_sidebar[item]["visible"] for item in ("roadmap", "app_store", "settings")) and all(consultant_settings[item]["visible"] for item in required_tiles))
+    chk("legacy sidebar_menu_config removed", catalog_db.execute("SELECT COUNT(*) FROM app_settings WHERE key='sidebar_menu_config'").fetchone()[0] == 0)
+    expected_entities = {"PRJ-R1": "China Plant", "PRJ-R2": "Gallin Plant", "PRJ-R3": "Western Europe Market", "PRJ-R4": "North America Market"}
+    linked_entities = {row["project_id"]: row["name"] for row in catalog_db.execute("SELECT pe.project_id, e.name FROM project_entities pe JOIN entities e ON e.id=pe.entity_id WHERE pe.project_id IN ('PRJ-R1','PRJ-R2','PRJ-R3','PRJ-R4')")}
+    chk("starter project_entities links seeded for PRJ-R1..R4", linked_entities == expected_entities)
+    catalog_db.close()
+    s, seeded_roadmap = call("/roadmap?program_id=PRG-01", tok=tok)
+    chk("roadmap combined items and bars have non-overlapping lane_row values", s == 200 and roadmap_collision_free(seeded_roadmap))
+    layout_metrics_valid = all(entry.get("row_height", 0) > 0 and entry.get("row_top", -1) >= 0 for entry in roadmap_entries(seeded_roadmap))
+    expected_layout_height = 36 + sum(track["height"] for track in seeded_roadmap.get("track_layout", {}).values()) + 28
+    chk("roadmap dynamic track metrics and total height are consistent", layout_metrics_valid and all(track["height"] >= 84 for track in seeded_roadmap.get("track_layout", {}).values()) and seeded_roadmap.get("layout_height") == expected_layout_height)
+    roadmap_projects = {project["id"]: project for project in seeded_roadmap.get("all_program_projects", [])}
+    chk("GET roadmap returns starter entity scopes", all(any(scope.get("name") == name for scope in roadmap_projects.get(project_id, {}).get("entity_scopes", [])) for project_id, name in expected_entities.items()))
+    wave_projects = [project for item in seeded_roadmap.get("items", []) if item.get("item_type") == "wave" for project in item.get("projects", [])]
+    chk("roadmap Wave cards carry real entity badges", wave_projects and all(project.get("entity_scopes") for project in wave_projects))
+    lane_db = _catalog_sqlite.connect(os.environ["HUB_DB_PATH"])
+    persisted_lanes = {row[0]: row[1] for row in lane_db.execute("SELECT id, lane_row FROM roadmap_items")}
+    lane_db.close()
+    chk("roadmap_items lane_row persisted from interval packer", all(persisted_lanes.get(item["id"]) == item.get("lane_row") for item in seeded_roadmap.get("items", [])))
     s, reps = call("/timereports", tok=tok)
     chk("own reports only", s == 200 and all(x["owner"] == "mokafor" for x in reps))
     s, e = call("/timereport", tok=tok)
@@ -337,7 +423,9 @@ try:
     chk("entity update", call("/entities", {"id": entity_child["id"], "name": "Entity Child Updated", "parent_id": entity_parent["id"], "status": "archived"}, tok=atok)[0] == 200)
     s, entity_list = call("/entities", tok=atok)
     chk("entities list + counts", s == 200 and any(e["id"] == entity_child["id"] and e["name"] == "Entity Child Updated" and "project_count" in e and "child_count" in e for e in entity_list))
-    chk("entity project move", call("/entities/project-move", {"project_id": "PRJ-R1", "entity_id": entity_parent["id"]}, tok=atok)[0] == 200)
+    s, seeded_entity_move = call("/entities/project-move", {"project_id": "PRJ-R1", "entity_id": entity_parent["id"]}, tok=atok)
+    chk("entity project move protects starter entity with 409", s == 409 and seeded_entity_move.get("conflict") is True)
+    chk("entity project move confirmed", call("/entities/project-move", {"project_id": "PRJ-R1", "entity_id": entity_parent["id"], "confirm_move": True}, tok=atok)[0] == 200)
     s, entity_project_conflict = call("/entities/project-move", {"project_id": "PRJ-R1", "entity_id": entity_target["id"]}, tok=atok)
     chk("entity project move conflict 409", s == 409 and entity_project_conflict.get("conflict") is True)
     chk("entity project move confirmed + reset", call("/entities/project-move", {"project_id": "PRJ-R1", "entity_id": entity_target["id"], "confirm_move": True}, tok=atok)[0] == 200 and call("/entities/project-move", {"project_id": "PRJ-R1", "entity_id": None, "confirm_move": True}, tok=atok)[0] == 200)
@@ -362,6 +450,11 @@ try:
     chk("unbundle back to standalone, no deletes", all(any(b["project_id"] == p for b in rm3["bars"] if b["kind"] == "project") for p in ("PRJ-C5", "PRJ-C6")))
     s, pp = call("/roadmap/prepopulate", {"program_id": "PRG-01"}, tok=atok)
     chk("prepopulate idempotent", s == 200 and call("/roadmap/prepopulate", {"program_id": "PRG-01"}, tok=atok)[0] == 200)
+    s, empty_track = call("/roadmap/tracks/save", {"program_id": "PRG-01", "name": "Empty Test Lane", "position": 99}, tok=atok)
+    s, empty_roadmap = call("/roadmap?program_id=PRG-01", tok=atok)
+    empty_layout = empty_roadmap.get("track_layout", {}).get(empty_track.get("id"), {})
+    chk("empty swimlane uses dynamic 84px minimum", s == 200 and empty_layout.get("height") == 84 and empty_layout.get("lane_count") == 0)
+    chk("empty swimlane cleanup", call("/roadmap/tracks/delete", {"id": empty_track.get("id")}, tok=atok)[0] == 200)
     s, cl2 = call("/users/add", {"username": "viewer1", "name": "V", "password": "pw123456", "user_type": "viewer"}, tok=atok)
     s, vw = call("/login", {"username": "viewer1", "password": "pw123456"})
     vtok = vw["token"] if isinstance(vw, dict) and "token" in vw else ""
@@ -387,6 +480,7 @@ try:
     s, rm6 = call("/roadmap?program_id=PRG-01", tok=tok)
     dep = next((d for d in rm6["dependencies"] if d["source_item_id"] == wid), None)
     chk("dependency violation flagged", dep is not None and dep["is_violation"] == True)
+    chk("roadmap stays collision-free after item edits", roadmap_collision_free(rm6))
     chk("self-dep 400", call("/roadmap/dependencies/save", {"program_id": "PRG-01", "source_item_id": wid, "target_item_id": wid}, tok=tok)[0] == 400)
     chk("remove-project place_standalone", call("/roadmap/waves/remove-project", {"wave_item_id": wid, "project_id": "PRJ-R1", "place_standalone": True, "track_id": rm4["tracks"][2]["id"], "start_date": "2027-01-01", "end_date": "2027-03-31"}, tok=tok)[0] == 200)
     s, dynamic_program = call("/programs/add", {"name": "Dynamic Roadmap Years"}, tok=atok)
@@ -398,6 +492,12 @@ try:
     s, dynamic_roadmap = call("/roadmap?program_id=" + dynamic_program["id"], tok=atok)
     dynamic_dates = [value for item in dynamic_roadmap.get("items", []) for value in (item["start_date"], item["end_date"])]
     chk("roadmap auto-populate respects configured years", s == 200 and dynamic_roadmap["settings"]["end_year"] == 2033 and dynamic_dates and all(value.startswith(("2032-", "2033-")) for value in dynamic_dates))
+    s, entity_sync_project = call("/program/projects/add", {"id": "PRJ-ENTITY-SYNC", "name": "Entity Sync Project", "program_id": dynamic_program["id"], "entity_id": "ENT-CHINA-PLANT", "start_date": "2032-02-01", "end_date": "2032-11-30"}, tok=atok)
+    chk("project create synchronizes primary entity scope", s == 200 and project_entity_state("PRJ-ENTITY-SYNC") == ("ENT-CHINA-PLANT", [("ENT-CHINA-PLANT", 1)]))
+    s, _ = call("/program/projects/update", {"id": "PRJ-ENTITY-SYNC", "entity_id": "ENT-GALLIN-PLANT"}, tok=atok)
+    chk("project update replaces stale entity scope", s == 200 and project_entity_state("PRJ-ENTITY-SYNC") == ("ENT-GALLIN-PLANT", [("ENT-GALLIN-PLANT", 1)]))
+    s, _ = call("/program/projects/update", {"id": "PRJ-ENTITY-SYNC", "entity_id": ""}, tok=atok)
+    chk("project entity clear removes join scope", s == 200 and project_entity_state("PRJ-ENTITY-SYNC") == (None, []))
     chk("viewer write 403", call("/roadmap/items/save", {"program_id": "PRG-01", "track_id": "t", "item_type": "wave", "title": "x", "start_date": "2026-01-01", "end_date": "2026-02-01"}, tok=vtok)[0] == 403)
     s, w1 = call("/status-reports/create", {"project_id": "PRJ-C2"}, tok=tok)
     call("/status-reports/update", {"id": w1["id"], "summary": "Week A summary", "previewed_activities": ["ship X"], "results_achieved": ["did Y"]}, tok=tok)
@@ -505,10 +605,24 @@ try:
     chk('login with new password', call('/login', {'username': 'mokafor', 'password': 'newpass123'})[0] == 200)
     chk('reset token single-use', call('/reset', {'token': tok2, 'password': 'other99'})[0] == 400)
     with urllib.request.urlopen(BASE + '/reset?token=' + tok2, timeout=15) as r: chk('/reset page 200', r.status == 200)
+    migration_db = _catalog_sqlite.connect(os.environ["HUB_DB_PATH"])
+    migration_db.execute("UPDATE role_menu_configs SET updated_at=NULL WHERE user_type='admin'")
+    legacy_items = [{"id": "home", "visible": True, "pinned": True}, {"id": "home", "visible": True, "pinned": False}, {"id": "dashboard", "visible": True, "pinned": True}, {"id": "list", "visible": True, "pinned": False}, {"id": "time", "visible": True, "pinned": False}]
+    migration_db.execute("INSERT OR REPLACE INTO app_settings (key, value) VALUES ('sidebar_menu_config', ?)", (json.dumps(legacy_items),))
+    migration_db.commit()
+    migration_db.close()
     proc.send_signal(signal.SIGTERM)
     proc.wait(timeout=10)
     proc = start_server()
     chk("idempotent restart + persisted login", call("/login", {"username": "areinhart", "password": "hub123"})[0] == 200)
+    s, migrated_menu = call("/menu-config", tok=atok)
+    migrated_ids = [item["id"] for item in migrated_menu.get("sidebar_items", [])]
+    chk("legacy menu migration removes duplicates and upgrades required entries", s == 200 and migrated_ids.count("home") == 1 and not {"dashboard", "list"} & set(migrated_ids) and all(item in migrated_ids for item in ("roadmap", "app_store", "settings")))
+    restart_db = _catalog_sqlite.connect(os.environ["HUB_DB_PATH"])
+    restart_counts = [restart_db.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0] for table in ("nav_catalog", "settings_catalog", "role_menu_configs")]
+    legacy_after_restart = restart_db.execute("SELECT COUNT(*) FROM app_settings WHERE key='sidebar_menu_config'").fetchone()[0]
+    restart_db.close()
+    chk("catalog and role seeds are idempotent after restart", restart_counts == [15, 10, 5] and legacy_after_restart == 0)
     chk("bounded query parsing returns 400", call("/timereports?" + "&".join(f"k{i}=v{i}" for i in range(51)), tok=atok)[0] == 400)
 except Exception:
     chk("test harness completed without exception", False)

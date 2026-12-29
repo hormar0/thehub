@@ -27,17 +27,20 @@ export function roadmapToSvg(data: any): string {
     svg += `<rect x="${x}" y="${offset}" width="${layout.yearWidth}" height="${layout.axisHeight}" fill="#0B2249" stroke="#FFFFFF" stroke-opacity="0.2"/><text x="${x + layout.yearWidth / 2}" y="${offset + 24}" text-anchor="middle" font-size="18" font-weight="bold" fill="#FFFFFF" font-family="Inter,Arial">${year}</text>`;
   });
   (data.tracks || []).forEach((track: any, trackIndex: number) => {
-    const y = offset + layout.axisHeight + trackIndex * layout.trackHeight;
-    svg += `<rect x="0" y="${y}" width="${layout.left}" height="${layout.trackHeight - 8}" fill="${track.color}"/><text x="${layout.left / 2}" y="${y + layout.trackHeight / 2}" text-anchor="middle" font-size="16" font-weight="bold" fill="#FFFFFF" font-family="Inter,Arial">${esc(track.name)}</text><line x1="0" y1="${y + layout.trackHeight - 8}" x2="${width}" y2="${y + layout.trackHeight - 8}" stroke="#E2E8F0"/>`;
+    const trackHeight = layout.trackHeights[track.id] ?? layout.trackHeight;
+    const y = offset + (layout.trackTops[track.id] ?? layout.axisHeight + trackIndex * layout.trackHeight);
+    svg += `<rect x="0" y="${y}" width="${layout.left}" height="${trackHeight}" fill="${track.color}"/><text x="${layout.left / 2}" y="${y + trackHeight / 2}" text-anchor="middle" font-size="16" font-weight="bold" fill="#FFFFFF" font-family="Inter,Arial">${esc(track.name)}</text><line x1="0" y1="${y + trackHeight}" x2="${width}" y2="${y + trackHeight}" stroke="#E2E8F0"/>`;
     (layout.rowsByTrack[track.id] || []).forEach(row => {
       const x = layout.x(row.start_date);
-      const rowY = y + 12 + (layout.laneById.get(row.id) || 0) * 72;
+      const rowY = y + (layout.rowTopById.get(row.id) ?? 12);
+      const rowHeight = layout.rowHeightById.get(row.id) ?? 44;
       const rowWidth = Math.max(80, layout.x(row.end_date) - x);
       if (row.kind === 'wave') {
         const waveWidth = Math.max(190, rowWidth);
-        svg += `<rect x="${x}" y="${rowY}" width="${waveWidth}" height="64" rx="10" fill="#EFF6FF" stroke="#2563EB" stroke-dasharray="5 3"/><rect x="${x + 4}" y="${rowY + 4}" width="${waveWidth - 8}" height="20" rx="5" fill="#0B2249"/><text x="${x + 10}" y="${rowY + 18}" font-size="11" font-weight="bold" fill="#FFFFFF" font-family="Inter,Arial">${esc(row.title)} (${row.projects.length})</text>`;
-        row.projects.slice(0, 2).forEach((project, index) => {
-          svg += `<text x="${x + 8}" y="${rowY + 36 + index * 14}" font-size="9" fill="#28374F" font-family="Inter,Arial">${esc(project.id)} · ${esc(project.name)} · ${esc(project.entity_name || 'No entity scope')}</text>`;
+        svg += `<rect x="${x}" y="${rowY}" width="${waveWidth}" height="${rowHeight - 8}" rx="10" fill="#EFF6FF" stroke="#2563EB" stroke-dasharray="5 3"/><rect x="${x + 4}" y="${rowY + 4}" width="${waveWidth - 8}" height="20" rx="5" fill="#0B2249"/><text x="${x + 10}" y="${rowY + 18}" font-size="11" font-weight="bold" fill="#FFFFFF" font-family="Inter,Arial">${esc(row.title)} (${row.projects.length})</text>`;
+        row.projects.forEach((project, index) => {
+          const scope = (project.entity_scopes || []).map((entity: any) => entity.name).filter(Boolean).join(', ') || project.entity_name || 'No entity scope';
+          svg += `<text x="${x + 8}" y="${rowY + 36 + index * 24}" font-size="9" fill="#28374F" font-family="Inter,Arial">${esc(project.id)} · ${esc(project.name)} · ${esc(scope)}</text>`;
         });
       } else if (row.kind === 'milestone' || row.kind === 'go_live') {
         const color = row.kind === 'go_live' ? '#E85D3F' : '#0B2249';
@@ -54,12 +57,12 @@ export function roadmapToSvg(data: any): string {
     const sourceTrack = (data.tracks || []).findIndex((track: any) => track.id === source.track_id);
     const targetTrack = (data.tracks || []).findIndex((track: any) => track.id === target.track_id);
     if (sourceTrack < 0 || targetTrack < 0) return;
-    const sourceY = offset + layout.axisHeight + sourceTrack * layout.trackHeight + 30 + (layout.laneById.get(source.id) || 0) * 72;
-    const targetY = offset + layout.axisHeight + targetTrack * layout.trackHeight + 30 + (layout.laneById.get(target.id) || 0) * 72;
+    const sourceY = offset + (layout.trackTops[source.track_id] ?? layout.axisHeight + sourceTrack * layout.trackHeight) + (layout.rowTopById.get(source.id) ?? 12) + (layout.rowHeightById.get(source.id) ?? 44) / 2;
+    const targetY = offset + (layout.trackTops[target.track_id] ?? layout.axisHeight + targetTrack * layout.trackHeight) + (layout.rowTopById.get(target.id) ?? 12) + (layout.rowHeightById.get(target.id) ?? 44) / 2;
     const violation = Boolean(dependency.is_violation);
     svg += `<path d="${orthogonalDependencyPath(layout.x(source.end_date), sourceY, layout.x(target.start_date), targetY)}" fill="none" stroke="${violation ? '#E85D3F' : '#2563EB'}" stroke-width="2" ${violation ? 'stroke-dasharray="6 4"' : ''} marker-end="url(#${violation ? 'export-arrow-violation' : 'export-arrow'})"/>`;
   });
-  const quarterY = offset + layout.axisHeight + (data.tracks || []).length * layout.trackHeight;
+  const quarterY = offset + layout.height - layout.quarterHeight;
   layout.years.forEach(year => {
     [1, 2, 3, 4].forEach(quarter => {
       const index = layout.years.indexOf(year) * 4 + quarter - 1;

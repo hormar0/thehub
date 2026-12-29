@@ -315,17 +315,17 @@ function DisplayTab() {
   );
 }
 
-const TILE_META: Record<string, { icon: React.ElementType; group: string; label: string; sub: string }> = {
-  customers: { icon: Building2, group: 'Organization', label: 'Customers', sub: 'Accounts & web lookup' },
-  entities: { icon: Map, group: 'Organization', label: 'Entities', sub: 'Markets & plants' },
-  programs: { icon: Layers, group: 'Organization', label: 'Programs', sub: 'Portfolios & types' },
-  contracts: { icon: FileText, group: 'Organization', label: 'Contracts', sub: 'Rates & budgets' },
-  mapping: { icon: Link2, group: 'Organization', label: 'Mapping', sub: 'Program-project links' },
-  users: { icon: Users, group: 'Access & Navigation', label: 'Users & Roles', sub: 'User types & capabilities' },
-  role_menus: { icon: SlidersHorizontal, group: 'Access & Navigation', label: 'Role Menus & Sub-Menus', sub: 'Sidebar & tiles per role' },
-  display: { icon: Palette, group: 'Display & System', label: 'Display & Theme', sub: 'Light, Dark, background & Unsplash' },
-  billing: { icon: Coins, group: 'Display & System', label: 'Billing Defaults', sub: 'Currency & notices' },
-  mail: { icon: Mail, group: 'Display & System', label: 'Mail SMTP', sub: 'Email server setup' },
+const TILE_ICONS: Record<string, React.ElementType> = {
+  customers: Building2,
+  entities: Map,
+  programs: Layers,
+  contracts: FileText,
+  mapping: Link2,
+  users: Users,
+  role_menus: SlidersHorizontal,
+  display: Palette,
+  billing: Coins,
+  mail: Mail,
 };
 
 export default function SettingsView() {
@@ -333,13 +333,25 @@ export default function SettingsView() {
   const [sub, setSub] = useState<string | null>(null);
   const [query, setQuery] = useState('');
   const [error, setError] = useState('');
-  useEffect(() => { api<any>('/menu-config').then(data => setSubmenus(data.settings_submenus || [])).catch(reason => { setError(errorText(reason)); setSubmenus([]); }); }, []);
+  useEffect(() => {
+    let active = true;
+    const load = () => api<any>('/menu-config').then(data => { if (active) setSubmenus(data.settings_submenus || []); }).catch(reason => { if (active) { setError(errorText(reason)); setSubmenus([]); } });
+    load();
+    window.addEventListener('hub:menu-changed', load);
+    window.addEventListener('hub:modules-changed', load);
+    return () => {
+      active = false;
+      window.removeEventListener('hub:menu-changed', load);
+      window.removeEventListener('hub:modules-changed', load);
+    };
+  }, []);
   if (sub) {
-    const meta = TILE_META[sub];
-    return <div><div className="mb-4 flex flex-wrap items-center gap-2"><button type="button" onClick={() => setSub(null)} className={secondaryCls}>← Settings</button><h2 className="text-lg font-bold text-navy">{meta?.label || sub}</h2></div>{sub === 'customers' && <CustomersTab />}{sub === 'entities' && <EntitiesTab />}{sub === 'programs' && <ProgramsTab onManageMapping={() => setSub('mapping')} />}{sub === 'contracts' && <ContractsTab />}{sub === 'mapping' && <MappingTab />}{sub === 'users' && <UsersTab />}{sub === 'role_menus' && <RoleMenusTab />}{sub === 'display' && <DisplayTab />}{sub === 'billing' && <BillingDefaults />}{sub === 'mail' && <MailSettings />}</div>;
+    const selected = (submenus || []).find(tile => tile.id === sub);
+    return <div><div className="mb-4 flex flex-wrap items-center gap-2"><button type="button" onClick={() => setSub(null)} className={secondaryCls}>← Settings</button><h2 className="text-lg font-bold text-navy">{selected?.label || sub}</h2></div>{sub === 'customers' && <CustomersTab />}{sub === 'entities' && <EntitiesTab />}{sub === 'programs' && <ProgramsTab onManageMapping={() => setSub('mapping')} />}{sub === 'contracts' && <ContractsTab />}{sub === 'mapping' && <MappingTab />}{sub === 'users' && <UsersTab />}{sub === 'role_menus' && <RoleMenusTab />}{sub === 'display' && <DisplayTab />}{sub === 'billing' && <BillingDefaults />}{sub === 'mail' && <MailSettings />}</div>;
   }
-  const visible = (submenus || []).filter(tile => tile.visible !== false && TILE_META[tile.id] && (!query || `${TILE_META[tile.id].label} ${TILE_META[tile.id].sub}`.toLowerCase().includes(query.toLowerCase())));
+  const visible = (submenus || []).filter(tile => tile.visible !== false && (!query || `${tile.label} ${tile.subtitle} ${tile.group_name}`.toLowerCase().includes(query.toLowerCase())));
+  const groups = Array.from(new Set(visible.map(tile => tile.group_name).filter(Boolean)));
   return (
-    <div className="w-full"><div className="mb-4 flex flex-wrap items-center gap-2"><div><h2 className="text-lg font-bold text-navy">Settings</h2><p className="text-[11px] text-slate-500">Organization, access, navigation, display, and system</p></div><span className="flex-1" /><input aria-label="Search settings" value={query} onChange={event => setQuery(event.target.value)} placeholder="Search settings…" className={inputCls + ' w-full py-1.5 text-xs sm:w-56'} /></div>{error && <div className="mb-3"><ErrorState message={error} /></div>}{!submenus ? <LoadingState /> : ['Organization', 'Access & Navigation', 'Display & System'].map(group => { const tiles = visible.filter(tile => TILE_META[tile.id].group === group); if (!tiles.length) return null; return <section key={group} className="mb-5 w-full"><h3 className="mb-2 text-[10px] font-bold uppercase tracking-widest text-slate-400">{group}</h3><div className="grid w-full grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-3">{tiles.map(tile => { const meta = TILE_META[tile.id]; const Icon = meta.icon; return <button type="button" key={tile.id} onClick={() => setSub(tile.id)} className="glass-panel group flex w-full min-w-0 items-center gap-3 rounded-2xl p-4 text-left hover:border-blue-300 hover:shadow-md"><span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-[13px] bg-navy text-white"><Icon size={20} aria-hidden="true" /></span><span className="min-w-0 flex-1"><span className="block truncate text-sm font-bold text-navy">{meta.label}</span><span className="block truncate text-[11px] text-slate-500">{meta.sub}</span></span><span aria-hidden="true" className="text-slate-400 transition group-hover:translate-x-0.5">→</span></button>; })}</div></section>; })}{submenus && visible.length === 0 && <EmptyState>No settings tiles match this role or search.</EmptyState>}</div>
+    <div className="w-full"><div className="mb-4 flex flex-wrap items-center gap-2"><div><h2 className="text-lg font-bold text-navy">Settings</h2><p className="text-[11px] text-slate-500">Organization, access, navigation, display, and system</p></div><span className="flex-1" /><input aria-label="Search settings" value={query} onChange={event => setQuery(event.target.value)} placeholder="Search settings…" className={inputCls + ' w-full py-1.5 text-xs sm:w-56'} /></div>{error && <div className="mb-3"><ErrorState message={error} /></div>}{!submenus ? <LoadingState /> : groups.map(group => { const tiles = visible.filter(tile => tile.group_name === group); return <section key={group} className="mb-5 w-full"><h3 className="mb-2 text-[10px] font-bold uppercase tracking-widest text-slate-400">{group}</h3><div className="grid w-full grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-3">{tiles.map(tile => { const Icon = TILE_ICONS[tile.icon_key] || Layers; return <button type="button" key={tile.id} onClick={() => setSub(tile.id)} className="glass-panel group flex w-full min-w-0 items-center gap-3 rounded-2xl p-4 text-left hover:border-blue-300 hover:shadow-md"><span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-[13px] bg-navy text-white"><Icon size={20} aria-hidden="true" /></span><span className="min-w-0 flex-1"><span className="block truncate text-sm font-bold text-navy">{tile.label}</span><span className="block truncate text-[11px] text-slate-500">{tile.subtitle}</span></span><span aria-hidden="true" className="text-slate-400 transition group-hover:translate-x-0.5">→</span></button>; })}</div></section>; })}{submenus && visible.length === 0 && <EmptyState>No settings tiles match this role or search.</EmptyState>}</div>
   );
 }

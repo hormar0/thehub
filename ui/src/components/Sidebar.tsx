@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { LayoutGrid, CalendarDays, ChartColumn, ChevronLeft, ChevronRight, Clock3, FileBarChart2, Flag, Gauge, Hexagon, Layers, ListChecks, MoreHorizontal, PiggyBank, Settings, ShieldAlert, TriangleAlert, Users, Workflow } from 'lucide-react';
+import { LayoutGrid, CalendarDays, ChartColumn, ChevronLeft, ChevronRight, Clock3, FileBarChart2, Flag, Gauge, Hexagon, Layers, ListChecks, MoreHorizontal, PiggyBank, Settings, TriangleAlert, Users, Workflow } from 'lucide-react';
 import { createPortal } from 'react-dom';
 import { useHub } from '../store/HubContext';
 import type { ViewType } from '../types';
@@ -8,7 +8,8 @@ import { api } from '../lib/api';
 
 const ICONS: Record<string, React.ElementType> = {
   home: Hexagon,
-  program: CalendarDays,
+  roadmap: CalendarDays,
+  program: ChartColumn,
   projects: Layers,
   work: ListChecks,
   gates: Flag,
@@ -18,15 +19,12 @@ const ICONS: Record<string, React.ElementType> = {
   expenses: PiggyBank,
   resources: Users,
   readiness: Gauge,
-  list: ChartColumn,
-  risks: ShieldAlert,
-  status_reports: FileBarChart2,
-  roadmap: CalendarDays,
+  status: FileBarChart2,
   app_store: LayoutGrid,
   settings: Settings,
 };
 
-type MenuItem = { id: string; label: string; visible?: boolean; pinned?: boolean };
+type MenuItem = { id: string; label: string; icon_key?: string; visible?: boolean; pinned?: boolean; position?: number };
 
 function LogoMedallion() {
   return (
@@ -89,8 +87,7 @@ export default function Sidebar() {
     };
   }, [moreOpen]);
 
-  const permissions = state.me?.permissions || {};
-  const visible = menu.filter(item => item.visible !== false && (item.id !== 'time' || permissions.can_time_report || permissions.can_approve_time) && (item.id !== 'expenses' || permissions.can_expenses));
+  const visible = Array.from(new Map(menu.filter(item => item.visible !== false).map(item => [item.id, item])).values());
   const pinned = visible.filter(item => item.pinned).slice(0, 6);
   const overflow = [
     ...visible.filter(item => !item.pinned),
@@ -124,15 +121,13 @@ export default function Sidebar() {
         <button type="button" onClick={() => dispatch({ type: 'toggleSidebar' })} aria-label={collapsed ? 'Expand sidebar' : 'Collapse sidebar'} className="glass-elevated absolute -right-3.5 top-6 z-30 flex h-7 w-7 items-center justify-center rounded-full border text-slate-600 shadow-md hover:text-blue-700">
           {collapsed ? <ChevronRight className="h-4 w-4" /> : <ChevronLeft className="h-4 w-4" />}
         </button>
-        <div className={cn('flex shrink-0 items-center gap-3 px-4 pb-3 pt-4', collapsed && 'justify-center px-2')}>
-          <button type="button" onClick={() => go('home')} aria-label="The Hub — Program Overview" className="shrink-0 rounded-full"><LogoMedallion /></button>
-          {!collapsed && <div className="min-w-0"><div className="whitespace-nowrap text-[15px] font-bold tracking-tight text-navy">The Hub</div><div className="whitespace-nowrap text-[11px] font-medium text-slate-500">The Milestone Hub</div></div>}
+        <div className={cn('flex shrink-0 items-center px-4 pb-3 pt-4', collapsed && 'justify-center px-2')}>
+          <button type="button" onClick={() => go('home')} aria-label="Go to Program Overview" title="Program Overview" className="shrink-0 rounded-full focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500"><LogoMedallion /></button>
         </div>
-        {!collapsed && <div className="shrink-0 px-4 pb-1 text-[10px] font-semibold uppercase tracking-wider text-slate-500">Workspace</div>}
         <nav aria-label="Main navigation" className={cn('shrink-0 space-y-1', collapsed ? 'px-2.5' : 'px-3')}>
           {pinned.map(item => {
             const active = state.view === item.id;
-            const Icon = ICONS[item.id] || Hexagon;
+            const Icon = ICONS[item.icon_key || ''] || Hexagon;
             return (
               <button type="button" key={item.id} title={item.label} aria-label={item.label} aria-current={active ? 'page' : undefined} onClick={() => go(item.id as ViewType)} className={cn('flex items-center gap-2.5 rounded-2xl text-[13px] font-semibold transition', collapsed ? 'mx-auto h-11 w-11 justify-center' : 'w-full px-3 py-2', active ? 'btn-glass-primary text-white' : 'text-slate-700 hover:bg-white/60 hover:text-slate-950')}>
                 <Icon size={18} className="shrink-0" aria-hidden="true" />
@@ -150,17 +145,13 @@ export default function Sidebar() {
         {moreOpen && morePos && createPortal(
           <div ref={flyoutRef} role="menu" aria-label="More navigation items" className={cn('menu-surface fixed z-[110] rounded-2xl border p-1.5 shadow-2xl', overflow.length > 6 ? 'grid w-[min(420px,calc(100vw-1rem))] grid-cols-2' : 'min-w-[208px]')} style={{ top: morePos.top, left: morePos.left }}>
             {overflow.map(item => {
-              const Icon = ICONS[item.id] || Hexagon;
+              const Icon = ICONS[item.icon_key || ''] || Hexagon;
               return <button type="button" role="menuitem" key={item.id} onClick={() => go(item.id as ViewType)} className={cn('flex w-full min-w-0 items-center gap-2.5 rounded-xl px-3 py-2 text-left text-xs font-semibold hover:bg-blue-500/10 hover:text-blue-700', state.view === item.id && 'bg-blue-500/10 text-blue-700')}><Icon size={15} className="shrink-0" aria-hidden="true" /><span className="truncate">{item.label}</span></button>;
             })}
           </div>,
           document.body,
         )}
         <div className={cn('mt-auto flex shrink-0 flex-col gap-2 border-t border-slate-900/10 pb-3 pt-2', collapsed ? 'items-center' : 'px-3')}>
-          <button type="button" title="Settings" aria-label="Settings" onClick={() => go('settings')} className={cn('flex items-center gap-2.5 rounded-2xl text-[13px] font-semibold text-slate-700 hover:bg-white/60 hover:text-slate-950', collapsed ? 'h-11 w-11 justify-center' : 'w-full px-3 py-2', state.view === 'settings' && 'btn-glass-primary text-white')}>
-            <Settings size={18} className="shrink-0" aria-hidden="true" />
-            {!collapsed && 'Settings'}
-          </button>
           <div className={cn('flex items-center gap-2', collapsed ? 'justify-center' : '')} title={me ? `${me.name} (${me.role})` : ''}>
             <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-navy text-[11px] font-bold text-white">{initials}</span>
             {!collapsed && me && <div className="min-w-0"><div className="truncate text-[12px] font-bold text-slate-800">{me.name}</div><div className="text-[10px] text-slate-500">{me.role}</div></div>}

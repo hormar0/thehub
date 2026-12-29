@@ -19,7 +19,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse, parse_qs
 from xml.etree import ElementTree as ET
 
-from schema import SCHEMA, seed, seed_columns
+from schema import SCHEMA, seed, seed_columns, seed_menu_catalogs, migrate_menu_configs, reset_role_menu, seed_starter_entities
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 STATIC_DIR = os.path.join(BASE_DIR, "static")
@@ -488,20 +488,6 @@ def init_db():
     # seed labels for program management users on first seed
     db.execute("UPDATE users SET labels='program management,psg' WHERE username IN ('areinhart','rcastellanos') AND (labels IS NULL OR labels='')")
     db.execute("INSERT OR IGNORE INTO app_modules (name, label, enabled) VALUES ('status_reports', 'Weekly Status Reports', 1)")
-    db.execute("INSERT OR IGNORE INTO app_settings (key, value) VALUES ('sidebar_menu_config', ?)", (json.dumps([
-        {"id": "home", "label": "Program Overview", "visible": True, "pinned": True, "position": 0, "admin_only": False},
-        {"id": "program", "label": "Program Kanban", "visible": True, "pinned": True, "position": 1, "admin_only": False},
-        {"id": "projects", "label": "Projects", "visible": True, "pinned": True, "position": 2, "admin_only": False},
-        {"id": "work", "label": "Deliverables", "visible": True, "pinned": True, "position": 3, "admin_only": False},
-        {"id": "gates", "label": "Gates", "visible": True, "pinned": True, "position": 4, "admin_only": False},
-        {"id": "time", "label": "Time Reporting", "visible": True, "pinned": True, "position": 5, "admin_only": False},
-        {"id": "status_reports", "label": "Status Reports", "visible": True, "pinned": True, "position": 6, "admin_only": False},
-        {"id": "ledger", "label": "Decisions & Conditions", "visible": True, "pinned": False, "position": 7, "admin_only": False},
-        {"id": "raid", "label": "RAID", "visible": True, "pinned": False, "position": 8, "admin_only": False},
-        {"id": "expenses", "label": "Expenses", "visible": True, "pinned": False, "position": 9, "admin_only": False},
-        {"id": "resources", "label": "Resources", "visible": True, "pinned": False, "position": 10, "admin_only": False},
-        {"id": "readiness", "label": "Readiness", "visible": True, "pinned": False, "position": 11, "admin_only": False},
-    ]),))
     seed_appstore(db)
     # default billing keys
     for k, v in [("billing_default_currency","SEK"),("billing_pdf_max_mb","5"),("allow_shared_projects","0")]:
@@ -526,6 +512,9 @@ def init_db():
             if m: cid = m["contract_id"]
         db.execute("UPDATE time_reports SET program_id=COALESCE(program_id,?), contract_id=COALESCE(contract_id,?), legacy_raw_label=COALESCE(legacy_raw_label,?), needs_link=? WHERE id=?",
                    (pid, cid, r["project_id"], 0 if (pid and cid) else 1, r["id"]))
+    seed_menu_catalogs(db)
+    migrate_menu_configs(db)
+    seed_starter_entities(db)
     db.commit()
 
 def rows(cur):
@@ -814,47 +803,69 @@ def merged_dashboard_config(value):
     return merged
 
 
-ROLE_MENU_DEFAULTS = {
-    "admin": {"sidebar": ["home","program","projects","work","gates","time","status_reports","roadmap","app_store","ledger","raid","expenses","resources","readiness","settings"],
-              "settings": ["customers","entities","programs","contracts","mapping","users","role_menus","display","billing","mail"]},
-    "program_manager": {"sidebar": ["home","program","projects","work","gates","time","status_reports","roadmap"],
-              "settings": ["customers","entities","programs","contracts","mapping","display","billing"]},
-    "consultant": {"sidebar": ["home","program","projects","work","time","status_reports"], "settings": ["display"]},
-    "client_stakeholder": {"sidebar": ["home","roadmap","status_reports","gates","raid"], "settings": ["display"]},
-    "viewer": {"sidebar": ["home","roadmap","status_reports"], "settings": ["display"]},
-}
-SETTINGS_TILES = [
-    {"id": "customers", "group": "Organization", "label": "Customers", "sub": "Accounts & web lookup"},
-    {"id": "entities", "group": "Organization", "label": "Entities", "sub": "Markets & plants"},
-    {"id": "programs", "group": "Organization", "label": "Programs", "sub": "Portfolios & types"},
-    {"id": "contracts", "group": "Organization", "label": "Contracts", "sub": "Rates & budgets"},
-    {"id": "mapping", "group": "Organization", "label": "Mapping", "sub": "Program-project links"},
-    {"id": "users", "group": "Access & Navigation", "label": "Users & Roles", "sub": "User types & capabilities"},
-    {"id": "role_menus", "group": "Access & Navigation", "label": "Role Menus & Sub-Menus", "sub": "Sidebar & tiles per role"},
-    {"id": "display", "group": "Display & System", "label": "Display & Theme", "sub": "Light, Dark, background & Unsplash"},
-    {"id": "billing", "group": "Display & System", "label": "Billing Defaults", "sub": "Currency & notices"},
-    {"id": "mail", "group": "Display & System", "label": "Mail (SMTP)", "sub": "Email server setup"},
-]
-ALL_SIDEBAR = ["home","program","projects","work","gates","time","status_reports","roadmap","app_store","ledger","raid","expenses","resources","readiness","settings"]
-SIDEBAR_LABELS = {
-    "home": "Program Overview", "program": "Program Kanban", "projects": "Projects",
-    "work": "Deliverables", "gates": "Gates", "time": "Time Reporting",
-    "status_reports": "Weekly Status Reports", "roadmap": "Program Roadmap",
-    "app_store": "App Store", "ledger": "Decisions & Conditions", "raid": "RAID",
-    "expenses": "Expenses", "resources": "Resources", "readiness": "Readiness", "settings": "Settings",
-}
+def _role_user_types(db):
+    return [row[0] for row in db.execute("SELECT user_type FROM role_menu_configs ORDER BY rowid")]
 
 
 def _role_menus(db, user_type):
-    if user_type not in ROLE_MENU_DEFAULTS:
+    role = db.execute("SELECT * FROM role_menu_configs WHERE user_type=?", (user_type,)).fetchone()
+    if not role:
         raise ValueError("invalid user_type")
-    r = db.execute("SELECT * FROM role_menu_configs WHERE user_type=?", (user_type,)).fetchone()
-    if r and r["sidebar_items_json"]:
-        sidebar = json_object(r["sidebar_items_json"], [])
-        submenus = json_object(r["settings_submenus_json"], [])
-        return sidebar, submenus
-    d = ROLE_MENU_DEFAULTS[user_type]
-    return [{"id": i, "label": SIDEBAR_LABELS[i], "visible": True, "pinned": i in ("home","program","projects","work","gates","time","status_reports"), "position": ALL_SIDEBAR.index(i)} for i in d["sidebar"]], [{"id": t["id"], "group": t["group"], "label": t["label"], "sub": t["sub"], "visible": t["id"] in d["settings"], "position": SETTINGS_TILES.index(t)} for t in SETTINGS_TILES]
+    stored = {
+        "sidebar": {item.get("id"): item for item in json_object(role["sidebar_items_json"], []) if isinstance(item, dict)},
+        "settings": {item.get("id"): item for item in json_object(role["settings_submenus_json"], []) if isinstance(item, dict)},
+    }
+
+    def merged(table, kind):
+        catalog = rows(db.execute(f"SELECT * FROM {table} ORDER BY position"))
+        combined = []
+        for meta in catalog:
+            state = stored[kind].get(meta["id"], {})
+            item = dict(meta)
+            item["visible"] = bool(state.get("visible", False))
+            item["position"] = state.get("position", meta["position"])
+            if kind == "sidebar":
+                item["pinned"] = bool(state.get("pinned", meta["default_pinned"]))
+            else:
+                item["group"] = meta["group_name"]
+                item["sub"] = meta["subtitle"]
+            combined.append((int(item["position"]), meta["position"], item))
+        return [item for _, _, item in sorted(combined, key=lambda value: (value[0], value[1]))]
+
+    return merged("nav_catalog", "sidebar"), merged("settings_catalog", "settings")
+
+
+def _normalize_role_items(db, raw_items, kind):
+    table = "nav_catalog" if kind == "sidebar" else "settings_catalog"
+    catalog = rows(db.execute(f"SELECT * FROM {table} ORDER BY position"))
+    catalog_by_id = {item["id"]: item for item in catalog}
+    stored = {}
+    ordered_ids = []
+    for item in raw_items:
+        if not isinstance(item, dict):
+            continue
+        item_id = item.get("id")
+        if item_id in catalog_by_id and item_id not in stored:
+            stored[item_id] = item
+            ordered_ids.append(item_id)
+    ordered_ids.extend(item["id"] for item in catalog if item["id"] not in stored)
+    normalized = []
+    for position, item_id in enumerate(ordered_ids):
+        previous = stored.get(item_id)
+        item = {"id": item_id, "visible": bool(previous.get("visible", True)) if previous else False, "position": position}
+        if kind == "sidebar":
+            item["pinned"] = bool(previous.get("pinned", False)) if previous else False
+        normalized.append(item)
+    if kind == "sidebar":
+        home = next((item for item in normalized if item["id"] == "home"), None)
+        if home and not home["visible"]:
+            home["visible"] = True
+            home["pinned"] = True
+            normalized.remove(home)
+            normalized.insert(0, home)
+            for position, item in enumerate(normalized):
+                item["position"] = position
+    return normalized
 
 def seed_appstore(db):
     for module_id, label in (("invoicing", "Invoicing (preview)"), ("bookkeeping", "Bookkeeping integration (available)"), ("projaccounting", "Project accounting (available)"), ("consolidation", "Consolidation (available)")):
@@ -902,6 +913,77 @@ def prepopulate_program_roadmap(db, program_id, mode="from_existing"):
             db.execute("UPDATE projects SET roadmap_track_id=? WHERE id=?", (t, p["id"]))
     db.commit()
     return {"tracks": len(tracks), "releases": len(rels), "projects": len(projs)}
+
+
+def _sync_project_entity_scope(db, project_id, entity_id):
+    db.execute("DELETE FROM project_entities WHERE project_id=?", (project_id,))
+    if entity_id:
+        db.execute("INSERT INTO project_entities (project_id, entity_id, is_primary, created_at) VALUES (?,?,1,datetime('now'))", (project_id, entity_id))
+
+
+def _roadmap_scope_map(db):
+    scopes = {}
+    for row in db.execute("SELECT pe.project_id, e.id, e.name, pe.is_primary FROM project_entities pe JOIN entities e ON e.id=pe.entity_id ORDER BY pe.project_id, pe.is_primary DESC, e.name"):
+        scopes.setdefault(row["project_id"], []).append({"id": row["id"], "name": row["name"], "is_primary": row["is_primary"]})
+    return scopes
+
+
+def _attach_roadmap_entity_scope(project, entity_names, scope_map):
+    scopes = [dict(scope) for scope in scope_map.get(project.get("id"), [])]
+    entity_id = project.get("entity_id")
+    if entity_id and not any(scope["id"] == entity_id for scope in scopes):
+        scopes.insert(0, {"id": entity_id, "name": entity_names.get(entity_id, ""), "is_primary": 1})
+    project["entity_scopes"] = scopes
+    project["entity_name"] = entity_names.get(entity_id, "")
+
+
+def _roadmap_row_height(row):
+    kind = row.get("item_type") or row.get("kind")
+    if kind == "wave":
+        return 54 + 30 * max(1, len(row.get("projects") or [])) + 16 * min(3, len(row.get("callout_items") or []))
+    if kind in ("milestone", "go_live"):
+        return 52
+    return 44
+
+
+def _pack_roadmap_layout(db, tracks, items, bars):
+    item_ids = {item["id"] for item in items}
+    entries = [(item, True) for item in items] + [(bar, False) for bar in bars if bar["id"] not in item_ids]
+    by_track = {}
+    for entry, is_item in entries:
+        by_track.setdefault(entry.get("track_id", ""), []).append((entry, is_item))
+    track_layout = {}
+    next_top = 36
+    for track in tracks:
+        lanes = []
+        ordered = sorted(by_track.get(track["id"], []), key=lambda pair: (pair[0].get("start_date") or "0000-01-01", pair[0].get("end_date") or pair[0].get("start_date") or "0000-01-01", pair[0]["id"]))
+        for entry, is_item in ordered:
+            start = entry.get("start_date") or "0000-01-01"
+            end = entry.get("end_date") or start
+            height = _roadmap_row_height(entry)
+            lane_index = next((index for index, lane in enumerate(lanes) if not lane["end"] or start > lane["end"]), None)
+            if lane_index is None:
+                lane_index = len(lanes)
+                lanes.append({"end": "", "height": 0, "entries": []})
+            lane = lanes[lane_index]
+            lane["end"] = max(lane["end"], end)
+            lane["height"] = max(lane["height"], height)
+            lane["entries"].append((entry, is_item))
+            entry["lane_row"] = lane_index
+            entry["row_height"] = height
+            if is_item:
+                db.execute("UPDATE roadmap_items SET lane_row=? WHERE id=?", (lane_index, entry["id"]))
+        cursor = 12
+        for lane in lanes:
+            for entry, _ in lane["entries"]:
+                entry["row_top"] = cursor
+            cursor += lane["height"] + 12
+        track_height = max(84, cursor + 4)
+        track_layout[track["id"]] = {"top": next_top, "height": track_height, "lane_count": len(lanes)}
+        next_top += track_height
+    db.commit()
+    return track_layout, next_top + 28
+
 
 def _compute_project_hub_rag(db, project_id):
     p = db.execute("SELECT * FROM projects WHERE id=?", (project_id,)).fetchone()
@@ -1583,8 +1665,9 @@ async function go(){const m=document.getElementById('m');m.className='';
             pids = [r[0] for r in db.execute("SELECT project_id FROM program_projects WHERE program_id=?", (program_id,))] or [r[0] for r in db.execute("SELECT id FROM projects WHERE program_id=?", (program_id,))]
             projs = rows(db.execute("SELECT * FROM projects WHERE id IN (%s)" % ",".join("?"*len(pids)), pids)) if pids else []
             entity_names = {r["id"]: r["name"] for r in db.execute("SELECT id, name FROM entities")}
+            scope_map = _roadmap_scope_map(db)
             for project in projs:
-                project["entity_name"] = entity_names.get(project.get("entity_id"), "")
+                _attach_roadmap_entity_scope(project, entity_names, scope_map)
             wmap = {}
             for w in rows(db.execute("SELECT * FROM roadmap_wave_projects WHERE program_id=?", (program_id,))):
                 wmap.setdefault(w["wave_id"], []).append(w["project_id"])
@@ -1604,7 +1687,7 @@ async function go(){const m=document.getElementById('m');m.className='';
                     dd = rows(db.execute("SELECT COUNT(*) c, SUM(CASE WHEN state IN ('completed','accepted','approved','verified') THEN 1 ELSE 0 END) d FROM deliverables WHERE project_id=?", (p["id"],)))
                     prog += round((dd[0]["d"] or 0) / dd[0]["c"] * 100) if dd[0]["c"] else 0
                 prog = round(prog / len(members)) if members else 0
-                bars.append({"id": w["id"], "kind": "wave", "track_id": w["track_id"], "release_id": w.get("release_id"), "title": w["name"], "milestone_type": w["milestone_type"], "show_project_callout": w["show_project_callout"], "date_mode": w["date_mode"], "start_date": sd, "end_date": ed, "calculated_rag": rag, "progress_pct": prog, "callout_items": [p["name"] for p in members], "projects": [{"id": p["id"], "name": p["name"], "start_date": p["start_date"], "end_date": p.get("go_live_date") or p.get("end_date"), "pm": p.get("pm"), "sap_phase": p.get("sap_phase"), "entity_id": p.get("entity_id"), "entity_name": p.get("entity_name", "")} for p in members]})
+                bars.append({"id": w["id"], "kind": "wave", "track_id": w["track_id"], "release_id": w.get("release_id"), "title": w["name"], "milestone_type": w["milestone_type"], "show_project_callout": w["show_project_callout"], "date_mode": w["date_mode"], "start_date": sd, "end_date": ed, "calculated_rag": rag, "progress_pct": prog, "callout_items": [p["name"] for p in members], "projects": [{"id": p["id"], "name": p["name"], "start_date": p["start_date"], "end_date": p.get("go_live_date") or p.get("end_date"), "pm": p.get("pm"), "sap_phase": p.get("sap_phase"), "entity_id": p.get("entity_id"), "entity_name": p.get("entity_name", ""), "entity_scopes": p.get("entity_scopes", [])} for p in members]})
             in_waves = {i for v in wmap.values() for i in v}
             for p in projs:
                 if view_mode != "projects" and p["id"] in in_waves: continue
@@ -1612,19 +1695,6 @@ async function go(){const m=document.getElementById('m');m.className='';
                 rag = _compute_project_hub_rag(db, p["id"])["rag"]
                 dd = db.execute("SELECT COUNT(*) c, SUM(CASE WHEN state IN ('completed','accepted','approved','verified') THEN 1 ELSE 0 END) d FROM deliverables WHERE project_id=?", (p["id"],)).fetchone()
                 bars.append({"id": p["id"], "kind": "project", "project_id": p["id"], "track_id": p.get("roadmap_track_id", ""), "release_id": None, "title": p["name"], "milestone_type": p.get("milestone_type", "go_live"), "show_project_callout": 0, "date_mode": "auto", "start_date": p.get("start_date", ""), "end_date": p.get("go_live_date") or p.get("end_date", ""), "calculated_rag": rag, "progress_pct": round((dd["d"] or 0) / dd["c"] * 100) if dd["c"] else 0, "callout_items": [], "projects": []})
-            # lane packer per track
-            by_track = {}
-            for b in bars: by_track.setdefault(b["track_id"], []).append(b)
-            for t in tracks:
-                tb = sorted(by_track.get(t["id"], []), key=lambda b: b["start_date"] or "9999")
-                lanes = []
-                for b in tb:
-                    placed = False
-                    for li, lane in enumerate(lanes):
-                        if not lane or (b["start_date"] or "9999") >= lane[-1]:
-                            lane.append(b["start_date"] or "9999"); b["lane_row"] = li; placed = True; break
-                    if not placed:
-                        lanes.append([b["start_date"] or "9999"]); b["lane_row"] = len(lanes) - 1
             unassigned = [p["id"] for p in projs if not p.get("roadmap_track_id") and p["id"] not in in_waves]
             st = db.execute("SELECT * FROM roadmap_settings WHERE program_id=?", (program_id,)).fetchone()
             settings = dict(st) if st else {"program_id": program_id, "start_year": date.today().year, "length_years": 5, "snap_unit": "month"}
@@ -1675,14 +1745,29 @@ async function go(){const m=document.getElementById('m');m.className='';
                     d["is_violation"] = bool(src and tgt and d["dependency_type"] == "FS" and tgt["start_date"] < src["end_date"])
                 placed = {i.get("project_id") for i in items if i["item_type"] == "project"}
             unplaced = [p["id"] for p in projs if p["id"] not in in_waves and p["id"] not in placed]
-            return self._send(200, {"program_id": program_id, "settings": settings, "tracks": tracks, "releases": releases, "bars": bars, "items": items, "dependencies": deps, "unassigned_projects": unassigned, "unplaced_projects": unplaced, "all_program_projects": [{"id": p["id"], "name": p["name"], "start_date": p.get("start_date") or "", "end_date": p.get("go_live_date") or p.get("end_date") or "", "entity_id": p.get("entity_id"), "entity_name": p.get("entity_name", "")} for p in projs], "today": date.today().isoformat(), "programs": [{"id": p["id"], "name": p["name"]} for p in rows(db.execute("SELECT id, name FROM programs WHERE status='active'"))], "view_mode": view_mode})
+            for item in items:
+                if item["item_type"] == "project" and item.get("project_id") and not item.get("project"):
+                    project = db.execute("SELECT p.id, p.name, p.status, p.light, p.sap_phase, p.entity_id, e.name AS entity_name FROM projects p LEFT JOIN entities e ON e.id=p.entity_id WHERE p.id=?", (item["project_id"],)).fetchone()
+                    item["project"] = dict(project) if project else None
+                for project in item.get("projects") or []:
+                    _attach_roadmap_entity_scope(project, entity_names, scope_map)
+                if item.get("project"):
+                    _attach_roadmap_entity_scope(item["project"], entity_names, scope_map)
+            track_layout, layout_height = _pack_roadmap_layout(db, tracks, items, bars)
+            return self._send(200, {
+                "program_id": program_id, "settings": settings, "tracks": tracks, "releases": releases,
+                "bars": bars, "items": items, "dependencies": deps, "track_layout": track_layout, "layout_height": layout_height,
+                "unassigned_projects": unassigned, "unplaced_projects": unplaced,
+                "all_program_projects": [{"id": p["id"], "name": p["name"], "start_date": p.get("start_date") or "", "end_date": p.get("go_live_date") or p.get("end_date") or "", "entity_id": p.get("entity_id"), "entity_name": p.get("entity_name", ""), "entity_scopes": p.get("entity_scopes", [])} for p in projs],
+                "today": date.today().isoformat(), "programs": [{"id": p["id"], "name": p["name"]} for p in rows(db.execute("SELECT id, name FROM programs WHERE status='active'"))], "view_mode": view_mode,
+            })
         if path == "/api/admin/role-menus":
             me = self._user()
             if not me: return self._send(401, {"error": "Not logged in"})
             if me["role"] != "admin": return self._send(403, {"error": "admin only"})
             ut = query_params(self.path).get("user_type", ["admin"])[0]
             sb, sub = _role_menus(db, ut)
-            return self._send(200, {"user_type": ut, "sidebar_items": sb, "settings_submenus": sub, "user_types": list(ROLE_MENU_DEFAULTS.keys())})
+            return self._send(200, {"user_type": ut, "sidebar_items": sb, "settings_submenus": sub, "user_types": _role_user_types(db)})
         if path == "/api/preferences":
             me = self._user()
             if not me: return self._send(401, {"error": "Not logged in"})
@@ -1699,41 +1784,33 @@ async function go(){const m=document.getElementById('m');m.className='';
         if path == "/api/menu-config":
             me = self._user()
             if not me: return self._send(401, {"error": "Not logged in"})
-            cfg = db.execute("SELECT value FROM app_settings WHERE key='sidebar_menu_config'").fetchone()
-            items = json_object(cfg["value"] if cfg else "[]", [])
+            is_admin = me["role"] == "admin"
+            ut = me["user_type"] if "user_type" in me.keys() else ("admin" if is_admin else "consultant")
+            sb_items, submenus = _role_menus(db, ut)
             module_rows = rows(db.execute("SELECT name, route_view, enabled FROM app_modules"))
             module_state = {r["name"]: bool(r["enabled"]) for r in module_rows}
             module_state.update({r["route_view"]: bool(r["enabled"]) for r in module_rows if r["route_view"]})
-            is_admin = me["role"] == "admin"
             permissions = _perms(me)
 
             def enabled(item):
-                return item["id"] not in module_state or module_state[item["id"]]
+                required = item.get("requires_module", "")
+                return not required or module_state.get(required, False)
 
             def allowed(item):
-                if not item.get("visible", True) or not enabled(item):
+                if not item.get("visible", False) or not enabled(item):
                     return False
                 if item.get("admin_only") and not is_admin:
                     return False
-                if item["id"] == "time" and not (permissions["can_time_report"] or permissions["can_approve_time"]):
-                    return False
-                if item["id"] == "expenses" and not permissions["can_expenses"]:
-                    return False
+                required = item.get("requires_perm", "")
+                if required and not permissions.get(required, False):
+                    return required == "can_time_report" and permissions.get("can_approve_time", False)
                 return True
 
-            for item in items:
+            for item in sb_items + submenus:
                 item["module_enabled"] = enabled(item)
-                item.setdefault("label", SIDEBAR_LABELS.get(item["id"], item["id"]))
-            eff = [it for it in sorted(items, key=lambda x: x.get("position", 0)) if allowed(it)]
-            ut = me["user_type"] if "user_type" in me.keys() else ("admin" if is_admin else "consultant")
-            sb_items, submenus = _role_menus(db, ut)
-            for item in sb_items:
-                item["module_enabled"] = enabled(item)
-                item.setdefault("label", SIDEBAR_LABELS.get(item["id"], item["id"]))
-            sb_items = [it for it in sorted(sb_items, key=lambda x: x.get("position", 0)) if allowed(it)]
-            if not is_admin:
-                submenus = [t for t in submenus if t["id"] not in ("users", "role_menus")]
-            return self._send(200, {"items": eff, "sidebar_items": sb_items, "settings_submenus": submenus, "all_items": items if is_admin else [], "is_admin": is_admin, "user_type": ut})
+            eff = [item for item in sb_items if allowed(item)]
+            visible_submenus = [item for item in submenus if allowed(item)]
+            return self._send(200, {"items": eff, "sidebar_items": eff, "settings_submenus": visible_submenus, "all_items": sb_items if is_admin else [], "is_admin": is_admin, "user_type": ut})
         if path == "/api/status-reports":
             me = self._user()
             if not me: return self._send(401, {"error": "Not logged in"})
@@ -3290,6 +3367,7 @@ async function go(){const m=document.getElementById('m');m.className='';
             if project["entity_id"] != eid and project["entity_id"] and not body.get("confirm_move"):
                 return self._send(409, {"conflict": True, "project_id": pid, "from": project["entity_id"], "to": eid})
             db.execute("UPDATE projects SET entity_id=? WHERE id=?", (eid, pid))
+            _sync_project_entity_scope(db, pid, eid)
             db.commit()
             return self._send(200, {"ok": True})
         if path.startswith("/api/roadmap/"):
@@ -3456,32 +3534,17 @@ async function go(){const m=document.getElementById('m');m.className='';
             if not me: return self._send(401, {"error": "Not logged in"})
             if me["role"] != "admin": return self._send(403, {"error": "admin only"})
             ut = body.get("user_type", "consultant")
-            if ut not in ROLE_MENU_DEFAULTS: return self._send(400, {"error": "invalid user_type"})
+            if not db.execute("SELECT 1 FROM role_menu_configs WHERE user_type=?", (ut,)).fetchone():
+                return self._send(400, {"error": "invalid user_type"})
             if body.get("reset"):
-                db.execute("DELETE FROM role_menu_configs WHERE user_type=?", (ut,))
+                reset_role_menu(db, ut, updated_by=me["username"])
             else:
                 raw_sb = body.get("sidebar_items") or []
                 raw_sub = body.get("settings_submenus") or []
                 if not isinstance(raw_sb, list) or not isinstance(raw_sub, list):
                     return self._send(400, {"error": "sidebar_items and settings_submenus must be arrays"})
-                sb = [dict(x) for x in raw_sb if isinstance(x, dict) and x.get("id") in ALL_SIDEBAR]
-                tile_ids = {t["id"] for t in SETTINGS_TILES}
-                sub = [dict(x) for x in raw_sub if isinstance(x, dict) and x.get("id") in tile_ids]
-                for i, item in enumerate(sb):
-                    item["position"] = i
-                    item["label"] = SIDEBAR_LABELS[item["id"]]
-                    item.setdefault("visible", True)
-                    item.setdefault("pinned", False)
-                for i, item in enumerate(sub):
-                    item["position"] = i
-                if not any(x.get("id") == "home" and x.get("visible") for x in sb):
-                    sb.insert(0, {"id": "home", "label": "Program Overview", "visible": True, "pinned": True, "position": 0})
-                if ut == "admin":
-                    existing = {t["id"]: t for t in sub}
-                    for tile in SETTINGS_TILES:
-                        if tile["id"] in ("users", "role_menus"):
-                            sub = [t for t in sub if t["id"] != tile["id"]]
-                            sub.append({**tile, **existing.get(tile["id"], {}), "visible": True})
+                sb = _normalize_role_items(db, raw_sb, "sidebar")
+                sub = _normalize_role_items(db, raw_sub, "settings")
                 db.execute("INSERT OR REPLACE INTO role_menu_configs (user_type, sidebar_items_json, settings_submenus_json, updated_at, updated_by) VALUES (?,?,?,?,?)",
                            (ut, json.dumps(sb), json.dumps(sub), datetime.now(timezone.utc).isoformat(), me["username"]))
             db.commit()
@@ -3522,23 +3585,15 @@ async function go(){const m=document.getElementById('m');m.className='';
             if not me: return self._send(401, {"error": "Not logged in"})
             if me["role"] != "admin": return self._send(403, {"error": "admin only"})
             if body.get("reset"):
-                db.execute("DELETE FROM app_settings WHERE key='sidebar_menu_config'")
+                reset_role_menu(db, "admin", "sidebar", me["username"])
                 db.commit()
                 return self._send(200, {"ok": True, "reset": True})
             items = body.get("items") or []
             if not isinstance(items, list):
                 return self._send(400, {"error": "items must be an array"})
-            items = [it for it in items if isinstance(it, dict) and it.get("id") in ALL_SIDEBAR]
-            for i, it in enumerate(items):
-                it["position"] = i
-                it.setdefault("visible", True)
-                it.setdefault("pinned", False)
-                it.setdefault("admin_only", False)
-                it["label"] = SIDEBAR_LABELS[it["id"]]
-            if not any(it["id"] == "home" and it.get("visible") for it in items):
-                items.insert(0, {"id": "home", "label": "Program Overview", "visible": True, "pinned": True, "position": 0, "admin_only": False})
-            db.execute("INSERT OR REPLACE INTO app_settings (key, value) VALUES ('sidebar_menu_config', ?)", (json.dumps(items),))
-            db.commit(); return self._send(200, {"ok": True, "items": items})
+            normalized = _normalize_role_items(db, items, "sidebar")
+            db.execute("UPDATE role_menu_configs SET sidebar_items_json=?, updated_at=?, updated_by=? WHERE user_type='admin'", (json.dumps(normalized), datetime.now(timezone.utc).isoformat(), me["username"]))
+            db.commit(); return self._send(200, {"ok": True, "items": normalized})
         if path == "/api/status-reports/create":
             me = self._user()
             if not me: return self._send(401, {"error": "Not logged in"})
@@ -4082,6 +4137,7 @@ async function go(){const m=document.getElementById('m');m.className='';
             if "entity_id" in cols:
                 vals[cols.index("entity_id")] = entity_id
             db.execute(f"INSERT INTO projects (id, {', '.join(cols)}) VALUES (?, {', '.join('?' * len(cols))})", [pid] + vals)
+            _sync_project_entity_scope(db, pid, entity_id)
             db.commit()
             return self._send(200, {"ok": True, "id": pid})
         if path == "/api/program/projects/update":
@@ -4102,6 +4158,8 @@ async function go(){const m=document.getElementById('m');m.className='';
                 return self._send(400, {"error": "unknown entity_id"})
             if cols:
                 db.execute(f"UPDATE projects SET {', '.join(c+'=?' for c in cols)} WHERE id=?", [body.get(c) for c in cols] + [pid])
+            if "entity_id" in cols:
+                _sync_project_entity_scope(db, pid, body.get("entity_id"))
             db.commit()
             return self._send(200, {"ok": True})
         if path == "/api/program/docrepo":

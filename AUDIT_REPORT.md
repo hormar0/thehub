@@ -2,7 +2,7 @@
 
 - **Audit completed:** 2026-12-29T05:31:12.740Z
 - **Branch:** `vibe/milestone-hub-c4557a`
-- **Scope:** every `app/*.py` file and every `ui/src/**` file, plus build, dependency, test, delivery hygiene, and Android `Download/thehub` export routing
+- **Scope:** every `app/*.py` file and every `ui/src/**` file, plus build, dependency, test, delivery hygiene, Android `Download/thehub` export routing, database-driven navigation, and Roadmap layout/collision hardening
 - **Result:** **ALL IDENTIFIED CRITICAL, HIGH, MEDIUM, AND LOW FINDINGS ARE FIXED**
 - **Runtime stack:** Python 3 stdlib + SQLite; React 18 + TypeScript + Vite + Tailwind + `lucide-react`; no new runtime dependency
 
@@ -15,8 +15,8 @@
 | npm dependency audit | **PASS — 0 vulnerabilities** |
 | Python compilation | **PASS** |
 | Static UI policy rules | **7/7 PASS** |
-| Isolated live API contract suite | **250/250 PASS** |
-| Node bundle + React SSR + live HTTP UI fallback | **154/154 PASS** |
+| Isolated live API contract suite | **274/274 PASS** |
+| Node bundle + React SSR + live HTTP UI fallback | **161/161 PASS** |
 | React SSR renders at 1440×900 and 390×844 | **36/36 PASS** |
 | Isolated Termux script simulations | **7/7 PASS** |
 | Export-directory unwritable-path fallback probe | **PASS** |
@@ -84,7 +84,7 @@ Every requested file was included in the audit. “Reviewed” below means no ad
 - `app/import_files.py` — **FIXED** unused import; compilation reviewed.
 - `app/schema.py` — **FIXED** entities, roadmap defaults, labels, seed and migration findings above.
 - `app/server.py` — **FIXED** authorization, CRUD, time, roadmap, dashboard, static, secret, and migration findings above.
-- `app/test_hub.py` — **FIXED** isolated harness and expanded to 250 contract checks.
+- `app/test_hub.py` — **FIXED** isolated harness and expanded to 274 contract checks.
 
 ### Application root and state
 
@@ -249,7 +249,7 @@ The fallback:
 6. **Zero dependencies — FIXED.** All new backend, script, and frontend behavior uses the existing Python stdlib/SQLite and React/TypeScript browser APIs.
 7. **LOW — alternate script output paths and empty-crontab setup — FIXED.** `install-pack.sh` now redirects its server log through `HUB_OUT`; `backup_errors_github.sh` writes error logs and its temporary Git index under `HUB_OUT` and uses Git plumbing without a repository-local `errorlogs/` checkout; both `setup_error_backup*.sh` scripts place cron logs under `HUB_OUT`. Their empty-crontab filters now tolerate `grep` returning 1 so the initial entry is installed instead of being skipped under `set -e`.
 
-### Latest export verification evidence
+### Export verification evidence (Part 3)
 
 ```bash
 cd /workspace/github__hormar0__thehub
@@ -272,6 +272,37 @@ npm audit --audit-level=high
 - Isolated script simulations with stubbed Git/remote/upload/server/cron commands: **7/7 PASS** for updater backup + code bundles, Google Drive error bundle location/retention, installer log redirection, install-pack log redirection, both cron setup scripts (initial install + preservation), and GitHub error-backup local branch creation/update. The GitHub test verified local Git plumbing with push stubbed twice; no remote was created or contacted. No real pull, upload, cron change, or service restart occurred.
 - A separate invalid-`HUB_EXPORT_DIR` probe confirmed safe fallback and a successful write inside the fallback directory. Shell syntax, Node syntax, and `git diff --check` all pass.
 
+## PART 4 — Database-driven navigation and Roadmap collision fixes — all FIXED
+
+1. **Canonical SQLite catalogs — FIXED.** Added additive `nav_catalog` and `settings_catalog` tables with exactly 15 canonical navigation views and 10 Settings tiles in three groups. `init_db()` seeds both catalogs and full `role_menu_configs` rows for all five user types with `INSERT OR IGNORE`; restart verification confirms counts remain 15/10/5.
+2. **Runtime menu metadata — FIXED.** `GET /api/menu-config` now joins catalog metadata, role configuration, module state, permissions, and admin restrictions. Role save/reset operations update `role_menu_configs`; legacy `app_settings.sidebar_menu_config` is migrated once and removed. Sidebar and Settings rendering consume API labels, groups, subtitles, icons, ordering, and visibility rather than runtime Python/React metadata arrays.
+3. **Consultant defaults and legacy migration — FIXED.** `admin`, `program_manager`, and `consultant` receive Roadmap, App Store, and Settings by default. Consultant also receives configurable Customers, Entities, Programs, Contracts, Mapping, and Display tiles. Migration deduplicates stored entries, removes legacy `dashboard`/`list`, preserves explicit visibility/pin states, adds required new entries, and is covered by a simulated legacy-database restart test.
+4. **Single Hub navigation — FIXED.** The brand emblem navigates to `home` without a second Hub label. Exactly one Program Overview item remains, the separate bottom Settings button is removed, and both the dock and More flyout deduplicate API items by ID.
+5. **Responsive Roadmap header — FIXED.** Removed header horizontal scrolling. The wrapping header keeps the title/subtitle, compact program selector, dynamic year-range pill, `Palette (<N>)`, and one `ActionMenu` visible from mobile through desktop widths.
+6. **Dynamic, collision-free swimlanes — FIXED.** Replaced fixed track/lane offsets with interval-end row assignment and content-aware row heights. Wave height accounts for nested project and callout rows; standalone projects cannot share an overlapping interval row. Server-provided `lane_row`, `row_top`, `row_height`, `track_layout`, and `layout_height` drive both the interactive canvas and PNG/SVG export, with an equivalent frontend fallback. Empty tracks are exactly 84px and Q1–Q4 render beneath the final track.
+7. **Real entity scopes — FIXED.** Added `project_entities` and idempotent starter links for PRJ-R1 → China Plant, PRJ-R2 → Gallin Plant, PRJ-R3 → Western Europe Market, and PRJ-R4 → North America Market. Wave cards and exports display the scopes. Project create, update, clear, and confirmed entity-move paths synchronize the primary join row so stale scopes cannot remain.
+
+### Final v34.2 verification evidence
+
+```bash
+cd /workspace/github__hormar0__thehub
+PYTHONDONTWRITEBYTECODE=1 python3 app/test_hub.py
+PYTHONDONTWRITEBYTECODE=1 python3 scripts/check_ui_rules.py
+node --check scripts/test_ui_e2e.mjs
+PYTHONDONTWRITEBYTECODE=1 node scripts/test_ui_e2e.mjs
+git diff --check
+cd ui
+npm run typecheck
+npm run build
+```
+
+- API contract suite: **`TOTAL 274  FAILS 0  []`**. New checks cover all catalog/role seeds, consultant metadata and defaults, canonical menu uniqueness, legacy-key removal and migration, restart idempotency, starter entity scopes, Wave badges, combined item/bar collision detection, persisted lane rows, dynamic track metrics, empty-track height, post-edit collision freedom, and project entity-scope create/update/clear synchronization.
+- UI fallback E2E: **`TOTAL 161  PASS 161  FAILS 0`**. This includes canonical menu/metadata contracts, dynamic Roadmap metrics and JavaScript collision checks, non-scrolling header source contracts, API-driven Settings metadata, Sidebar brand/duplicate checks, **36/36 React SSR renders** at 1440×900 and 390×844, zero failed crawler requests, and zero SSR exceptions/`console.error`/`console.warn`.
+- Static UI policy: **7/7 PASS**. Node syntax and `git diff --check`: **PASS**.
+- TypeScript: **0 errors**. Vite: **0 warnings**, 1612 modules transformed. Rebuilt tracked assets: `index-CKdN7paT.js` (437.02 kB) and `index-CsKKQLrx.css` (41.95 kB).
+- No `app/milestonehub.db` live database file exists in this checkout, so the optional online-backup copy probe against a live DB was **NOT RUN**. Fresh-database, simulated legacy-migration, and same-database restart tests all passed instead; no live database was modified.
+- No headless browser is installed. Actual interactive clicking, browser `pageerror`, computed `scrollWidth`, and computed sidebar `scrollHeight` remain **NOT RUN**; the permitted Node bundle + React SSR + live HTTP fallback passed and is not represented as a real browser layout measurement.
+
 ## Final status
 
-**No known Critical, High, Medium, or Low finding remains open. All requested Android export routing is implemented, and all automated checks pass. The only unexecuted verification is the explicitly documented real-browser interaction/layout pass, for which the requested fallback was run successfully.**
+**No known Critical, High, Medium, or Low finding remains open. Android export routing, database-driven menus/Settings, single canonical navigation, dynamic collision-free Roadmap layout, and starter entity scopes are implemented. All 274 API checks, 161 UI fallback checks, 7 static policy checks, typecheck, and production build pass. The explicitly documented real-browser interaction/layout pass and unavailable live-DB copy probe were not run.**
