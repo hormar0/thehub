@@ -299,6 +299,12 @@ def init_db():
         if c not in [r[1] for r in db.execute("PRAGMA table_info(customers)")]: db.execute(ddl)
     for c, ddl in [("roadmap_track_id","ALTER TABLE projects ADD COLUMN roadmap_track_id TEXT NOT NULL DEFAULT ''"),("go_live_date","ALTER TABLE projects ADD COLUMN go_live_date TEXT NOT NULL DEFAULT ''"),("milestone_type","ALTER TABLE projects ADD COLUMN milestone_type TEXT NOT NULL DEFAULT 'go_live'"),("show_on_roadmap","ALTER TABLE projects ADD COLUMN show_on_roadmap INTEGER NOT NULL DEFAULT 1")]:
         if c not in [r[1] for r in db.execute("PRAGMA table_info(projects)")]: db.execute(ddl)
+    for t, c, ddl in [("app_modules","id","ALTER TABLE app_modules ADD COLUMN id TEXT"),("app_modules","tagline","ALTER TABLE app_modules ADD COLUMN tagline TEXT NOT NULL DEFAULT ''"),("app_modules","description","ALTER TABLE app_modules ADD COLUMN description TEXT NOT NULL DEFAULT ''"),("app_modules","category","ALTER TABLE app_modules ADD COLUMN category TEXT NOT NULL DEFAULT 'Hub Modules'"),("app_modules","icon_key","ALTER TABLE app_modules ADD COLUMN icon_key TEXT NOT NULL DEFAULT ''"),("app_modules","accent_from","ALTER TABLE app_modules ADD COLUMN accent_from TEXT NOT NULL DEFAULT '#2563EB'"),("app_modules","accent_to","ALTER TABLE app_modules ADD COLUMN accent_to TEXT NOT NULL DEFAULT '#1E40AF'"),("app_modules","featured","ALTER TABLE app_modules ADD COLUMN featured INTEGER NOT NULL DEFAULT 0"),("app_modules","availability","ALTER TABLE app_modules ADD COLUMN availability TEXT NOT NULL DEFAULT 'core'"),("app_modules","version","ALTER TABLE app_modules ADD COLUMN version TEXT NOT NULL DEFAULT '1.0.0'"),("app_modules","route_view","ALTER TABLE app_modules ADD COLUMN route_view TEXT NOT NULL DEFAULT ''"),("app_modules","highlights_json","ALTER TABLE app_modules ADD COLUMN highlights_json TEXT NOT NULL DEFAULT '[]'"),("app_modules","sort_order","ALTER TABLE app_modules ADD COLUMN sort_order INTEGER NOT NULL DEFAULT 0"),
+        ("ai_agents","slug","ALTER TABLE ai_agents ADD COLUMN slug TEXT NOT NULL DEFAULT ''"),("ai_agents","layer","ALTER TABLE ai_agents ADD COLUMN layer TEXT NOT NULL DEFAULT ''"),("ai_agents","fabric_group","ALTER TABLE ai_agents ADD COLUMN fabric_group TEXT NOT NULL DEFAULT ''"),("ai_agents","phase","ALTER TABLE ai_agents ADD COLUMN phase TEXT NOT NULL DEFAULT ''"),("ai_agents","release_tag","ALTER TABLE ai_agents ADD COLUMN release_tag TEXT NOT NULL DEFAULT ''"),("ai_agents","is_anchor","ALTER TABLE ai_agents ADD COLUMN is_anchor INTEGER NOT NULL DEFAULT 0"),("ai_agents","tagline","ALTER TABLE ai_agents ADD COLUMN tagline TEXT NOT NULL DEFAULT ''"),("ai_agents","who_for","ALTER TABLE ai_agents ADD COLUMN who_for TEXT NOT NULL DEFAULT ''"),("ai_agents","what_you_ask","ALTER TABLE ai_agents ADD COLUMN what_you_ask TEXT NOT NULL DEFAULT ''"),("ai_agents","what_you_get","ALTER TABLE ai_agents ADD COLUMN what_you_get TEXT NOT NULL DEFAULT ''"),("ai_agents","boundary_not_do","ALTER TABLE ai_agents ADD COLUMN boundary_not_do TEXT NOT NULL DEFAULT ''"),("ai_agents","preconditions","ALTER TABLE ai_agents ADD COLUMN preconditions TEXT NOT NULL DEFAULT ''"),("ai_agents","what_changes","ALTER TABLE ai_agents ADD COLUMN what_changes TEXT NOT NULL DEFAULT ''"),("ai_agents","icon_key","ALTER TABLE ai_agents ADD COLUMN icon_key TEXT NOT NULL DEFAULT ''"),("ai_agents","accent_from","ALTER TABLE ai_agents ADD COLUMN accent_from TEXT NOT NULL DEFAULT '#2563EB'"),("ai_agents","accent_to","ALTER TABLE ai_agents ADD COLUMN accent_to TEXT NOT NULL DEFAULT '#1E40AF'")]:
+        if c not in [r[1] for r in db.execute(f"PRAGMA table_info({t})")]: db.execute(ddl)
+    # retire legacy seeded agent names (remove unless user customized enabled)
+    for old in ["Status Drafter","Executive Briefing","Health Predictor","Template Guardian","SAP Best Practices","Localization Advisor","Evidence Auditor","Decision Log Keeper","Knowledge Navigator","Fit-to-Standard Navigator","Solution Design Assistant","Program Plans Navigator"]:
+        db.execute("DELETE FROM ai_agents WHERE name=? AND position=0 AND enabled=1", (old,))
     # --- v10 rework: contracts / mappings / time report links (idempotent) ---
     def _cols(t): return [r[1] for r in db.execute(f"PRAGMA table_info({t})")]
     for c, ddl in [("code","ALTER TABLE programs ADD COLUMN code TEXT"),
@@ -2183,8 +2189,14 @@ async function go(){const m=document.getElementById('m');m.className='';
                 return self._send(200, {"ok": True})
             if path == "/api/mistral/test":
                 cfg = db.execute("SELECT * FROM mistral_config WHERE id=1").fetchone()
+                dash = build_dashboard(db)
+                ctx = json.dumps({"dashboard": {k: dash[k] for k in ("today", "program_light", "counts", "attention") if k in dash}, "projects": len(dash.get("projects", []))}, ensure_ascii=False)
+                boundary = agent["boundary_not_do"] if "boundary_not_do" in agent.keys() else ""
+                pre = agent["preconditions"] if "preconditions" in agent.keys() else ""
+                system = (f"You are the '{agent['name']}' agent (Implex AI Fabric). Boundary (never do): {boundary}. Preconditions: {pre}. If evidence is insufficient, say so. Hub context: {ctx}")
                 if not cfg or not cfg["api_key"]:
-                    return self._send(400, {"error": "save an API key first"})
+                    live = f"[hub-live-engine] {agent['name']} on live Hub data: {dash.get('counts', {})}. Boundary: {boundary or 'none'}. (Connect Mistral for full LLM answers.)"
+                    return self._send(200, {"agent": agent["name"], "engine": "hub-live-engine", "reply": live})
                 try:
                     reply = _mistral_chat(cfg["api_key"], cfg["base_url"], cfg["model"], "You are a connectivity test. Reply exactly: OK", "ping")
                 except urllib.error.HTTPError as e:
@@ -2673,17 +2685,33 @@ async function go(){const m=document.getElementById('m');m.className='';
                 dup = db.execute("SELECT id FROM weekly_status_reports WHERE project_id=? AND iso_year=? AND iso_week=?", (pid, y, w)).fetchone()
                 if dup: return self._send(409, {"exists": True, "existing_id": dup["id"]})
                 prj = db.execute("SELECT * FROM projects WHERE id=?", (pid,)).fetchone()
-                lead = body.get("lead_username") or prj["pm"] or me["username"]
+                copy = body.get("copy_from_last_week", True)  # ALWAYS default ON
+                prev = db.execute("SELECT * FROM weekly_status_reports WHERE project_id=? AND (iso_year < ? OR (iso_year = ? AND iso_week < ?)) ORDER BY iso_year DESC, iso_week DESC LIMIT 1", (pid, y, y, w)).fetchone() if copy else None
+                lead = body.get("lead_username") or (prev["lead_username"] if prev else None) or prj["pm"] or me["username"]
                 u = db.execute("SELECT name FROM users WHERE username=?", (lead,)).fetchone()
                 ws = date.fromisocalendar(y, w, 1); we = date.fromisocalendar(y, w, 7)
                 rid = f"WSR-{pid}-{y}-W{w:02d}"
-                results = []
-                if body.get("copy_from_last_week"):
-                    prev = db.execute("SELECT previewed_activities_json FROM weekly_status_reports WHERE project_id=? AND iso_year=? AND iso_week=?", (pid, y, w - 1)).fetchone()
-                    if prev: results = json.loads(prev["previewed_activities_json"] or "[]")
-                db.execute("INSERT INTO weekly_status_reports (id, project_id, program_id, iso_year, iso_week, week_label, week_start, week_end, lead_username, lead_name, results_achieved_json, status, created_by, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,datetime('now'),datetime('now'))",
-                           (rid, pid, prj["program_id"], y, w, f"W{w:02d} · {y}", ws.isoformat(), we.isoformat(), lead, (u["name"] if u else lead), json.dumps(results), "draft", me["username"]))
-                db.commit(); return self._send(200, {"ok": True, "id": rid})
+                summary = prev["summary"] if prev else ""
+                overview = prev["overview_bullets_json"] if prev else "[]"
+                prev_acts = json.loads(prev["previewed_activities_json"] or "[]") if prev else []
+                prev_res = json.loads(prev["results_achieved_json"] or "[]") if prev else []
+                results = prev_acts or prev_res
+                db.execute("INSERT INTO weekly_status_reports (id, project_id, program_id, iso_year, iso_week, week_label, week_start, week_end, lead_username, lead_name, summary, overview_bullets_json, results_achieved_json, previewed_activities_json, status, created_by, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,datetime('now'),datetime('now'))",
+                           (rid, pid, prj["program_id"], y, w, f"W{w:02d} · {y}", ws.isoformat(), we.isoformat(), lead, (u["name"] if u else lead), summary, overview, json.dumps(results), json.dumps(prev_acts), "draft", me["username"]))
+                db.commit(); return self._send(200, {"ok": True, "id": rid, "copied_from": prev["id"] if prev else None})
+            if path == "/api/status-reports/copy-last-week":
+                me = self._user()
+                if not me: return self._send(401, {"error": "Not logged in"})
+                r = db.execute("SELECT * FROM weekly_status_reports WHERE id=?", (body.get("id"),)).fetchone()
+                if not r: return self._send(404, {"error": "not found"})
+                if r["status"] == "saved": return self._send(409, {"error": "saved report is locked"})
+                prev = db.execute("SELECT * FROM weekly_status_reports WHERE project_id=? AND (iso_year < ? OR (iso_year = ? AND iso_week < ?)) ORDER BY iso_year DESC, iso_week DESC LIMIT 1", (r["project_id"], r["iso_year"], r["iso_year"], r["iso_week"])).fetchone()
+                if not prev: return self._send(404, {"error": "no prior week"})
+                acts = json.loads(prev["previewed_activities_json"] or "[]")
+                res = json.loads(prev["results_achieved_json"] or "[]")
+                db.execute("UPDATE weekly_status_reports SET summary=?, overview_bullets_json=?, results_achieved_json=?, previewed_activities_json=?, lead_username=?, updated_at=datetime('now') WHERE id=?",
+                           (prev["summary"], prev["overview_bullets_json"], json.dumps(acts or res), json.dumps(acts), prev["lead_username"], r["id"]))
+                db.commit(); return self._send(200, {"ok": True, "copied_from": prev["id"]})
             if path == "/api/status-reports/update":
                 me = self._user()
                 if not me: return self._send(401, {"error": "Not logged in"})
