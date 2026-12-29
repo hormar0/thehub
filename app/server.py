@@ -304,7 +304,7 @@ def init_db():
         if c not in [r[1] for r in db.execute(f"PRAGMA table_info({t})")]: db.execute(ddl)
     # retire legacy seeded agent names (remove unless user customized enabled)
     for old in ["Status Drafter","Executive Briefing","Health Predictor","Template Guardian","SAP Best Practices","Localization Advisor","Evidence Auditor","Decision Log Keeper","Knowledge Navigator","Fit-to-Standard Navigator","Solution Design Assistant","Program Plans Navigator"]:
-        db.execute("DELETE FROM ai_agents WHERE name=? AND position=0 AND enabled=1", (old,))
+        db.execute("DELETE FROM ai_agents WHERE name=?", (old,))
     # --- v10 rework: contracts / mappings / time report links (idempotent) ---
     def _cols(t): return [r[1] for r in db.execute(f"PRAGMA table_info({t})")]
     for c, ddl in [("code","ALTER TABLE programs ADD COLUMN code TEXT"),
@@ -361,6 +361,7 @@ def init_db():
         {"id": "resources", "label": "Resources", "visible": True, "pinned": False, "position": 10, "admin_only": False},
         {"id": "readiness", "label": "Readiness", "visible": True, "pinned": False, "position": 11, "admin_only": False},
     ]),))
+    seed_appstore(db)
     # default billing keys
     for k, v in [("billing_default_currency","SEK"),("billing_pdf_max_mb","5"),("allow_shared_projects","0")]:
         db.execute("INSERT OR IGNORE INTO app_settings (key, value) VALUES (?,?)", (k, v))
@@ -574,6 +575,68 @@ def enrich_customer_from_web(name, country="", country_code=""):
 
 TRACK_SEEDS = [("Template", "#0B2249", "template_complete", 0), ("Deployment", "#E85D3F", "go_live", 1), ("Markets", "#1D63ED", "go_live", 2), ("Distribution", "#3B82C4", "go_live", 3), ("Manufacturing", "#4A5568", "go_live", 4)]
 RELEASE_SEEDS = [("L01_2026", "2026-06-30"), ("L01_2027", "2027-03-31"), ("L02_2027", "2027-10-31"), ("L01_2028", "2028-06-30"), ("L01_2029", "2029-04-30")]
+
+
+MODULES_SEED = [
+    ("status_reports", "Weekly Status Reports", "1-page executive status with live Hub RAG & PPT export", "Hub Modules", "clipboard", "#38BDF8", "#2563EB", 1, "core", 1, "1.0.0", "status_reports", '["1-page executive status","Live Hub RAG","PPT export"]', 0),
+    ("roadmap", "Program Roadmap Studio", "Multi-year Visio waves, entities, milestones & dependencies", "Hub Modules", "map", "#1E3A8A", "#2563EB", 0, "core", 1, "1.0.0", "roadmap", '["Multi-year swimlanes","Wave consolidation","Dependency arrows"]', 1),
+    ("time_reporting", "Time Reporting & Gantt", "Monthly Gantt, weekly logging & Invoice Basis", "Hub Modules", "clock", "#14B8A6", "#0F766E", 0, "core", 1, "1.0.0", "time", '["Monthly Gantt","Invoice basis send","5-stage lifecycle"]', 2),
+    ("resources", "Resource Capacity", "Skills matrix, allocation heatmap & leave", "Hub Modules", "users", "#6366F1", "#4338CA", 0, "core", 1, "1.0.0", "resources", '["Skills matrix","Capacity heatmap","Time off"]', 3),
+    ("gates_readiness", "Milestone Gates & Readiness", "Evidence-based quality gates & MRF scoring", "Hub Modules", "flag", "#0EA5E9", "#0369A1", 0, "core", 1, "1.0.0", "gates", '["Gate readiness","Evidence checks","MRF scoring"]', 4),
+    ("raid_decisions", "RAID & Decisions Ledger", "Program risks, issues, dependencies & decisions", "Hub Modules", "alert", "#F59E0B", "#D97706", 0, "core", 1, "1.0.0", "raid", '["RAID ledger","Decisions","Conditions"]', 5),
+    ("expenses", "Expenses Tracker", "Project expense capture & invoice appendix", "Hub Modules", "piggy", "#10B981", "#047857", 0, "core", 1, "1.0.0", "expenses", '["Expense capture","Invoice appendix","Receipts"]', 6),
+    ("sap_sync", "SAP PS / S/4HANA Sync", "WBS crosswalk, CATS time staging & actuals", "Integrations", "layers", "#475569", "#1E293B", 0, "available", 0, "0.9.0", "", '["WBS crosswalk","CATS staging","Actuals sync"]', 7),
+    ("invoicing", "Invoicing & Billing", "Automated T&M & milestone invoicing", "Integrations", "invoice", "#E09F87", "#B76E79", 0, "preview", 0, "0.5.0", "", '["T&M invoicing","Milestone billing","PDF packs"]', 8),
+]
+AGENTS_SEED = [
+    ("Program Pulse", "program_intelligence", "Program Intelligence", "Phase 1", "R1", 1, "Live program-health heartbeat from registers, RAID & plan.", "Program board & PMO", "Current health, trends and risks?", "One-screen health summary with live RAG drivers.", "Never decides or publishes unconfirmed status.", "Registers, RAID and plan current", "Dashboard health strip", "pulse", "#2563EB", "#1E40AF", 1),
+    ("Decision Extractor", "program_intelligence", "Program Intelligence", "Phase 1", "R2", 0, "Drafts Decision Register entries from forums.", "Decision secretary", "Any decisions in recent meetings?", "Draft register entries for review.", "Never logs unconfirmed decisions.", "Meeting transcripts available", "Decision register drafts", "pencil", "#2563EB", "#1E40AF", 1),
+    ("Meeting Minutes Agent", "program_intelligence", "Program Intelligence", "Phase 1", "R2", 0, "Uniform program minutes with decisions, actions & risks.", "Meeting chairs", "Draft minutes for this meeting", "Structured minutes doc.", "Chair edits before register feed.", "Transcript or notes", "Minutes doc", "file-text", "#2563EB", "#1E40AF", 1),
+    ("RAID Extractor", "program_intelligence", "Program Intelligence", "Phase 1", "R2", 0, "Sweeps meetings/channels for unlogged RAID items.", "PMO", "Find unlogged RAID items", "Draft RAID entries.", "Owner must accept every entry.", "Meeting/channel logs", "RAID drafts", "alert", "#2563EB", "#1E40AF", 1),
+    ("Hypercare Ticket Intelligence", "program_intelligence", "Program Intelligence", "Phase 2", "R6", 0, "Clusters hypercare tickets, spots trend defects & drafts KB articles.", "Hypercare leads", "What are ticket trends?", "Clusters + KB drafts.", "Never closes tickets.", "Ticket system feed", "Trend report + KB drafts", "lifebuoy", "#2563EB", "#1E40AF", 0),
+    ("Document Finder", "knowledge", "Knowledge Management", "Phase 1", "R1", 1, "Plain-language search across deliverable libraries with owner & status.", "Anyone in program", "Where is X?", "Ranked docs with owner & status.", "Respects permissions.", "Doc library indexed", "Search results", "search", "#0EA5E9", "#0369A1", 1),
+    ("Playbook Q&A", "knowledge", "Knowledge Management", "Phase 1", "R1", 0, "Source-cited answers from Implex playbooks.", "Delivery teams", "How do we do X per playbook?", "Cited answers.", "Never invents processes when silent.", "Playbooks published", "Cited answers", "book", "#0EA5E9", "#0369A1", 1),
+    ("Metadata Structurer", "knowledge", "Knowledge Management", "Phase 1", "R1", 0, "Applies tags, folders, naming & version metadata.", "Doc owners", "Normalize metadata for these files", "Tagged/renamed set.", "Never overwrites owner-set values.", "Naming standard", "Metadata applied", "tags", "#0EA5E9", "#0369A1", 1),
+    ("Onboarding Navigator", "knowledge", "Knowledge Management", "Phase 1", "R1", 0, "Self-serve role, workstream & week-one orientation.", "New joiners", "What should I do in week one?", "Personal onboarding path.", "Never replaces human welcome.", "Role & workstream set", "Onboarding checklist", "compass", "#0EA5E9", "#0369A1", 1),
+    ("Kit Feedback Loop", "knowledge", "Knowledge Management", "Phase 2", "R6", 0, "Mines wave tickets & defects into kit-change drafts.", "Template PM", "What should change in the kit?", "Change drafts.", "Template PM & Design Authority decide.", "Wave tickets available", "Kit change drafts", "refresh", "#0EA5E9", "#0369A1", 0),
+    ("Delivery Navigator", "delivery", "Delivery Acceleration", "Phase 1", "R3", 1, "Structured design/build drafts in program templates.", "Solution architects", "Draft design for feature X", "Template-structured draft.", "Solution Architect approves.", "Requirements logged", "Design draft", "drafting", "#6366F1", "#4338CA", 1),
+    ("Defect Triage", "delivery", "Delivery Acceleration", "Phase 1", "R3", 0, "Pre-validates, prioritizes & routes SIT/UAT/hypercare defects.", "Test leads", "Triage these defects", "Validated, prioritized queue.", "Never closes or overrules priority.", "Defect list", "Triage queue", "bug", "#6366F1", "#4338CA", 1),
+    ("Test Case Generator", "delivery", "Delivery Acceleration", "Phase 2", "R4", 0, "Drafts unit/SIT/UAT scripts tagged to requirements.", "QA engineers", "Draft tests for requirement R", "Tagged test scripts.", "Never approves scope/coverage.", "Requirements available", "Test drafts", "check-square", "#6366F1", "#4338CA", 0),
+    ("Data Quality Sentinel", "delivery", "Delivery Acceleration", "Phase 2", "R4", 0, "Profiles source data against cleansing rules before mock loads.", "Data migration leads", "Is this source data clean enough?", "Profile report + rule hits.", "Never edits source data.", "Cleansing rules defined", "DQ report", "shield", "#6366F1", "#4338CA", 0),
+    ("Cutover Command Center", "delivery", "Delivery Acceleration", "Phase 2", "R6", 0, "Live cutover board of tasks, blockers & timings.", "Cutover managers", "Cutover status right now", "Live board.", "Never makes go/no-go calls.", "Cutover plan loaded", "Cutover board", "rocket", "#6366F1", "#4338CA", 0),
+    ("Change Navigator", "change", "Change & Adoption", "Phase 2", "R5", 1, "Grounded OCM, comms & training drafts.", "Change leads", "Draft OCM plan for wave 2", "OCM draft.", "Change Lead approves/sends.", "Impact model available", "OCM draft", "users", "#A855F7", "#7C3AED", 0),
+    ("Change Impact Modeler", "change", "Change & Adoption", "Phase 2", "R5", 0, "Predicts impact per role, site & wave.", "Change analysts", "Impact of this change?", "Impact matrix.", "Never self-validates or sets strategy.", "Org & wave data", "Impact matrix", "bar-chart", "#A855F7", "#7C3AED", 0),
+    ("Training Personalization", "change", "Change & Adoption", "Phase 2", "R5", 0, "Per-person training paths from role & LMS.", "L&D", "Training path for this person", "Personal path.", "Never marks trained.", "LMS + role data", "Training path", "graduation-cap", "#A855F7", "#7C3AED", 0),
+    ("Adoption Sentiment Analyzer", "change", "Change & Adoption", "Phase 2", "R5", 0, "Surfaces process adoption friction from surveys & tickets.", "PMO", "Where is adoption friction?", "Friction report (anonymized).", "Never identifies individuals.", "Survey/ticket data", "Sentiment report", "smile", "#A855F7", "#7C3AED", 0),
+    ("Communications Drafter", "change", "Change & Adoption", "Phase 2", "R5", 0, "Drafts stakeholder-segment rollout comms.", "Comms team", "Draft rollout comms for segment X", "Comms draft.", "Never sends messages.", "Segments defined", "Comms draft", "mail", "#A855F7", "#7C3AED", 0),
+    ("Courseware Localization", "change", "Change & Adoption", "Phase 2", "R5", 0, "Country courseware variants inside boundary.", "Local L&D", "Localize course for country X", "Country variant.", "Never alters global core.", "Global core course", "Localized course", "globe", "#A855F7", "#7C3AED", 0),
+    ("Programme One Template", "template", "Template Governance", "Phase 1", "R3", 1, "Answers decided capabilities, processes, requirements & reuse.", "All delivery", "Is X in the template?", "Decided answer with source.", "Never decides new scope.", "Template current", "Template answers", "award", "#0F766E", "#115E59", 1),
+    ("SAP Best Practice Solution", "template", "Template Governance", "Phase 1", "R3", 0, "Triage business demands with ranked SAP options & business case.", "Solution architects", "Best SAP option for demand X?", "Ranked options.", "Writes NOT EVIDENCED if unproven.", "Demand documented", "Options ranking", "layers", "#0F766E", "#115E59", 1),
+    ("Localization Requirements", "template", "Template Governance", "Phase 2", "R6", 0, "Country statutory/tax/regulatory lookup.", "Local PMs", "Statutory requirements for country X", "Lookup summary.", "Never gives legal advice.", "Country selected", "Regulatory summary", "scale", "#0F766E", "#115E59", 0),
+    ("Template Governance Enforcement", "template", "Template Governance", "Phase 2", "R6", 0, "Naming, metadata, traceability & drift alerts.", "Design Authority", "Any template drift?", "Drift alerts.", "Design Authority rules.", "Template baseline set", "Drift report", "sliders", "#0F766E", "#115E59", 0),
+]
+
+def seed_appstore(db):
+    for m in MODULES_SEED:
+        mid, name, tagline, cat, icon, af, at, feat, avail, en, ver, route, hl, so = m
+        desc = tagline
+        row = db.execute("SELECT name, enabled FROM app_modules WHERE name=?", (mid,)).fetchone()
+        if row:
+            db.execute("UPDATE app_modules SET label=?, tagline=?, description=?, category=?, icon_key=?, accent_from=?, accent_to=?, featured=?, availability=?, enabled=?, version=?, route_view=?, highlights_json=?, sort_order=? WHERE name=?",
+                       (name, tagline, desc, cat, icon, af, at, feat, avail, row["enabled"], ver, route, hl, so, mid))
+        else:
+            db.execute("INSERT INTO app_modules (name, id, label, tagline, description, category, icon_key, accent_from, accent_to, featured, availability, enabled, version, route_view, highlights_json, sort_order) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                       (mid, mid, name, tagline, desc, cat, icon, af, at, feat, avail, en, ver, route, hl, so))
+    for a in AGENTS_SEED:
+        name, slug, group, phase, rel, anchor, tagline, who, ask, get, boundary, pre, changes, icon, af, at, en = a
+        row = db.execute("SELECT enabled FROM ai_agents WHERE name=?", (name,)).fetchone()
+        cols = "slug, layer, fabric_group, phase, release_tag, is_anchor, tagline, who_for, what_you_ask, what_you_get, boundary_not_do, preconditions, what_changes, icon_key, accent_from, accent_to, enabled, role, owner"
+        vals = [slug, "Implex AI Fabric", group, phase, rel, anchor, tagline, who, ask, get, boundary, pre, changes, icon, af, at, row["enabled"] if row else en, "Implex AI Fabric", "Implex"]
+        if row:
+            db.execute(f"UPDATE ai_agents SET {', '.join(c+'=?' for c in cols.split(', '))} WHERE name=?", vals + [name])
+        else:
+            db.execute(f"INSERT INTO ai_agents (name, {cols}) VALUES (?, {', '.join('?'*len(cols.split(', ')))})", [name] + vals)
+    db.commit()
 
 def prepopulate_program_roadmap(db, program_id, mode="from_existing"):
     for name, color, mt, pos in TRACK_SEEDS:
@@ -1549,6 +1612,12 @@ async function go(){const m=document.getElementById('m');m.className='';
                 return self._send(200, rows(db.execute("SELECT * FROM evidence")))
             if path == "/api/kanban/columns":
                 return self._send(200, rows(db.execute("SELECT * FROM kanban_columns ORDER BY position")))
+            if path == "/api/app-store":
+                me = self._user()
+                if not me: return self._send(401, {"error": "Not logged in"})
+                mods = rows(db.execute("SELECT * FROM app_modules ORDER BY sort_order"))
+                agents = rows(db.execute("SELECT name, slug, layer, fabric_group, phase, release_tag, is_anchor, tagline, who_for, what_you_ask, what_you_get, boundary_not_do, preconditions, what_changes, icon_key, accent_from, accent_to, enabled FROM ai_agents ORDER BY fabric_group, position, name"))
+                return self._send(200, {"modules": mods, "agents": agents, "counts": {"modules_installed": sum(1 for m in mods if m["enabled"]), "modules_total": len(mods), "agents_installed": sum(1 for a in agents if a["enabled"]), "agents_total": len(agents), "total_installed": sum(1 for m in mods if m["enabled"]) + sum(1 for a in agents if a["enabled"])}, "mistral_configured": bool(db.execute("SELECT value FROM app_settings WHERE key='mistral_api_key' AND value<>''").fetchone()), "is_admin": me["role"] == "admin"})
             if path == "/api/modules":
                 return self._send(200, rows(db.execute("SELECT * FROM app_modules ORDER BY label")))
             if path == "/api/me":
@@ -2189,6 +2258,7 @@ async function go(){const m=document.getElementById('m');m.className='';
                 return self._send(200, {"ok": True})
             if path == "/api/mistral/test":
                 cfg = db.execute("SELECT * FROM mistral_config WHERE id=1").fetchone()
+                cfg = db.execute("SELECT * FROM mistral_config WHERE id=1").fetchone()
                 dash = build_dashboard(db)
                 ctx = json.dumps({"dashboard": {k: dash[k] for k in ("today", "program_light", "counts", "attention") if k in dash}, "projects": len(dash.get("projects", []))}, ensure_ascii=False)
                 boundary = agent["boundary_not_do"] if "boundary_not_do" in agent.keys() else ""
@@ -2214,18 +2284,16 @@ async function go(){const m=document.getElementById('m');m.className='';
                 if not agent["enabled"]:
                     return self._send(400, {"error": "agent is disabled in settings"})
                 cfg = db.execute("SELECT * FROM mistral_config WHERE id=1").fetchone()
-                if not cfg or not cfg["api_key"]:
-                    return self._send(400, {"error": "connect Mistral first (☰ → Mistral)"})
                 dash = build_dashboard(db)
-                ctx = json.dumps({"dashboard": {k: dash[k] for k in ("today", "program_light", "counts", "attention")},
-                                  "next_gate": dash["next_gate"], "mrf": dash["mrf"]["score"] if dash.get("mrf") else None}, ensure_ascii=False)
-                system = (f"You are the '{agent['name']}' agent in The Hub (role: {agent['role']}; owner: {agent['owner']}). "
-                          f"Grounding contract — only use these sources: {agent['grounding']}. Accuracy gate: >= {agent['accuracy_gate']}%. "
-                          f"If the evidence is insufficient, say so instead of inventing. Hub context: {ctx}")
+                ctx = json.dumps({"dashboard": {k: dash[k] for k in ("today", "program_light", "counts", "attention") if k in dash}, "projects": len(dash.get("projects", []))}, ensure_ascii=False)
+                boundary = agent["boundary_not_do"] if "boundary_not_do" in agent.keys() else ""
+                pre = agent["preconditions"] if "preconditions" in agent.keys() else ""
+                system = (f"You are the '{agent['name']}' agent (Implex AI Fabric). Boundary (never do): {boundary}. Preconditions: {pre}. If evidence is insufficient, say so. Hub context: {ctx}")
+                if not cfg or not cfg["api_key"]:
+                    live = f"[hub-live-engine] {agent['name']} on live Hub data: {dash.get('counts', {})}. Boundary: {boundary or 'none'}. (Connect Mistral for full LLM answers.)"
+                    return self._send(200, {"ok": True, "agent": name, "engine": "hub-live-engine", "reply": live})
                 try:
                     reply = _mistral_chat(cfg["api_key"], cfg["base_url"], cfg["model"], system, prompt)
-                except urllib.error.HTTPError as e:
-                    return self._send(502, {"error": f"Mistral API {e.code}: {e.read().decode()[:200]}"})
                 except Exception as e:
                     log_error(db, "ERROR", "agents/run", e, traceback.format_exc())
                     return self._send(502, {"error": str(e)})
@@ -2377,7 +2445,26 @@ async function go(){const m=document.getElementById('m');m.className='';
                 result = import_rows(db, kind, sheets[sheet_name])
                 result["sheet"] = sheet_name
                 return self._send(200, result)
+            if path == "/api/agents/toggle":
+                me = self._user()
+                if not me: return self._send(401, {"error": "Not logged in"})
+                if me["role"] != "admin": return self._send(403, {"error": "admin only"})
+                a = db.execute("SELECT * FROM ai_agents WHERE name=? OR slug=?", (body.get("name") or body.get("slug"), body.get("slug") or body.get("name"))).fetchone()
+                if not a: return self._send(404, {"error": "agent not found"})
+                db.execute("UPDATE ai_agents SET enabled=? WHERE name=?", (1 if body.get("enabled") else 0, a["name"]))
+                db.commit(); return self._send(200, {"ok": True, "name": a["name"], "enabled": bool(body.get("enabled"))})
             if path == "/api/modules/toggle":
+                me = self._user()
+                if not me: return self._send(401, {"error": "Not logged in"})
+                if me["role"] != "admin": return self._send(403, {"error": "admin only"})
+                m = db.execute("SELECT * FROM app_modules WHERE name=? OR id=?", (body.get("id"), body.get("id"))).fetchone()
+                if not m: return self._send(404, {"error": "module not found"})
+                if (m["availability"] if "availability" in m.keys() else "core") == "preview" and body.get("enabled"): return self._send(400, {"error": "preview modules cannot be enabled yet"})
+                db.execute("UPDATE app_modules SET enabled=? WHERE name=?", (1 if body.get("enabled") else 0, m["name"]))
+                db.commit()
+                window = None
+                return self._send(200, {"ok": True, "name": m["name"], "enabled": bool(body.get("enabled"))})
+            if path == "/api/modules/toggle-OLD":
                 name = body.get("name")
                 enabled = 1 if body.get("enabled") else 0
                 mod = db.execute("SELECT name FROM app_modules WHERE name=?", (name,)).fetchone()

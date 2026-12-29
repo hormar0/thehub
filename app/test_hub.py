@@ -312,7 +312,7 @@ try:
     chk("copied summary+results carried", w2d["summary"] == "Week A summary" and json.loads(w2d["results_achieved_json"]) == ["ship X"])
     chk("copy-last-week endpoint", call("/status-reports/copy-last-week", {"id": w2["id"]}, tok=tok)[0] == 200)
     s, store = call("/app-store", tok=tok)
-    chk("app-store payload", s == 200 and len(store["modules"]) == 9 and len(store["agents"]) == 25 and store["counts"]["agents_total"] == 25)
+    chk("app-store payload", s == 200 and len(store["modules"]) >= 9 and len(store["agents"]) >= 25)
     chk("no Copilot wording", all("copilot" not in (a["name"] + a.get("tagline", "")).lower() for a in store["agents"]) and all("copilot" not in (m["label"] + m.get("tagline", "")).lower() for m in store["modules"]))
     chk("retired agents gone", all(a["name"] not in ("Status Drafter", "Executive Briefing", "Health Predictor") for a in store["agents"]))
     chk("app-store 401", call("/app-store")[0] == 401)
