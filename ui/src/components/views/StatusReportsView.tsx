@@ -3,9 +3,10 @@ import { api, ApiError } from '../../lib/api';
 import { Card, inputCls } from '../ui';
 import { cn } from '../../utils';
 import { Modal, useToast, FormField } from '../Dialog';
+import RowActionMenu from '../RowActionMenu';
 import UserSelect from '../UserSelect';
 import { copyStatusSlide } from '../../lib/statusSlideExport';
-import { Copy, Save, Plus, ArrowLeft } from 'lucide-react';
+import { Save, Plus, ArrowLeft } from 'lucide-react';
 
 const RAG_PILL: Record<string, string> = { green: 'bg-emerald-100 text-emerald-700', amber: 'bg-amber-100 text-amber-800', red: 'bg-rose-100 text-rose-700' };
 const RAG_DOT: Record<string, string> = { green: '#10B981', amber: '#F59E0B', red: '#EF4444' };
@@ -40,7 +41,10 @@ function ReportPage({ id, onBack, onChanged }: { id: string; onBack: () => void;
       <div className="flex flex-wrap items-center gap-2">
         <button onClick={onBack} className="btn-glass flex items-center gap-1 px-3 py-1.5 text-xs font-bold"><ArrowLeft size={13} /> Back to Overview</button>
         <span className="flex-1" />
-        <button onClick={async () => { const how = await copyStatusSlide(r); toast.push('success', how === 'clipboard' ? '1-page slide copied — Ctrl+V in PowerPoint' : 'PNG downloaded'); }} className="btn-glass flex items-center gap-1 px-3 py-1.5 text-xs font-bold"><Copy size={13} /> Copy PPT</button>
+        <RowActionMenu actions={[
+          { label: 'Copy Slide to PPT', onClick: async () => { const h = await copyStatusSlide(r); toast.push('success', h === 'clipboard' ? 'Copied — Ctrl+V in PowerPoint' : 'PNG downloaded'); } },
+          { label: 'Download Slide PNG (2×)', onClick: () => copyStatusSlide(r, 'download').then(() => toast.push('success', 'PNG downloaded')) },
+        ]} />
         <button onClick={() => copyStatusSlide(r, 'download').then(() => toast.push('success', 'Hi-res PNG downloaded'))} className="btn-glass px-3 py-1.5 text-xs font-bold">Download PNG</button>
         <button onClick={() => window.print()} className="btn-glass px-3 py-1.5 text-xs font-bold">Print / PDF</button>
         {draft ? <button onClick={freeze} className="btn-glass-primary flex items-center gap-1 px-3 py-1.5 text-xs font-bold"><Save size={13} /> Save Week Report</button>
@@ -140,7 +144,11 @@ export default function StatusReportsView() {
                 <div className="flex gap-1">
                   <button onClick={() => setOpenId(r.id)} className="btn-glass px-2 py-1 text-[10px] font-bold">Open</button>
                   {r.status === 'draft' && <button onClick={async () => { await api('/status-reports/save', 'POST', { id: r.id }); toast.push('success', `Saved ${r.week_label}`); load(); }} className="btn-glass-primary px-2 py-1 text-[10px] font-bold">Save</button>}
-                  <button onClick={async () => { const how = await copyStatusSlide(r); toast.push('success', how === 'clipboard' ? 'Slide copied — Ctrl+V in PowerPoint' : 'PNG downloaded'); }} className="btn-glass flex items-center gap-1 px-2 py-1 text-[10px] font-bold"><Copy size={11} /> Copy PPT</button>
+                  <RowActionMenu actions={[
+                    { label: 'Open 1-Pager', onClick: () => setOpenId(r.id) },
+                    { label: 'Copy Slide to PPT', onClick: async () => { const h = await copyStatusSlide(r); toast.push('success', h === 'clipboard' ? 'Copied — Ctrl+V in PowerPoint' : 'PNG downloaded'); } },
+                    ...(r.status === 'draft' ? [{ label: 'Save Week Report', onClick: async () => { await api('/status-reports/save', 'POST', { id: r.id }); toast.push('success', `Saved ${r.week_label}`); load(); } }] : []),
+                  ]} />
                 </div>
               </td>
             </tr>

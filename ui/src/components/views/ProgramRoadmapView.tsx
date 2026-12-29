@@ -4,7 +4,8 @@ import { Card, inputCls } from '../ui';
 import { cn } from '../../utils';
 import { Modal, ConfirmDialog, FormField, useToast } from '../Dialog';
 import { copyRoadmapSlide } from '../../lib/roadmapSlideExport';
-import { Copy, Plus, Sparkles, Link2 } from 'lucide-react';
+import RowActionMenu from '../RowActionMenu';
+import { Plus, Sparkles, Link2 } from 'lucide-react';
 import { useHub } from '../../store/HubContext';
 
 const RAG_DOT: Record<string, string> = { green: '#10B981', amber: '#F59E0B', red: '#EF4444' };
@@ -48,7 +49,10 @@ export default function ProgramRoadmapView() {
           <button onClick={() => setViewMode('projects')} className={cn('rounded-full px-3 py-1.5', viewMode === 'projects' && 'bg-navy text-white')}>Individual Projects</button>
         </div>
         <button onClick={() => setPrepop(true)} className="btn-glass flex items-center gap-1 px-3 py-1.5 text-xs font-bold"><Sparkles size={13} /> Auto-Populate</button>
-        <button onClick={async () => { const h = await copyRoadmapSlide(d); toast.push('success', h === 'clipboard' ? 'Roadmap copied — Ctrl+V in PowerPoint' : 'PNG downloaded'); }} className="btn-glass flex items-center gap-1 px-3 py-1.5 text-xs font-bold"><Copy size={13} /> Copy PPT</button>
+        <RowActionMenu actions={[
+          { label: 'Copy Slide to PPT', onClick: async () => { const h = await copyRoadmapSlide(d); toast.push('success', h === 'clipboard' ? 'Roadmap copied — Ctrl+V in PowerPoint' : 'PNG downloaded'); } },
+          { label: 'Download Roadmap PNG (2×)', onClick: () => copyRoadmapSlide(d, 'download').then(() => toast.push('success', 'PNG downloaded')) },
+        ]} />
         <button onClick={() => setWaveModal(true)} className="btn-glass-primary flex items-center gap-1 px-3 py-1.5 text-xs font-bold"><Plus size={13} /> Consolidate Wave</button>
       </div>
       <div className="grid gap-3 lg:grid-cols-[228px_1fr]">
