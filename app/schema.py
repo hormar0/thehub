@@ -136,6 +136,21 @@ CREATE TABLE IF NOT EXISTS customers (
     created_at TEXT, updated_at TEXT
 );
 
+CREATE TABLE IF NOT EXISTS entities (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL UNIQUE,
+    code TEXT NOT NULL DEFAULT '',
+    legal_name TEXT NOT NULL DEFAULT '',
+    country TEXT NOT NULL DEFAULT '',
+    city TEXT NOT NULL DEFAULT '',
+    parent_id TEXT REFERENCES entities(id) ON DELETE SET NULL,
+    lead_username TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active','archived')),
+    notes TEXT NOT NULL DEFAULT '',
+    created_at TEXT,
+    updated_at TEXT
+);
+
 CREATE TABLE IF NOT EXISTS contracts (
     id TEXT PRIMARY KEY,
     name TEXT NOT NULL,
@@ -203,7 +218,8 @@ CREATE TABLE IF NOT EXISTS projects (
     time_kpi TEXT NOT NULL DEFAULT 'green',
     pm TEXT NOT NULL DEFAULT '',
     trend TEXT NOT NULL DEFAULT 'stable',
-    program_id TEXT NOT NULL DEFAULT 'PRG-01'
+    program_id TEXT NOT NULL DEFAULT 'PRG-01',
+    entity_id TEXT REFERENCES entities(id) ON DELETE SET NULL
 );
 
 CREATE TABLE IF NOT EXISTS program_settings (
@@ -362,7 +378,7 @@ CREATE INDEX IF NOT EXISTS idx_rwp ON roadmap_wave_projects(program_id, project_
 
 CREATE TABLE IF NOT EXISTS roadmap_settings (
     program_id TEXT PRIMARY KEY REFERENCES programs(id) ON DELETE CASCADE,
-    start_year INTEGER NOT NULL DEFAULT 2025,
+    start_year INTEGER NOT NULL DEFAULT (CAST(strftime('%Y', 'now') AS INTEGER)),
     length_years INTEGER NOT NULL DEFAULT 5 CHECK (length_years BETWEEN 1 AND 12),
     snap_unit TEXT NOT NULL DEFAULT 'month' CHECK (snap_unit IN ('month','quarter')),
     updated_at TEXT
@@ -742,10 +758,10 @@ def seed(db: sqlite3.Connection):
         ("kanban", "Kanban", 1),
         ("timereport", "Time Reporting", 1),
         ("agents", "AI Agents", 1),
-        ("invoicing", "Invoicing (placeholder)", 0),
-        ("bookkeeping", "Bookkeeping integration (placeholder)", 0),
-        ("projaccounting", "Project accounting (placeholder)", 0),
-        ("consolidation", "Consolidation (placeholder)", 0),
+        ("invoicing", "Invoicing (preview)", 0),
+        ("bookkeeping", "Bookkeeping integration (available)", 0),
+        ("projaccounting", "Project accounting (available)", 0),
+        ("consolidation", "Consolidation (available)", 0),
         ("allocation", "Resource allocation grid", 1),
     ])
 

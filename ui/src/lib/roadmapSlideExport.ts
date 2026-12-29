@@ -1,44 +1,105 @@
 import { copyPngToClipboard, downloadBlob, todaySlug } from './chartExport';
-function esc(s: any) { return String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;'); }
-export function roadmapToSvg(d: any): string {
-  const W = 1920, H = 1080, left = 160, top = 90, trackH = 170, yearW = (W - left - 40) / 5;
-  const years = [2025, 2026, 2027, 2028, 2029];
-  const x = (date: string) => {
-    if (!date) return left;
-    const y = +date.slice(0, 4), m = +date.slice(5, 7);
-    return left + ((y - 2025) + (m - 1) / 12) * yearW;
-  };
-  const ragDot = (r: string) => r === 'red' ? '#EF4444' : r === 'amber' ? '#F59E0B' : '#10B981';
-  let s = `<svg xmlns="http://www.w3.org/2000/svg" width="${W}" height="${H}" viewBox="0 0 ${W} ${H}"><rect width="${W}" height="${H}" fill="#fff"/>`;
-  years.forEach((y, i) => { s += `<rect x="${left + i * yearW}" y="40" width="${yearW}" height="40" fill="#0B2249"/><text x="${left + i * yearW + yearW / 2}" y="67" text-anchor="middle" font-size="20" font-weight="bold" fill="#fff" font-family="Inter,Arial">${y}</text>`; });
-  (d.releases || []).forEach((r: any) => { const rx = x(r.release_date); s += `<line x1="${rx}" y1="80" x2="${rx}" y2="${H - 60}" stroke="#94a3b8" stroke-dasharray="5 5"/><text x="${rx}" y="36" text-anchor="middle" font-size="13" font-weight="bold" fill="#475569" font-family="Inter,Arial">${esc(r.code)}</text>`; });
-  const todayX = x(new Date().toISOString().slice(0, 10));
-  s += `<line x1="${todayX}" y1="80" x2="${todayX}" y2="${H - 60}" stroke="#F43F5E" stroke-width="2.5" stroke-dasharray="2 4"/><text x="${todayX}" y="${H - 40}" text-anchor="middle" font-size="13" font-weight="bold" fill="#F43F5E" font-family="Inter,Arial">Today</text>`;
-  (d.tracks || []).forEach((t: any, ti: number) => {
-    const y = top + ti * trackH;
-    s += `<rect x="0" y="${y}" width="${left}" height="${trackH - 10}" fill="${t.color}"/><text x="${left / 2}" y="${y + trackH / 2}" text-anchor="middle" font-size="17" font-weight="bold" fill="#fff" font-family="Inter,Arial">${esc(t.name)}</text>`;
-    (d.bars || []).filter((b: any) => b.track_id === t.id).forEach((b: any) => {
-      const by = y + 24 + (b.lane_row || 0) * 42;
-      const bx = x(b.start_date), bw = Math.max(x(b.end_date) - bx, 60);
-      s += `<rect x="${bx}" y="${by}" width="${bw}" height="30" rx="15" fill="${t.color}"/>`;
-      s += `<circle cx="${bx + 14}" cy="${by + 15}" r="5" fill="${ragDot(b.calculated_rag)}"/>`;
-      s += `<text x="${bx + 26}" y="${by + 20}" font-size="13" font-weight="bold" fill="#fff" font-family="Inter,Arial">${esc(b.title)}${b.kind === 'wave' ? ` (${b.projects.length})` : ''}</text>`;
-      const dcol = b.milestone_type === 'template_complete' ? '#0B2249' : '#E85D3F';
-      s += `<rect x="${bx + bw - 8}" y="${by + 8}" width="14" height="14" fill="${dcol}" transform="rotate(45 ${bx + bw - 1} ${by + 15})"/>`;
-      (b.callout_items || []).slice(0, 5).forEach((c: string, ci: number) => { s += `<text x="${bx + 6}" y="${by + 48 + ci * 16}" font-size="11" fill="#475569" font-family="Inter,Arial">• ${esc(c)}</text>`; });
+import { createRoadmapLayout, orthogonalDependencyPath } from './roadmapLayout';
+
+function esc(value: unknown) {
+  return String(value ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+}
+
+function exportLayout(data: any) {
+  const length = Math.max(1, Number(data.settings?.length_years) || 5);
+  const layout = createRoadmapLayout(data, (1920 - 160 - 40) / length, 160);
+  const offset = 40;
+  return { layout, offset, width: 1920, height: layout.height + offset + 20 };
+}
+
+export function roadmapExportSize(data: any) {
+  const { width, height } = exportLayout(data);
+  return { width, height };
+}
+
+export function roadmapToSvg(data: any): string {
+  const { layout, offset, width, height } = exportLayout(data);
+  const rows = Object.values(layout.rowsByTrack).flat();
+  let svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}"><rect width="${width}" height="${height}" fill="#FFFFFF"/><defs><marker id="export-arrow" markerWidth="8" markerHeight="8" refX="7" orient="auto"><path d="M0,0 L8,4 L0,8 z" fill="#2563EB"/></marker><marker id="export-arrow-violation" markerWidth="8" markerHeight="8" refX="7" orient="auto"><path d="M0,0 L8,4 L0,8 z" fill="#E85D3F"/></marker></defs>`;
+  svg += `<rect x="0" y="${offset}" width="${width}" height="${layout.axisHeight}" fill="#0B2249"/>`;
+  layout.years.forEach((year, index) => {
+    const x = layout.left + index * layout.yearWidth;
+    svg += `<rect x="${x}" y="${offset}" width="${layout.yearWidth}" height="${layout.axisHeight}" fill="#0B2249" stroke="#FFFFFF" stroke-opacity="0.2"/><text x="${x + layout.yearWidth / 2}" y="${offset + 24}" text-anchor="middle" font-size="18" font-weight="bold" fill="#FFFFFF" font-family="Inter,Arial">${year}</text>`;
+  });
+  (data.tracks || []).forEach((track: any, trackIndex: number) => {
+    const y = offset + layout.axisHeight + trackIndex * layout.trackHeight;
+    svg += `<rect x="0" y="${y}" width="${layout.left}" height="${layout.trackHeight - 8}" fill="${track.color}"/><text x="${layout.left / 2}" y="${y + layout.trackHeight / 2}" text-anchor="middle" font-size="16" font-weight="bold" fill="#FFFFFF" font-family="Inter,Arial">${esc(track.name)}</text><line x1="0" y1="${y + layout.trackHeight - 8}" x2="${width}" y2="${y + layout.trackHeight - 8}" stroke="#E2E8F0"/>`;
+    (layout.rowsByTrack[track.id] || []).forEach(row => {
+      const x = layout.x(row.start_date);
+      const rowY = y + 12 + (layout.laneById.get(row.id) || 0) * 72;
+      const rowWidth = Math.max(80, layout.x(row.end_date) - x);
+      if (row.kind === 'wave') {
+        const waveWidth = Math.max(190, rowWidth);
+        svg += `<rect x="${x}" y="${rowY}" width="${waveWidth}" height="64" rx="10" fill="#EFF6FF" stroke="#2563EB" stroke-dasharray="5 3"/><rect x="${x + 4}" y="${rowY + 4}" width="${waveWidth - 8}" height="20" rx="5" fill="#0B2249"/><text x="${x + 10}" y="${rowY + 18}" font-size="11" font-weight="bold" fill="#FFFFFF" font-family="Inter,Arial">${esc(row.title)} (${row.projects.length})</text>`;
+        row.projects.slice(0, 2).forEach((project, index) => {
+          svg += `<text x="${x + 8}" y="${rowY + 36 + index * 14}" font-size="9" fill="#28374F" font-family="Inter,Arial">${esc(project.id)} · ${esc(project.name)} · ${esc(project.entity_name || 'No entity scope')}</text>`;
+        });
+      } else if (row.kind === 'milestone' || row.kind === 'go_live') {
+        const color = row.kind === 'go_live' ? '#E85D3F' : '#0B2249';
+        svg += `<path d="M${x},${rowY - 7} L${x + 7},${rowY} L${x},${rowY + 7} L${x - 7},${rowY} Z" fill="${color}"/><text x="${x + 12}" y="${rowY + 4}" font-size="11" font-weight="bold" fill="#475569" font-family="Inter,Arial">${esc(row.title)}</text>`;
+      } else {
+        svg += `<rect x="${x}" y="${rowY}" width="${rowWidth}" height="30" rx="15" fill="${track.color}"/><circle cx="${x + 14}" cy="${rowY + 15}" r="4" fill="#FFFFFF"/><text x="${x + 24}" y="${rowY + 20}" font-size="12" font-weight="bold" fill="#FFFFFF" font-family="Inter,Arial">${esc(row.title)}</text>`;
+      }
     });
   });
-  s += `</svg>`;
-  return s;
-}
-export async function copyRoadmapSlide(d: any, mode: 'clipboard' | 'download' = 'clipboard') {
-  const img = new Image();
-  const blob = await new Promise<Blob>((res, rej) => {
-    img.onload = () => { const c = document.createElement('canvas'); c.width = 3840; c.height = 2160; const ctx = c.getContext('2d')!; ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, c.width, c.height); ctx.drawImage(img, 0, 0, c.width, c.height); c.toBlob(b => b ? res(b) : rej(new Error('x')), 'image/png'); };
-    img.onerror = rej;
-    img.src = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(roadmapToSvg(d));
+  (data.dependencies || []).forEach((dependency: any) => {
+    const source = rows.find(row => row.id === dependency.source_item_id);
+    const target = rows.find(row => row.id === dependency.target_item_id);
+    if (!source || !target) return;
+    const sourceTrack = (data.tracks || []).findIndex((track: any) => track.id === source.track_id);
+    const targetTrack = (data.tracks || []).findIndex((track: any) => track.id === target.track_id);
+    if (sourceTrack < 0 || targetTrack < 0) return;
+    const sourceY = offset + layout.axisHeight + sourceTrack * layout.trackHeight + 30 + (layout.laneById.get(source.id) || 0) * 72;
+    const targetY = offset + layout.axisHeight + targetTrack * layout.trackHeight + 30 + (layout.laneById.get(target.id) || 0) * 72;
+    const violation = Boolean(dependency.is_violation);
+    svg += `<path d="${orthogonalDependencyPath(layout.x(source.end_date), sourceY, layout.x(target.start_date), targetY)}" fill="none" stroke="${violation ? '#E85D3F' : '#2563EB'}" stroke-width="2" ${violation ? 'stroke-dasharray="6 4"' : ''} marker-end="url(#${violation ? 'export-arrow-violation' : 'export-arrow'})"/>`;
   });
-  const slug = `roadmap-${d.program_id}-${todaySlug()}`;
-  if (mode === 'download') { downloadBlob(blob, slug + '.png'); return 'download'; }
+  const quarterY = offset + layout.axisHeight + (data.tracks || []).length * layout.trackHeight;
+  layout.years.forEach(year => {
+    [1, 2, 3, 4].forEach(quarter => {
+      const index = layout.years.indexOf(year) * 4 + quarter - 1;
+      const x = layout.left + index * (layout.yearWidth / 4);
+      svg += `<rect x="${x}" y="${quarterY}" width="${layout.yearWidth / 4}" height="${layout.quarterHeight}" fill="#F8FAFC" stroke="#E2E8F0"/><text x="${x + layout.yearWidth / 8}" y="${quarterY + 19}" text-anchor="middle" font-size="11" font-weight="bold" fill="#64748B" font-family="Inter,Arial">Q${quarter}</text>`;
+    });
+  });
+  return svg + '</svg>';
+}
+
+export async function copyRoadmapSlide(data: any, mode: 'clipboard' | 'download' = 'clipboard') {
+  const svg = roadmapToSvg(data);
+  const size = roadmapExportSize(data);
+  const image = new Image();
+  const blob = await new Promise<Blob>((resolve, reject) => {
+    image.onload = () => {
+      const canvas = document.createElement('canvas');
+      canvas.width = size.width * 2;
+      canvas.height = size.height * 2;
+      const context = canvas.getContext('2d');
+      if (!context) {
+        reject(new Error('Canvas is not available'));
+        return;
+      }
+      context.fillStyle = '#FFFFFF';
+      context.fillRect(0, 0, canvas.width, canvas.height);
+      context.drawImage(image, 0, 0, canvas.width, canvas.height);
+      canvas.toBlob(result => result ? resolve(result) : reject(new Error('PNG export failed')), 'image/png');
+    };
+    image.onerror = () => reject(new Error('Roadmap rendering failed'));
+    image.src = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(svg);
+  });
+  const slug = `roadmap-${data.program_id}-${layoutYear(data.settings?.start_year)}-${todaySlug()}`;
+  if (mode === 'download') {
+    downloadBlob(blob, slug + '.png');
+    return 'download';
+  }
   return copyPngToClipboard(blob, slug + '.png');
+}
+
+function layoutYear(value: unknown) {
+  return Number(value) || new Date().getFullYear();
 }

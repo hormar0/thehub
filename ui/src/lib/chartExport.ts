@@ -1,63 +1,73 @@
-// Zero-dependency chart export: SVG -> 2x PNG via canvas, clipboard write with download fallback.
-export async function svgToPngBlob(svgEl: SVGSVGElement, opts: { title?: string; subtitle?: string; background?: string; scale?: number } = {}): Promise<Blob> {
-  const scale = opts.scale ?? 2;
-  const clone = svgEl.cloneNode(true) as SVGSVGElement;
-  const vb = svgEl.viewBox.baseVal;
-  const w = vb.width || svgEl.clientWidth || 800;
-  const h = vb.height || svgEl.clientHeight || 400;
-  const header = (opts.title || opts.subtitle) ? 64 : 0;
-  clone.setAttribute('width', String(w));
-  clone.setAttribute('height', String(h));
+export async function svgToPngBlob(svgElement: SVGSVGElement, options: { title?: string; subtitle?: string; background?: string; scale?: number } = {}): Promise<Blob> {
+  const scale = options.scale ?? 2;
+  const clone = svgElement.cloneNode(true) as SVGSVGElement;
+  const viewBox = svgElement.viewBox.baseVal;
+  const width = viewBox.width || svgElement.clientWidth || 800;
+  const height = viewBox.height || svgElement.clientHeight || 400;
+  const header = options.title || options.subtitle ? 64 : 0;
+  clone.setAttribute('width', String(width));
+  clone.setAttribute('height', String(height));
   clone.setAttribute('xmlns', 'http://www.w3.org/2000/svg');
-  const bg = opts.background ?? '#FFFFFF';
+  const background = options.background ?? '#FFFFFF';
   const parts: string[] = [];
   if (header) {
-    parts.push(`<rect width="${w}" height="${h + header}" fill="${bg}"/>`);
-    if (opts.title) parts.push(`<text x="24" y="38" font-family="Arial, sans-serif" font-size="22" font-weight="bold" fill="#0F1E3A">${esc(opts.title)}</text>`);
-    if (opts.subtitle) parts.push(`<text x="24" y="58" font-family="Arial, sans-serif" font-size="12" fill="#64748B">${esc(opts.subtitle)}</text>`);
+    parts.push(`<rect width="${width}" height="${height + header}" fill="${background}"/>`);
+    if (options.title) parts.push(`<text x="24" y="38" font-family="Arial, sans-serif" font-size="22" font-weight="bold" fill="#0F1E3A">${esc(options.title)}</text>`);
+    if (options.subtitle) parts.push(`<text x="24" y="58" font-family="Arial, sans-serif" font-size="12" fill="#64748B">${esc(options.subtitle)}</text>`);
     parts.push(`<g transform="translate(0,${header})">${new XMLSerializer().serializeToString(clone)}</g>`);
   } else {
-    parts.push(`<rect width="${w}" height="${h}" fill="${bg}"/>${new XMLSerializer().serializeToString(clone)}`);
+    parts.push(`<rect width="${width}" height="${height}" fill="${background}"/>${new XMLSerializer().serializeToString(clone)}`);
   }
-  const svgStr = `<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${h + header}">${parts.join('')}</svg>`;
-  const img = new Image();
-  const blob = await new Promise<Blob>((res, rej) => {
-    img.onload = () => {
-      const c = document.createElement('canvas');
-      c.width = w * scale; c.height = (h + header) * scale;
-      const ctx = c.getContext('2d')!;
-      if (bg !== 'transparent') { ctx.fillStyle = bg; ctx.fillRect(0, 0, c.width, c.height); }
-      ctx.drawImage(img, 0, 0, c.width, c.height);
-      c.toBlob(b => b ? res(b) : rej(new Error('canvas failed')), 'image/png');
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height + header}">${parts.join('')}</svg>`;
+  const image = new Image();
+  return new Promise<Blob>((resolve, reject) => {
+    image.onload = () => {
+      const canvas = document.createElement('canvas');
+      canvas.width = width * scale;
+      canvas.height = (height + header) * scale;
+      const context = canvas.getContext('2d');
+      if (!context) {
+        reject(new Error('Canvas is not available'));
+        return;
+      }
+      if (background !== 'transparent') {
+        context.fillStyle = background;
+        context.fillRect(0, 0, canvas.width, canvas.height);
+      }
+      context.drawImage(image, 0, 0, canvas.width, canvas.height);
+      canvas.toBlob(blob => blob ? resolve(blob) : reject(new Error('PNG export failed')), 'image/png');
     };
-    img.onerror = rej;
-    img.src = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(svgStr);
+    image.onerror = () => reject(new Error('Chart rendering failed'));
+    image.src = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(svg);
   });
-  return blob;
 }
-function esc(s: string) { return s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;'); }
+
+function esc(value: unknown) {
+  return String(value ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+}
+
+function saveBlob(blob: Blob, filename: string) {
+  const link = document.createElement('a');
+  const url = URL.createObjectURL(blob);
+  link.href = url;
+  link.download = filename;
+  link.click();
+  window.setTimeout(() => URL.revokeObjectURL(url), 4000);
+}
 
 export async function copyPngToClipboard(blob: Blob, filename: string): Promise<'clipboard' | 'download'> {
   try {
-    if (navigator.clipboard && (window as any).ClipboardItem) {
-      await navigator.clipboard.write([new (window as any).ClipboardItem({ 'image/png': blob })]);
-      return 'clipboard';
-    }
-    throw new Error('no clipboard');
+    if (!navigator.clipboard || !(window as any).ClipboardItem) throw new Error('Clipboard unavailable');
+    await navigator.clipboard.write([new (window as any).ClipboardItem({ 'image/png': blob })]);
+    return 'clipboard';
   } catch {
-    const a = document.createElement('a');
-    a.href = URL.createObjectURL(blob);
-    a.download = filename;
-    a.click();
-    setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+    saveBlob(blob, filename);
     return 'download';
   }
 }
+
 export function downloadBlob(blob: Blob, filename: string) {
-  const a = document.createElement('a');
-  a.href = URL.createObjectURL(blob);
-  a.download = filename;
-  a.click();
-  setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+  saveBlob(blob, filename);
 }
+
 export const todaySlug = () => new Date().toISOString().slice(0, 10);

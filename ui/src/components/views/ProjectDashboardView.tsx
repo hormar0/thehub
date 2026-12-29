@@ -1,6 +1,6 @@
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { api } from '../../lib/api';
-import { Card, inputCls } from '../ui';
+import { Card, EmptyState, ErrorState, LoadingState, inputCls } from '../ui';
 import { cn } from '../../utils';
 import { useHub } from '../../store/HubContext';
 import { Modal, FormField, useToast } from '../Dialog';
@@ -21,18 +21,39 @@ export default function ProjectDashboardView({ projectId }: { projectId: string 
   const [edit, setEdit] = useState<any>({});
   const [newDel, setNewDel] = useState({ title: '', owner: '', due_date: '', gate_id: '' });
   const chartRef = useRef<SVGSVGElement>(null);
-  const load = () => { if (projectId) api<any>('/projects/' + projectId + '/dashboard').then(setD).catch(() => {}); };
-  useEffect(load, [projectId]);
-  if (!d) return <div className="text-sm text-slate-400">Loading project…</div>;
+  const [error, setError] = useState('');
+  const load = useCallback(() => {
+    if (!projectId) return;
+    api<any>('/projects/' + projectId + '/dashboard').then(result => { setD(result); setError(''); }).catch(reason => setError(String(reason)));
+  }, [projectId]);
+  useEffect(() => { setD(null); load(); }, [load]);
+  if (!projectId) return <EmptyState>No project selected.</EmptyState>;
+  if (!d) return error ? <ErrorState message={error} /> : <LoadingState label="Loading project…" />;
   const p = d.project, k = d.kpis;
   const ragLabel = d.calculated_rag === 'red' ? 'DELAYED' : d.calculated_rag === 'amber' ? 'AT RISK' : 'ON TRACK';
-  const saveProject = async () => { await api('/program/projects/update', 'POST', { id: p.id, ...edit }); setEditOpen(false); toast.push('success', 'Project saved ✓'); load(); };
-  const addDel = async () => { await api('/deliverables/add', 'POST', { ...newDel, project_id: p.id }); setDelOpen(false); toast.push('success', 'Deliverable added ✓'); load(); };
+  const saveProject = async () => {
+    try {
+      await api('/program/projects/update', 'POST', { id: p.id, ...edit });
+      setEditOpen(false);
+      toast.push('success', 'Project saved');
+      load();
+    } catch (reason) { toast.push('error', String(reason)); }
+  };
+  const addDel = async () => {
+    try {
+      await api('/deliverables/add', 'POST', { ...newDel, project_id: p.id });
+      setDelOpen(false);
+      setNewDel({ title: '', owner: '', due_date: '', gate_id: '' });
+      toast.push('success', 'Deliverable added');
+      load();
+    } catch (reason) { toast.push('error', String(reason)); }
+  };
   return (
-    <div className="space-y-4">
+    <div className="min-w-0 space-y-4">
+      {error && <ErrorState message={error} />}
       <Card className="p-4">
         <div className="flex flex-wrap items-center gap-2">
-          <button onClick={() => dispatch({ type: 'backFromProject' })} className="btn-glass flex items-center gap-1 px-3 py-1.5 text-xs font-bold"><ArrowLeft size={13} /> Back</button>
+          <button type="button" onClick={() => dispatch({ type: 'backFromProject' })} className="btn-glass flex items-center gap-1 px-3 py-1.5 text-xs font-bold"><ArrowLeft size={13} /> Back</button>
           <div className="text-[11px] text-slate-500">Program Overview › {d.program?.name || '—'} › <b className="text-navy">{p.name}</b></div>
           <span className="flex-1" />
           <RowActionMenu actions={[
@@ -77,7 +98,7 @@ export default function ProjectDashboardView({ projectId }: { projectId: string 
         </Card>
       </div>
       <Card className="overflow-x-auto p-0">
-        <div className="flex items-center border-b border-slate-200 px-4 py-2"><div className="text-sm font-bold text-navy">Deliverables ({d.deliverables.length})</div><span className="flex-1" /><button onClick={() => setDelOpen(true)} className="btn-glass-primary flex items-center gap-1 px-3 py-1.5 text-[11px] font-bold"><Plus size={12} /> New Deliverable</button></div>
+        <div className="flex items-center border-b border-slate-200 px-4 py-2"><div className="text-sm font-bold text-navy">Deliverables ({d.deliverables.length})</div><span className="flex-1" /><span className="text-[10px] text-slate-500">Use the row menu above to add a deliverable</span></div>
         <table className="w-full min-w-[760px] text-xs">
           <thead><tr className="border-b border-slate-200 text-left text-[10px] uppercase text-slate-400">{['ID', 'Deliverable', 'Owner', 'Gate', 'Due', 'State', 'Evidence'].map(h => <th key={h} className="px-3 py-2">{h}</th>)}</tr></thead>
           <tbody>{d.deliverables.map((x: any) => (
@@ -86,19 +107,21 @@ export default function ProjectDashboardView({ projectId }: { projectId: string 
         </table>
       </Card>
       {editOpen && (
-        <Modal wide title={`Edit ${p.id}`} onClose={() => setEditOpen(false)} footer={<><button onClick={() => setEditOpen(false)} className="rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-semibold text-slate-600">Cancel</button><button onClick={saveProject} className="rounded-lg bg-navy px-3 py-1.5 text-xs font-semibold text-white">Save</button></>}>
+        <Modal wide title={`Edit ${p.id}`} onClose={() => setEditOpen(false)} footer={<><button type="button" onClick={() => setEditOpen(false)} className="rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-semibold text-slate-600">Cancel</button><button type="button" onClick={saveProject} className="rounded-lg bg-navy px-3 py-1.5 text-xs font-semibold text-white">Save</button></>}>
           <div className="grid grid-cols-2 gap-2">
             <FormField label="Name"><input value={edit.name || ''} onChange={e => setEdit({ ...edit, name: e.target.value })} className={inputCls + ' w-full py-1.5 text-xs'} /></FormField>
             <FormField label="PM"><UserSelect value={edit.pm || ''} onChange={v => setEdit({ ...edit, pm: v })} onlyTimeReporters={false} /></FormField>
             <FormField label="SAP Phase"><select value={edit.sap_phase || ''} onChange={e => setEdit({ ...edit, sap_phase: e.target.value })} className={inputCls + ' w-full py-1.5 text-xs'}>{SAP_ORDER.map(s => <option key={s}>{s}</option>)}</select></FormField>
-            <FormField label="Status"><select value={edit.status || ''} onChange={e => setEdit({ ...edit, status: e.target.value })} className={inputCls + ' w-full py-1.5 text-xs'}><option>planned</option><option>in_progress</option><option>completed</option><option>on_hold</option></select></FormField>
+            <FormField label="Status"><select value={edit.status || ''} onChange={e => setEdit({ ...edit, status: e.target.value })} className={inputCls + ' w-full py-1.5 text-xs'}><option>planned</option><option>active</option><option>in_progress</option><option>completed</option><option>on_hold</option><option>closed</option></select></FormField>
             <FormField label="Start"><input type="date" value={edit.start_date || ''} onChange={e => setEdit({ ...edit, start_date: e.target.value })} className={inputCls + ' w-full py-1.5 text-xs'} /></FormField>
             <FormField label="End"><input type="date" value={edit.end_date || ''} onChange={e => setEdit({ ...edit, end_date: e.target.value })} className={inputCls + ' w-full py-1.5 text-xs'} /></FormField>
+            <FormField label="Department"><input value={edit.department || ''} onChange={e => setEdit({ ...edit, department: e.target.value })} className={inputCls + ' w-full py-1.5 text-xs'} /></FormField>
+            <FormField label="Region"><input value={edit.region || ''} onChange={e => setEdit({ ...edit, region: e.target.value })} className={inputCls + ' w-full py-1.5 text-xs'} /></FormField>
           </div>
         </Modal>
       )}
       {delOpen && (
-        <Modal title="+ New Deliverable" onClose={() => setDelOpen(false)} footer={<><button onClick={() => setDelOpen(false)} className="rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-semibold text-slate-600">Cancel</button><button onClick={addDel} disabled={!newDel.title} className="rounded-lg bg-navy px-3 py-1.5 text-xs font-semibold text-white disabled:opacity-40">Add</button></>}>
+        <Modal title="+ New Deliverable" onClose={() => setDelOpen(false)} footer={<><button type="button" onClick={() => setDelOpen(false)} className="rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-semibold text-slate-600">Cancel</button><button type="button" onClick={addDel} disabled={!newDel.title} className="rounded-lg bg-navy px-3 py-1.5 text-xs font-semibold text-white disabled:opacity-40">Add</button></>}>
           <FormField label="Title *"><input autoFocus value={newDel.title} onChange={e => setNewDel({ ...newDel, title: e.target.value })} className={inputCls + ' w-full py-1.5 text-xs'} /></FormField>
           <FormField label="Owner"><UserSelect value={newDel.owner} onChange={v => setNewDel({ ...newDel, owner: v })} /></FormField>
           <FormField label="Due date"><input type="date" value={newDel.due_date} onChange={e => setNewDel({ ...newDel, due_date: e.target.value })} className={inputCls + ' w-full py-1.5 text-xs'} /></FormField>

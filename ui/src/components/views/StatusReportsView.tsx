@@ -1,81 +1,84 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useId, useRef, useState } from 'react';
+import { ArrowLeft, Plus, Save } from 'lucide-react';
 import { api, ApiError } from '../../lib/api';
-import { Card, inputCls } from '../ui';
-import { cn } from '../../utils';
-import { Modal, useToast, FormField } from '../Dialog';
+import { cn, isoWeekInfo, stringArray } from '../../utils';
+import { Card, EmptyState, ErrorState, LoadingState, inputCls } from '../ui';
+import { FormField, Modal, useToast } from '../Dialog';
 import RowActionMenu from '../RowActionMenu';
 import UserSelect from '../UserSelect';
 import { copyStatusSlide } from '../../lib/statusSlideExport';
-import { Save, Plus, ArrowLeft } from 'lucide-react';
 
 const RAG_PILL: Record<string, string> = { green: 'bg-emerald-100 text-emerald-700', amber: 'bg-amber-100 text-amber-800', red: 'bg-rose-100 text-rose-700' };
 const RAG_DOT: Record<string, string> = { green: '#10B981', amber: '#F59E0B', red: '#EF4444' };
+const errorText = (reason: unknown) => reason instanceof ApiError ? String(reason.data?.error || reason.message) : String(reason);
 
-function Bullets({ items, onChange, editable }: { items: string[]; onChange: (v: string[]) => void; editable: boolean }) {
+function Bullets({ items, onChange, editable, label }: { items: string[]; onChange: (items: string[]) => void; editable: boolean; label: string }) {
+  const id = useId();
+  const nextId = useRef(0);
+  const ids = useRef<string[]>([]);
+  while (ids.current.length < items.length) ids.current.push(`${id}-${nextId.current++}`);
+  if (ids.current.length > items.length) ids.current.length = items.length;
+  const remove = (index: number) => {
+    ids.current.splice(index, 1);
+    onChange(items.filter((_, itemIndex) => itemIndex !== index));
+  };
   return (
     <div className="space-y-1">
-      {items.map((b, i) => (
-        <div key={i} className="flex items-center gap-1.5">
-          <span className="text-[11px] font-bold text-slate-400">{i + 1}.</span>
-          {editable ? <input value={b} onChange={e => onChange(items.map((x, j) => j === i ? e.target.value : x))} className={inputCls + ' w-full py-1 text-[11px]'} /> : <span className="text-[11px]">{b}</span>}
-          {editable && <button onClick={() => onChange(items.filter((_, j) => j !== i))} className="text-[10px] text-rose-500">✕</button>}
-        </div>
-      ))}
-      {editable && <button onClick={() => onChange([...items, ''])} className="text-[10px] font-bold text-blue-600">+ add item</button>}
+      {items.map((item, index) => <div key={ids.current[index]} className="flex items-center gap-1.5"><span className="text-[11px] font-bold text-slate-400">{index + 1}.</span>{editable ? <input aria-label={`${label} item ${index + 1}`} value={item} onChange={event => onChange(items.map((current, itemIndex) => itemIndex === index ? event.target.value : current))} className={inputCls + ' w-full py-1 text-[11px]'} /> : <span className="min-w-0 flex-1 break-words text-[11px]">{item}</span>}{editable && <button type="button" aria-label={`Remove ${label} item ${index + 1}`} onClick={() => remove(index)} className="rounded p-1 text-[10px] text-rose-500">✕</button>}</div>)}
+      {editable && <button type="button" onClick={() => onChange([...items, ''])} className="rounded text-[10px] font-bold text-blue-600">+ Add item</button>}
     </div>
   );
 }
 
 function ReportPage({ id, onBack, onChanged }: { id: string; onBack: () => void; onChanged: () => void }) {
   const toast = useToast();
-  const [r, setR] = useState<any>(null);
+  const [report, setReport] = useState<any>(null);
   const [form, setForm] = useState<any>(null);
-  const load = () => api<any>('/status-reports/' + id).then(d => { setR(d); setForm({ summary: d.summary, results: JSON.parse(d.results_achieved_json || '[]'), preview: JSON.parse(d.previewed_activities_json || '[]'), lead: d.lead_username }); }).catch(() => {});
-  useEffect(() => { load(); }, [id]);
-  if (!r || !form) return <div className="text-sm text-slate-400">Loading…</div>;
-  const draft = r.status === 'draft';
-  const save = async () => { await api('/status-reports/update', 'POST', { id: r.id, summary: form.summary, results_achieved: form.results, previewed_activities: form.preview, lead_username: form.lead }); toast.push('success', 'Draft saved ✓'); load(); onChanged(); };
-  const freeze = async () => { await api('/status-reports/save', 'POST', { id: r.id }); toast.push('success', `Saved ${r.week_label} ✓`); load(); onChanged(); };
+  const [error, setError] = useState('');
+  const [busy, setBusy] = useState(false);
+  const load = useCallback(() => {
+    api<any>('/status-reports/' + id).then(data => {
+      setReport(data);
+      setForm({ summary: data.summary || '', results: stringArray(data.results_achieved_json), preview: stringArray(data.previewed_activities_json), lead: data.lead_username || '' });
+    }).catch(reason => setError(errorText(reason)));
+  }, [id]);
+  useEffect(() => { load(); }, [load]);
+  if (!report || !form) return error ? <ErrorState message={error} /> : <LoadingState />;
+  const draft = report.status === 'draft';
+  const rag = report.hub_rag || 'green';
+  const saveDraft = async () => {
+    await api('/status-reports/update', 'POST', { id: report.id, summary: form.summary, results_achieved: form.results, previewed_activities: form.preview, lead_username: form.lead });
+  };
+  const freeze = async () => {
+    setBusy(true);
+    setError('');
+    try {
+      if (draft) await saveDraft();
+      await api('/status-reports/save', 'POST', { id: report.id });
+      toast.push('success', `${report.week_label} saved and frozen`);
+      load();
+      onChanged();
+    } catch (reason) { setError(errorText(reason)); } finally { setBusy(false); }
+  };
+  const exportSlide = async (mode: 'clipboard' | 'download') => {
+    try {
+      const result = await copyStatusSlide(report, mode);
+      toast.push('success', result === 'clipboard' ? 'Copied — press Ctrl+V in PowerPoint' : 'PNG downloaded');
+    } catch (reason) { toast.push('error', errorText(reason)); }
+  };
   return (
-    <div className="space-y-3">
-      <div className="flex flex-wrap items-center gap-2">
-        <button onClick={onBack} className="btn-glass flex items-center gap-1 px-3 py-1.5 text-xs font-bold"><ArrowLeft size={13} /> Back to Overview</button>
-        <span className="flex-1" />
-        <RowActionMenu actions={[
-          { label: 'Copy Slide to PPT', onClick: async () => { const h = await copyStatusSlide(r); toast.push('success', h === 'clipboard' ? 'Copied — Ctrl+V in PowerPoint' : 'PNG downloaded'); } },
-          { label: 'Download Slide PNG (2×)', onClick: () => copyStatusSlide(r, 'download').then(() => toast.push('success', 'PNG downloaded')) },
-        ]} />
-        <button onClick={() => copyStatusSlide(r, 'download').then(() => toast.push('success', 'Hi-res PNG downloaded'))} className="btn-glass px-3 py-1.5 text-xs font-bold">Download PNG</button>
-        <button onClick={() => window.print()} className="btn-glass px-3 py-1.5 text-xs font-bold">Print / PDF</button>
-        {draft ? <button onClick={freeze} className="btn-glass-primary flex items-center gap-1 px-3 py-1.5 text-xs font-bold"><Save size={13} /> Save Week Report</button>
-               : <button onClick={async () => { await api('/status-reports/reopen', 'POST', { id: r.id }); load(); onChanged(); }} className="btn-glass px-3 py-1.5 text-xs font-bold">Saved ✓ · Reopen</button>}
-      </div>
-      <Card className="p-5">
-        <div className="rounded-2xl bg-navy p-4 text-white">
-          <div className="text-lg font-extrabold">Weekly Status Report · {r.project_id} {r.project_name}</div>
-          <div className="text-xs text-white/70">{r.week_label} ({r.week_start} → {r.week_end}) · Lead: {draft ? <span className="inline-block w-48 align-middle"><UserSelect value={form.lead} onChange={v => setForm({ ...form, lead: v })} /></span> : (r.lead_name || r.lead_username)}</div>
+    <div className="min-w-0 space-y-3">
+      {error && <ErrorState message={error} />}
+      <div className="flex flex-wrap items-center gap-2"><button type="button" onClick={onBack} className="btn-glass flex items-center gap-1 px-3 py-1.5 text-xs font-bold"><ArrowLeft size={13} />Back to Overview</button><span className="flex-1" /><RowActionMenu label="Report export actions" actions={[{ label: 'Copy Slide to PPT', onClick: () => exportSlide('clipboard') }, { label: 'Download Slide PNG (2×)', onClick: () => exportSlide('download') }, { label: 'Print / PDF', divider: true, onClick: () => window.print() }]} />{draft ? <button type="button" disabled={busy} onClick={freeze} className="btn-glass-primary flex items-center gap-1 px-3 py-1.5 text-xs font-bold disabled:opacity-40"><Save size={13} />Save Week Report</button> : <button type="button" disabled={busy} onClick={async () => { setBusy(true); try { await api('/status-reports/reopen', 'POST', { id: report.id }); load(); onChanged(); } catch (reason) { setError(errorText(reason)); } finally { setBusy(false); } }} className="btn-glass px-3 py-1.5 text-xs font-bold disabled:opacity-40">Saved ✓ · Reopen</button>}</div>
+      <Card className="min-w-0 p-4 sm:p-5">
+        <div className="rounded-2xl bg-navy p-4 text-white"><div className="break-words text-lg font-extrabold">Weekly Status Report · {report.project_id} {report.project_name}</div><div className="mt-1 flex flex-wrap items-center gap-2 text-xs text-white/70"><span>{report.week_label} ({report.week_start} → {report.week_end})</span><span>·</span><span>Lead:</span>{draft ? <span className="inline-block w-48 max-w-full align-middle"><UserSelect ariaLabel="Report lead" value={form.lead} onChange={value => setForm({ ...form, lead: value })} /></span> : <span>{report.lead_name || report.lead_username}</span>}</div></div>
+        <div className="mt-3 flex flex-wrap items-center gap-3"><span className={cn('flex items-center gap-1.5 rounded-full px-3 py-1.5 text-xs font-bold', RAG_PILL[rag] || RAG_PILL.green)}><span className="h-2 w-2 rounded-full" style={{ background: RAG_DOT[rag] || RAG_DOT.green }} />{rag.toUpperCase()}</span><span className="min-w-0 flex-1 text-[11px] text-slate-500">{report.hub_rag_reason}{report.status === 'saved' ? ' · Frozen snapshot' : ' · Live Hub RAG'}</span></div>
+        <div className="mt-3"><div className="text-xs font-bold text-navy">Weekly Summary</div>{draft ? <textarea aria-label="Weekly summary" value={form.summary} onChange={event => setForm({ ...form, summary: event.target.value })} rows={3} className={inputCls + ' mt-1 text-xs'} /> : <div className="mt-1 whitespace-pre-wrap break-words text-xs text-slate-600">{report.summary || '—'}</div>}</div>
+        <div className="mt-4 grid grid-cols-1 gap-4 lg:grid-cols-2"><section><div className="mb-1 text-xs font-bold text-navy">Results Achieved (Current Week)</div><Bullets label="Result" items={form.results} onChange={value => setForm({ ...form, results: value })} editable={draft} /></section><section><div className="mb-1 text-xs font-bold text-navy">Previewed Activities (Next Week)</div><Bullets label="Previewed activity" items={form.preview} onChange={value => setForm({ ...form, preview: value })} editable={draft} /></section>
+          <section className="min-w-0"><div className="mb-1 text-xs font-bold text-navy">Deliverables ({report.deliverables.length})</div><div className="max-w-full overflow-x-auto"><table className="w-full min-w-[360px] text-[11px]"><thead><tr className="border-b text-left text-slate-400"><th>ID</th><th>Description</th><th>Status</th></tr></thead><tbody>{report.deliverables.map((item: any) => <tr key={item.id} className="border-b border-slate-100"><td>{item.id}</td><td className="max-w-40 truncate">{item.title}</td><td><span className={cn('rounded-full px-1.5 py-0.5 text-[9px] font-bold', RAG_PILL[item.rag] || RAG_PILL.green)}>{item.status}</span></td></tr>)}</tbody></table></div></section>
+          <section className="min-w-0"><div className="mb-1 text-xs font-bold text-navy">RAID ({report.raid.length})</div><div className="max-w-full overflow-x-auto"><table className="w-full min-w-[360px] text-[11px]"><thead><tr className="border-b text-left text-slate-400"><th>Type</th><th>Description</th><th>Severity</th></tr></thead><tbody>{report.raid.map((item: any) => <tr key={item.id} className="border-b border-slate-100"><td>{item.type}</td><td className="max-w-40 truncate">{item.title}</td><td>{item.severity}</td></tr>)}</tbody></table></div></section>
         </div>
-        <div className="mt-3 flex items-center gap-3">
-          <span className={cn('flex items-center gap-1.5 rounded-full px-3 py-1.5 text-xs font-bold', RAG_PILL[r.hub_rag] || RAG_PILL.green)}><span className="h-2 w-2 rounded-full" style={{ background: RAG_DOT[r.hub_rag] || '#10B981' }} />{r.hub_rag.toUpperCase()}</span>
-          <span className="text-[11px] text-slate-500">{r.hub_rag_reason}{r.status === 'saved' ? ' · Frozen snapshot' : ''}</span>
-        </div>
-        <div className="mt-3">
-          <div className="text-xs font-bold text-navy">Weekly Summary</div>
-          {draft ? <textarea value={form.summary} onChange={e => setForm({ ...form, summary: e.target.value })} rows={2} className={inputCls + ' mt-1 w-full text-xs'} /> : <div className="mt-1 text-xs text-slate-600">{r.summary || '—'}</div>}
-        </div>
-        <div className="mt-4 grid gap-4 md:grid-cols-2">
-          <div><div className="mb-1 text-xs font-bold text-navy">Results Achieved (Current Week)</div><Bullets items={form.results} onChange={v => setForm({ ...form, results: v })} editable={draft} /></div>
-          <div><div className="mb-1 text-xs font-bold text-navy">Previewed Activities (Next Week)</div><Bullets items={form.preview} onChange={v => setForm({ ...form, preview: v })} editable={draft} /></div>
-          <div><div className="mb-1 text-xs font-bold text-navy">Deliverables ({r.deliverables.length})</div>
-            <table className="w-full text-[11px]"><thead><tr className="border-b text-left text-slate-400"><th>#</th><th>Description</th><th>Status</th></tr></thead>
-            <tbody>{r.deliverables.map((d: any) => <tr key={d.id} className="border-b border-slate-100"><td>{d.id}</td><td className="max-w-40 truncate">{d.title}</td><td><span className={cn('rounded-full px-1.5 py-0.5 text-[9px] font-bold', RAG_PILL[d.rag])}>{d.status}</span></td></tr>)}</tbody></table>
-          </div>
-          <div><div className="mb-1 text-xs font-bold text-navy">RAID ({r.raid.length})</div>
-            <table className="w-full text-[11px]"><thead><tr className="border-b text-left text-slate-400"><th>Type</th><th>Description</th><th>Severity</th></tr></thead>
-            <tbody>{r.raid.map((x: any) => <tr key={x.id} className="border-b border-slate-100"><td>{x.type}</td><td className="max-w-40 truncate">{x.title}</td><td>{x.severity}</td></tr>)}</tbody></table>
-          </div>
-        </div>
-        {draft && <div className="mt-4 text-right"><button onClick={save} className="btn-glass px-3 py-1.5 text-xs font-bold">Save Draft</button></div>}
+        {draft && <div className="mt-4 flex justify-end"><button type="button" disabled={busy} onClick={async () => { setBusy(true); try { await saveDraft(); toast.push('success', 'Draft saved'); load(); onChanged(); } catch (reason) { setError(errorText(reason)); } finally { setBusy(false); } }} className="btn-glass px-3 py-1.5 text-xs font-bold disabled:opacity-40">Save Draft</button></div>}
       </Card>
     </div>
   );
@@ -83,99 +86,67 @@ function ReportPage({ id, onBack, onChanged }: { id: string; onBack: () => void;
 
 export default function StatusReportsView() {
   const toast = useToast();
-  const [d, setD] = useState<any>(null);
+  const [data, setData] = useState<any>(null);
+  const [error, setError] = useState('');
   const [openId, setOpenId] = useState<string | null>(null);
   const [showNew, setShowNew] = useState(false);
-  const [nf, setNf] = useState({ project_id: '', lead: '', copy: true });
+  const [newForm, setNewForm] = useState({ project_id: '', lead: '' });
   const [projects, setProjects] = useState<any[]>([]);
   const [programs, setPrograms] = useState<any[]>([]);
-  const [f, setF] = useState({ program_id: '', project_id: '', week: '', q: '' });
-  const load = () => {
-    const p = new URLSearchParams(Object.fromEntries(Object.entries(f).filter(([, v]) => v)));
-    api<any>('/status-reports' + (p.toString() ? '?' + p : '')).then(setD).catch(() => {});
-    api<any>('/program').then(x => setProjects(x.projects || [])).catch(() => {});
-    api<any[]>('/programs').then(setPrograms).catch(() => {});
-  };
-  useEffect(load, [JSON.stringify(f)]);
-  useEffect(() => { if (showNew) api<any>('/program').then(x => setProjects(x.projects || [])).catch(() => {}); }, [showNew]);
+  const [filters, setFilters] = useState({ program_id: '', project_id: '', week: '', q: '' });
+  const load = useCallback(() => {
+    const params = new URLSearchParams(Object.fromEntries(Object.entries(filters).filter(([, value]) => value)));
+    api<any>('/status-reports' + (params.toString() ? '?' + params : '')).then(setData).catch(reason => setError(errorText(reason)));
+    api<any>('/program').then(result => setProjects(result.projects || [])).catch(reason => setError(errorText(reason)));
+    api<any[]>('/programs').then(setPrograms).catch(reason => setError(errorText(reason)));
+  }, [filters]);
+  useEffect(() => { load(); }, [load]);
   if (openId) return <ReportPage id={openId} onBack={() => setOpenId(null)} onChanged={load} />;
-  const reports = d?.reports || [];
-  const iso = (() => { const t = new Date(); const d0 = new Date(Date.UTC(t.getFullYear(), 0, 4)); return { y: t.getFullYear(), w: Math.ceil((((t.getTime() - d0.getTime()) / 86400000) + d0.getUTCDay() + 1) / 7) }; })();
-  const weekOptions: string[] = [];
-  for (let i = 0; i <= 10; i++) { const w = iso.w - i; if (w > 0) weekOptions.push(`${iso.y}-W${String(w).padStart(2, '0')}`); }
-  const newReport = async () => {
+  const reports = [...(data?.reports || [])].sort((a, b) => b.iso_year - a.iso_year || b.iso_week - a.iso_week || a.project_id.localeCompare(b.project_id));
+  const currentWeek = isoWeekInfo();
+  const createReport = async () => {
     try {
-      const r = await api<any>('/status-reports/create', 'POST', { project_id: nf.project_id, lead_username: nf.lead || undefined, copy_from_last_week: nf.copy });
-      setShowNew(false); setOpenId(r.id); load();
-    } catch (e: any) {
-      if (e instanceof ApiError && e.data?.exists) { setShowNew(false); setOpenId(e.data.existing_id); }
-      else toast.push('error', String(e));
+      const result = await api<any>('/status-reports/create', 'POST', { project_id: newForm.project_id, lead_username: newForm.lead || undefined });
+      setShowNew(false);
+      setOpenId(result.id);
+      toast.push('success', result.copied_from ? 'Report created from the exact previous ISO week' : 'Report created');
+      load();
+    } catch (reason) {
+      if (reason instanceof ApiError && reason.data?.exists) {
+        setShowNew(false);
+        setOpenId(reason.data.existing_id);
+      } else toast.push('error', errorText(reason));
     }
   };
+  const quickSave = async (report: any) => {
+    try {
+      await api('/status-reports/save', 'POST', { id: report.id });
+      toast.push('success', `${report.week_label} saved and frozen`);
+      load();
+    } catch (reason) { toast.push('error', errorText(reason)); }
+  };
+  const exportSlide = async (report: any, mode: 'clipboard' | 'download') => {
+    try {
+      const result = await copyStatusSlide(report, mode);
+      toast.push('success', result === 'clipboard' ? 'Copied — press Ctrl+V in PowerPoint' : 'PNG downloaded');
+    } catch (reason) { toast.push('error', errorText(reason)); }
+  };
+  const rowActions = (report: any) => [
+    { label: 'Open 1-Pager', onClick: () => setOpenId(report.id) },
+    { label: 'Copy Slide to PPT', onClick: () => exportSlide(report, 'clipboard') },
+    { label: 'Download Slide PNG (2×)', onClick: () => exportSlide(report, 'download') },
+  ];
   return (
-    <div className="space-y-4">
-      <div className="flex flex-wrap items-center gap-2">
-        <div><h2 className="text-lg font-bold text-navy">Weekly Status Reports</h2><div className="text-[11px] text-slate-500">Weekly project status archive · integrated with live Hub RAG</div></div>
-        <span className="flex-1" />
-        <select value={f.program_id} onChange={e => setF({ ...f, program_id: e.target.value })} className={cn(inputCls, 'w-auto py-1.5 text-xs')}><option value="">All Programs</option>{programs.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}</select>
-        <select value={f.project_id} onChange={e => setF({ ...f, project_id: e.target.value })} className={cn(inputCls, 'w-auto py-1.5 text-xs')}><option value="">All Projects</option>{projects.map(p => <option key={p.id} value={p.id}>{p.id} · {p.name}</option>)}</select>
-        <select value={f.week} onChange={e => setF({ ...f, week: e.target.value })} className={cn(inputCls, 'w-auto py-1.5 text-xs')}><option value="">All Weeks</option>{(d?.kpis?.available_weeks || weekOptions).map((w: string) => <option key={w}>{w}</option>)}</select>
-        <input value={f.q} onChange={e => setF({ ...f, q: e.target.value })} placeholder="Search…" className={cn(inputCls, 'w-36 py-1.5 text-xs')} />
-        <button onClick={() => setShowNew(true)} className="btn-glass-primary flex items-center gap-1 px-3 py-1.5 text-xs font-bold"><Plus size={13} /> New Weekly Report</button>
-      </div>
-      {d && <div className="grid grid-cols-2 gap-2.5 lg:grid-cols-4">
-        {[['Current Week', d.kpis.current_week_label], ['Saved This Week', `${d.kpis.saved_this_week} / ${d.kpis.total_projects}`], ['Hub RAG', `${d.kpis.rag_counts.green}G · ${d.kpis.rag_counts.amber}A · ${d.kpis.rag_counts.red}R`], ['Pending Drafts', d.kpis.pending_drafts]].map(([l, v]: any) => (
-          <Card key={l} className="p-3"><div className="text-[9px] font-bold uppercase text-slate-400">{l}</div><div className="text-lg font-extrabold tabular text-navy">{v}</div></Card>
-        ))}
-      </div>}
-      <Card className="overflow-x-auto p-0 hidden md:block">
-        <div className="border-b border-slate-200 px-4 py-2 text-sm font-bold text-navy">Weekly Status Reports Overview (Latest Week First)</div>
-        <table className="w-full min-w-[860px] text-xs">
-          <thead><tr className="border-b border-slate-200 text-left text-[10px] uppercase text-slate-400">{['Week', 'Project & Program', 'Lead', 'Hub RAG', 'Weekly Summary', 'Status', 'Actions'].map(h => <th key={h} className="px-3 py-2">{h}</th>)}</tr></thead>
-          <tbody>{reports.map((r: any) => (
-            <tr key={r.id} className="border-b border-slate-100">
-              <td className="px-3 py-2"><span className="rounded-full bg-sky-100 px-2 py-0.5 text-[10px] font-bold text-sky-700">{r.week_label}</span></td>
-              <td className="px-3 py-2"><div className="font-bold">{r.project_id} · {r.project_name}</div><div className="text-[10px] text-slate-400">{r.program_name}</div></td>
-              <td className="px-3 py-2">{r.lead_name || r.lead_username}</td>
-              <td className="px-3 py-2" title={r.hub_rag_reason}><span className={cn('flex w-fit items-center gap-1.5 rounded-full px-2 py-0.5 text-[10px] font-bold', RAG_PILL[r.hub_rag])}><span className="h-2 w-2 rounded-full" style={{ background: RAG_DOT[r.hub_rag] }} />{r.hub_rag.toUpperCase()}</span></td>
-              <td className="max-w-52 truncate px-3 py-2 text-slate-500">{r.summary || '—'}</td>
-              <td className="px-3 py-2">{r.status === 'saved' ? <span className="rounded-full bg-emerald-100 px-2 py-0.5 text-[10px] font-bold text-emerald-700">Saved ✓</span> : <span className="rounded-full bg-sky-100 px-2 py-0.5 text-[10px] font-bold text-sky-700">Draft</span>}</td>
-              <td className="px-3 py-2">
-                <div className="flex gap-1">
-                  <button onClick={() => setOpenId(r.id)} className="btn-glass px-2 py-1 text-[10px] font-bold">Open</button>
-                  {r.status === 'draft' && <button onClick={async () => { await api('/status-reports/save', 'POST', { id: r.id }); toast.push('success', `Saved ${r.week_label}`); load(); }} className="btn-glass-primary px-2 py-1 text-[10px] font-bold">Save</button>}
-                  <RowActionMenu actions={[
-                    { label: 'Open 1-Pager', onClick: () => setOpenId(r.id) },
-                    { label: 'Copy Slide to PPT', onClick: async () => { const h = await copyStatusSlide(r); toast.push('success', h === 'clipboard' ? 'Copied — Ctrl+V in PowerPoint' : 'PNG downloaded'); } },
-                    ...(r.status === 'draft' ? [{ label: 'Save Week Report', onClick: async () => { await api('/status-reports/save', 'POST', { id: r.id }); toast.push('success', `Saved ${r.week_label}`); load(); } }] : []),
-                  ]} />
-                </div>
-              </td>
-            </tr>
-          ))}</tbody>
-        </table>
-        {reports.length === 0 && <div className="p-6 text-center text-xs text-slate-400">No weekly reports yet — create one with + New Weekly Report.</div>}
-      </Card>
-      <div className="space-y-2 md:hidden">
-        {reports.map((r: any) => (
-          <Card key={r.id} className="p-3">
-            <div className="flex items-center gap-2"><span className="rounded-full bg-sky-100 px-2 py-0.5 text-[10px] font-bold text-sky-700">{r.week_label}</span><span className={cn('rounded-full px-2 py-0.5 text-[10px] font-bold', RAG_PILL[r.hub_rag])}>{r.hub_rag.toUpperCase()}</span><span className="flex-1" />{r.status === 'saved' ? <span className="text-[10px] font-bold text-emerald-700">Saved ✓</span> : <span className="text-[10px] font-bold text-sky-700">Draft</span>}</div>
-            <div className="mt-1 text-xs font-bold">{r.project_name} · {r.lead_name || r.lead_username}</div>
-            <div className="mt-2 flex gap-1"><button onClick={() => setOpenId(r.id)} className="btn-glass px-2 py-1 text-[10px] font-bold">Open</button>{r.status === 'draft' && <button onClick={async () => { await api('/status-reports/save', 'POST', { id: r.id }); load(); }} className="btn-glass-primary px-2 py-1 text-[10px] font-bold">Save</button>}</div>
-          </Card>
-        ))}
-      </div>
-      {showNew && (
-        <Modal title="+ New Weekly Report" onClose={() => setShowNew(false)} footer={<>
-          <button onClick={() => setShowNew(false)} className="rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-semibold text-slate-600">Cancel</button>
-          <button onClick={newReport} disabled={!nf.project_id} className="rounded-lg bg-navy px-3 py-1.5 text-xs font-semibold text-white disabled:opacity-40">Create & Open</button>
-        </>}>
-          <FormField label="Project *"><select value={nf.project_id} onChange={e => { const p = projects.find(x => x.id === e.target.value); setNf({ ...nf, project_id: e.target.value, lead: p?.pm || nf.lead }); }} className={inputCls + ' w-full py-1.5 text-xs'}><option value="">— choose project —</option>{projects.map(p => <option key={p.id} value={p.id}>{p.id} · {p.name}</option>)}</select></FormField>
-          <FormField label="ISO Week"><select defaultValue={`${iso.y}-W${String(iso.w).padStart(2, '0')}`} className={inputCls + ' w-full py-1.5 text-xs'}>{weekOptions.map((w: string) => <option key={w}>{w}</option>)}</select></FormField>
-          <FormField label="Lead"><UserSelect value={nf.lead} onChange={v => setNf({ ...nf, lead: v })} /></FormField>
-          <label className="flex items-center gap-2 text-[11px] font-semibold text-slate-600"><input type="checkbox" checked={nf.copy} onChange={e => setNf({ ...nf, copy: e.target.checked })} /> Carry over last week's Previewed Activities</label>
-        </Modal>
-      )}
+    <div className="min-w-0 space-y-4">
+      {error && <ErrorState message={error} />}
+      <div className="flex flex-wrap items-center gap-2"><div><h2 className="text-lg font-bold text-navy">Weekly Status Reports</h2><div className="text-[11px] text-slate-500">Newest ISO week first · live RAG for drafts · frozen snapshots after Save</div></div><span className="flex-1" /><button type="button" onClick={() => setShowNew(true)} className="btn-glass-primary flex items-center gap-1 px-3 py-1.5 text-xs font-bold"><Plus size={13} />New Weekly Report</button></div>
+      <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 xl:grid-cols-4"><select aria-label="Program filter" value={filters.program_id} onChange={event => setFilters({ ...filters, program_id: event.target.value })} className={inputCls + ' py-1.5 text-xs'}><option value="">All Programs</option>{programs.map(program => <option key={program.id} value={program.id}>{program.name}</option>)}</select><select aria-label="Project filter" value={filters.project_id} onChange={event => setFilters({ ...filters, project_id: event.target.value })} className={inputCls + ' py-1.5 text-xs'}><option value="">All Projects</option>{projects.map(project => <option key={project.id} value={project.id}>{project.id} · {project.name}</option>)}</select><select aria-label="ISO week filter" value={filters.week} onChange={event => setFilters({ ...filters, week: event.target.value })} className={inputCls + ' py-1.5 text-xs'}><option value="">All Weeks</option>{(data?.kpis?.available_weeks || []).map((week: string) => <option key={week}>{week}</option>)}</select><input aria-label="Search reports" value={filters.q} onChange={event => setFilters({ ...filters, q: event.target.value })} placeholder="Search…" className={inputCls + ' py-1.5 text-xs'} /></div>
+      {data && <div className="grid grid-cols-2 gap-2.5 lg:grid-cols-4">{[['Current Week', data.kpis.current_week_label], ['Saved This Week', `${data.kpis.saved_this_week} / ${data.kpis.total_projects}`], ['Hub RAG', `${data.kpis.rag_counts.green}G · ${data.kpis.rag_counts.amber}A · ${data.kpis.rag_counts.red}R`], ['Pending Drafts', data.kpis.pending_drafts]].map(([label, value]) => <Card key={label} className="p-3"><div className="text-[9px] font-bold uppercase text-slate-500">{label}</div><div className="text-lg font-extrabold tabular text-navy">{value}</div></Card>)}</div>}
+      {!data && !error ? <LoadingState /> : reports.length === 0 ? <EmptyState>No weekly reports yet. Create one with New Weekly Report.</EmptyState> : <>
+        <Card className="hidden min-w-0 overflow-hidden p-0 md:block"><div className="border-b border-slate-200 px-4 py-2 text-sm font-bold text-navy">Weekly Status Reports Overview (Latest Week First)</div><div className="max-w-full overflow-x-auto"><table className="w-full min-w-[860px] text-xs"><thead><tr className="border-b border-slate-200 text-left text-[10px] uppercase text-slate-400">{['Week', 'Project & Program', 'Lead', 'Hub RAG', 'Weekly Summary', 'Status', 'Actions'].map(header => <th key={header} className="px-3 py-2">{header}</th>)}</tr></thead><tbody>{reports.map((report: any) => <tr key={report.id} className="border-b border-slate-100"><td className="px-3 py-2"><span className="rounded-full bg-sky-100 px-2 py-0.5 text-[10px] font-bold text-sky-700">{report.week_label}</span></td><td className="px-3 py-2"><button type="button" onClick={() => setOpenId(report.id)} className="text-left font-bold text-navy hover:underline">{report.project_id} · {report.project_name}</button><div className="text-[10px] text-slate-400">{report.program_name}</div></td><td className="px-3 py-2">{report.lead_name || report.lead_username}</td><td className="px-3 py-2" title={report.hub_rag_reason}><span className={cn('flex w-fit items-center gap-1.5 rounded-full px-2 py-0.5 text-[10px] font-bold', RAG_PILL[report.hub_rag] || RAG_PILL.green)}><span className="h-2 w-2 rounded-full" style={{ background: RAG_DOT[report.hub_rag] }} />{(report.hub_rag || 'green').toUpperCase()}</span></td><td className="max-w-52 truncate px-3 py-2 text-slate-500">{report.summary || '—'}</td><td className="px-3 py-2">{report.status === 'saved' ? <span className="rounded-full bg-emerald-100 px-2 py-0.5 text-[10px] font-bold text-emerald-700">Saved ✓</span> : <span className="rounded-full bg-sky-100 px-2 py-0.5 text-[10px] font-bold text-sky-700">Draft</span>}</td><td className="px-3 py-2"><div className="flex items-center justify-end gap-1">{report.status === 'draft' && <button type="button" onClick={() => quickSave(report)} className="btn-glass-primary px-2 py-1 text-[10px] font-bold">Save</button>}<RowActionMenu label={`Actions for ${report.project_id} ${report.week_label}`} actions={rowActions(report)} /></div></td></tr>)}</tbody></table></div></Card>
+        <div className="space-y-2 md:hidden">{reports.map((report: any) => <Card key={report.id} className="min-w-0 p-3"><div className="flex flex-wrap items-center gap-2"><span className="rounded-full bg-sky-100 px-2 py-0.5 text-[10px] font-bold text-sky-700">{report.week_label}</span><span className={cn('rounded-full px-2 py-0.5 text-[10px] font-bold', RAG_PILL[report.hub_rag] || RAG_PILL.green)}>{(report.hub_rag || 'green').toUpperCase()}</span><span className="flex-1" />{report.status === 'saved' ? <span className="text-[10px] font-bold text-emerald-700">Saved ✓</span> : <span className="text-[10px] font-bold text-sky-700">Draft</span>}</div><button type="button" onClick={() => setOpenId(report.id)} className="mt-1 break-words text-left text-xs font-bold text-navy">{report.project_name} · {report.lead_name || report.lead_username}</button><div className="mt-2 flex items-center justify-end gap-1">{report.status === 'draft' && <button type="button" onClick={() => quickSave(report)} className="btn-glass-primary px-2 py-1 text-[10px] font-bold">Save</button>}<RowActionMenu label={`Actions for ${report.project_id} ${report.week_label}`} actions={rowActions(report)} /></div></Card>)}</div>
+      </>}
+      {showNew && <Modal title="New Weekly Report" onClose={() => setShowNew(false)} footer={<><button type="button" onClick={() => setShowNew(false)} className="rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-semibold text-slate-600">Cancel</button><button type="button" onClick={createReport} disabled={!newForm.project_id} className="rounded-lg bg-navy px-3 py-1.5 text-xs font-semibold text-white disabled:opacity-40">Create & Open</button></>}><FormField label="Project *"><select value={newForm.project_id} onChange={event => { const project = projects.find(item => item.id === event.target.value); setNewForm({ project_id: event.target.value, lead: project?.pm || newForm.lead }); }} className={inputCls + ' py-1.5 text-xs'}><option value="">— choose project —</option>{projects.map(project => <option key={project.id} value={project.id}>{project.id} · {project.name}</option>)}</select></FormField><FormField label="ISO Week"><input readOnly value={currentWeek.label} className={inputCls + ' py-1.5 text-xs'} /></FormField><FormField label="Lead"><UserSelect ariaLabel="New report lead" value={newForm.lead} onChange={value => setNewForm({ ...newForm, lead: value })} /></FormField><p className="rounded-lg bg-blue-50 p-3 text-[11px] text-blue-800">The exact previous ISO week’s summary, results, previewed activities, and lead are always copied when available, including across year boundaries.</p></Modal>}
     </div>
   );
 }

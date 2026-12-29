@@ -3,9 +3,9 @@
 Read this together with PROJECT_CONTEXT.md. New chats: "use repo hormar0/thehub, branch vibe/milestone-hub-c4557a, PR #1, read PROJECT_CONTEXT.md and CHAT_MEMORY.md".
 
 ## Session rules (user preferences)
-- MERGE: PR #2 (Vite/React redesign) was merged INTO PR #1 under `ui/`. One app now: Python backend (app/, port 8080) + React UI (ui/). Dev: `cd ui && npm run dev` (proxies /api to 8080). Production: `cd ui && npm run build` then server.py serves ui/dist on 8080. The redesign's views still use seed data (src/data/seed.ts + store) — wiring them to the real API via ui/src/lib/api.ts is the next task. PR #2 branch can be closed.
-- VERSIONING: every meaningful shipped change gets a git tag `v0.1`, `v0.2`, … pushed to origin. Current: v0.1.
-- EXACT TEST ROUTINE: run `cd app && python3 test_hub.py` — boots its own server on :8099, runs 33 checks (auth, scoping, CRUD, history, all GET endpoints, 8h save), prints TOTAL/FAILS, exits non-zero on failure. ALWAYS run this before claiming anything works.
+- MERGE: PR #2 (Vite/React redesign) was merged INTO PR #1 under `ui/`. One app now: Python backend (app/, port 8080) + React UI (ui/). Dev: `cd ui && npm run dev` (proxies /api to 8080). Production: `cd ui && npm run build` then server.py serves ui/dist on 8080. Views use the real API via `ui/src/lib/api.ts`; local-only legacy views were removed.
+- VERSIONING: every meaningful shipped change gets a git tag `v0.1`, `v0.2`, … pushed to origin. Current: v34.2.
+- EXACT TEST ROUTINE: run `python3 app/test_hub.py` from the repository root — boots an isolated server on a free loopback port with a temporary database, runs the automated contract suite, prints TOTAL/FAILS, and exits non-zero on failure. ALWAYS run this before claiming anything works.
 - UI DIALOG RULE: NEVER use native browser alert(), confirm(), or prompt() (or window.* equivalents) anywhere in thehub. Always use the reusable <Modal>, <ConfirmDialog>, <Toast> in ui/src/components/Dialog.tsx plus inline form validation styled to match ui/src/index.css.
 - WORKING LOOP (anti-frustration rules):
   1. CONFIRM EVERY REQUEST as a BULLET POINT list (one bullet per item), and wait for the user's go-ahead when a request is ambiguous — do not guess.
@@ -15,9 +15,9 @@ Read this together with PROJECT_CONTEXT.md. New chats: "use repo hormar0/thehub,
   5. If the user corrects something twice, stop and ask a clarifying question instead of trying a third variant.
 - CONFIRM EVERY REQUEST as a BULLET POINT list (one bullet per requested item), e.g. "- You want the RP2 light theme". Then do exactly that, nothing else.
 - CONFIRM EVERY REQUEST: before/while doing a task, explicitly confirm what the user asked for in your own words (e.g. "You want X, Y, Z — correct?"), and do exactly that, nothing else.
-- VERSION IN REPLIES: always state the current version number in text (now: v0.8) alongside the update command.
+- VERSION IN REPLIES: always state the current version number in text (now: v34.2) alongside the update command.
 - UPDATE COMMAND: the tablet command is just `update` (a `~/bin/update` wrapper installed by update.sh, PATH via .bashrc). Never tell the user to write `bash ~/thehub/update.sh` — but if a reply mentions the update command, put it in its own fenced block: `update`.
-- The update command is ALWAYS in its own fenced code block: `bash ~/thehub/update.sh`
+- The update command is ALWAYS in its own fenced code block: `update`
 - This chat cannot receive images — screenshots never arrive. To locate UI bugs, ask the user for element `outerHTML`, a DOM dump, or a precise position description (another assistant with image access can help identify elements; paste its findings here).
 - Server must serve index.html with Cache-Control: no-store (tablet caches aggressively).
 

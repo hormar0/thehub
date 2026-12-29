@@ -1,299 +1,208 @@
-import { useEffect, useState } from 'react';
-import { api } from '../../lib/api';
-import { Card, inputCls } from '../ui';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
+import { Flag, Link2, ListOrdered, Milestone, Settings2, Shapes, Sparkles, Waves, X } from 'lucide-react';
+import { api, ApiError } from '../../lib/api';
 import { cn } from '../../utils';
-import { Modal, ConfirmDialog, FormField, useToast } from '../Dialog';
-import { copyRoadmapSlide } from '../../lib/roadmapSlideExport';
-import RowActionMenu, { ActionMenu } from '../RowActionMenu';
-import { Sparkles, Link2, Shapes, Milestone, Flag, Settings2, ListOrdered, Waves, X } from 'lucide-react';
 import { useHub } from '../../store/HubContext';
+import { copyRoadmapSlide } from '../../lib/roadmapSlideExport';
+import { createRoadmapLayout, orthogonalDependencyPath, type RoadmapRow } from '../../lib/roadmapLayout';
+import { Card, EmptyState, ErrorState, LoadingState, inputCls } from '../ui';
+import { ConfirmDialog, FormField, Modal, useToast } from '../Dialog';
+import RowActionMenu from '../RowActionMenu';
 
-const RAG_DOT: Record<string, string> = { green: '#10B981', amber: '#F59E0B', red: '#EF4444' };
+const errorText = (reason: unknown) => reason instanceof ApiError ? String(reason.data?.error || reason.message) : String(reason);
+const secondaryCls = 'rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-semibold text-slate-600';
+const primaryCls = 'rounded-lg bg-navy px-3 py-1.5 text-xs font-semibold text-white disabled:opacity-40';
+
+function ScopeList({ projects, onOpen }: { projects: any[]; onOpen: (projectId: string) => void }) {
+  if (!projects.length) return <div className="px-1 py-1 text-[9px] text-slate-500">No entity scope assigned</div>;
+  return <div className="max-h-20 space-y-0.5 overflow-y-auto">{projects.map(project => <button type="button" key={project.id} onClick={event => { event.stopPropagation(); onOpen(project.id); }} className="block w-full truncate rounded bg-white/85 px-1.5 py-0.5 text-left text-[9px] font-semibold text-slate-700 hover:bg-blue-50" title={`${project.id} · ${project.name} · ${project.entity_name || 'No entity'}`}>{project.id} · {project.name}<span className="block truncate text-[8px] font-normal text-slate-500">{project.entity_name || project.entity_id || 'No entity scope'}</span></button>)}</div>;
+}
 
 export default function ProgramRoadmapView() {
   const toast = useToast();
   const { dispatch } = useHub();
-  const [d, setD] = useState<any>(null);
+  const [data, setData] = useState<any>(null);
   const [programId, setProgramId] = useState('');
-  const [viewMode] = useState<'consolidated' | 'projects'>('consolidated');
-  const [waveDel, setWaveDel] = useState<any | null>(null);
-  const [prepop, setPrepop] = useState(false);
-  const [linkMode, setLinkMode] = useState(false);
-  const [linkSrc, setLinkSrc] = useState<string | null>(null);
-  const [insp, setInsp] = useState<any | null>(null);
+  const [error, setError] = useState('');
   const [paletteOpen, setPaletteOpen] = useState(false);
-  const [settingsOpen, setSettingsOpen] = useState(false);
-  const [settingsForm, setSettingsForm] = useState<any>(null);
+  const [linkMode, setLinkMode] = useState(false);
+  const [linkSource, setLinkSource] = useState<string | null>(null);
+  const [inspector, setInspector] = useState<RoadmapRow | null>(null);
+  const [settingsForm, setSettingsForm] = useState<any | null>(null);
   const [tracksOpen, setTracksOpen] = useState(false);
   const [newTrack, setNewTrack] = useState('');
-  const [trackDel, setTrackDel] = useState<any | null>(null);
+  const [trackDelete, setTrackDelete] = useState<any | null>(null);
   const [addType, setAddType] = useState<null | 'wave' | 'milestone' | 'go_live'>(null);
   const [newItem, setNewItem] = useState<any>({ title: '', track_id: '', start_date: '', end_date: '' });
   const [assignFor, setAssignFor] = useState<string | null>(null);
   const [placeFor, setPlaceFor] = useState<string | null>(null);
-  const [placeTrack, setPlaceTrack] = useState('');
-  const load = () => api<any>('/roadmap?program_id=' + programId + '&view_mode=' + viewMode).then(x => { setD(x); if (!programId) setProgramId(x.program_id); }).catch(() => {});
-  useEffect(() => { load(); }, [programId, viewMode]);
-  if (!d) return <div className="text-sm text-slate-400">Loading roadmap…</div>;
-  const st = d.settings || { start_year: 2025, length_years: 5, snap_unit: 'month' };
-  const startYear = st.start_year || 2025, lengthYears = st.length_years || 5;
-  const endYear = startYear + lengthYears - 1;
-  const progName = (d.programs || []).find((p: any) => p.id === d.program_id)?.name || '';
-  const years = Array.from({ length: lengthYears }, (_, i) => startYear + i);
-  const yearW = 190, left = 150, trackH = 170, top = 80;
-  const x = (date: string) => !date ? left : left + ((+date.slice(0, 4) - startYear) + (+date.slice(5, 7) - 1) / 12) * yearW;
-  const openAdd = (t: 'wave' | 'milestone' | 'go_live') => {
-    const today = d.today || '2026-06-30';
-    setAddType(t);
-    setNewItem({ title: t === 'wave' ? 'New Wave Group' : t === 'milestone' ? 'New Milestone' : 'Go-Live', track_id: (d.tracks || [])[0]?.id || '', start_date: today, end_date: today });
+  const [placeForm, setPlaceForm] = useState<any>({ track_id: '', start_date: '', end_date: '' });
+  const [unbundle, setUnbundle] = useState<RoadmapRow | null>(null);
+  const [prepopulate, setPrepopulate] = useState(false);
+  const drawerCloseRef = useRef<HTMLButtonElement>(null);
+  const layout = useMemo(() => data ? createRoadmapLayout(data) : null, [data]);
+
+  const load = useCallback(() => {
+    api<any>('/roadmap?program_id=' + encodeURIComponent(programId) + '&view_mode=consolidated').then(result => {
+      setData(result);
+      setError('');
+      if (!programId) setProgramId(result.program_id);
+    }).catch(reason => setError(errorText(reason)));
+  }, [programId]);
+  useEffect(() => { load(); }, [load]);
+  useEffect(() => {
+    const key = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape') return;
+      setPaletteOpen(false);
+      setLinkMode(false);
+      setLinkSource(null);
+    };
+    document.addEventListener('keydown', key);
+    return () => document.removeEventListener('keydown', key);
+  }, []);
+  useEffect(() => {
+    if (!paletteOpen) return;
+    const previous = document.activeElement as HTMLElement | null;
+    drawerCloseRef.current?.focus();
+    return () => previous?.focus();
+  }, [paletteOpen]);
+
+  if (!data || !layout) return error ? <ErrorState message={error} /> : <LoadingState label="Loading roadmap…" />;
+  const programName = (data.programs || []).find((program: any) => program.id === data.program_id)?.name || '';
+  const unplaced: string[] = data.unplaced_projects || [];
+  const allRows = Object.values(layout.rowsByTrack).flat();
+  const openProject = (projectId: string) => dispatch({ type: 'openProject', projectId });
+  const mutate = async (path: string, body: any, message: string) => {
+    try {
+      await api(path, 'POST', body);
+      toast.push('success', message);
+      load();
+      return true;
+    } catch (reason) {
+      toast.push('error', errorText(reason));
+      return false;
+    }
   };
-  const saveNewItem = async () => {
-    await api('/roadmap/items/save', 'POST', { program_id: d.program_id, track_id: newItem.track_id, item_type: addType, title: newItem.title, start_date: newItem.start_date, end_date: addType === 'wave' ? newItem.end_date : newItem.start_date });
-    setAddType(null); toast.push('success', 'Added to roadmap ✓'); load();
+  const openAdd = (type: 'wave' | 'milestone' | 'go_live') => {
+    setAddType(type);
+    setNewItem({ title: type === 'wave' ? 'New Wave Group' : type === 'milestone' ? 'New Milestone' : 'Go-Live', track_id: data.tracks[0]?.id || '', start_date: data.today, end_date: data.today });
+    setPaletteOpen(false);
   };
-  const openSettings = () => { setSettingsForm({ start_year: startYear, length_years: lengthYears, snap_unit: st.snap_unit || 'month' }); setSettingsOpen(true); };
-  const unplaced: string[] = d.unplaced_projects || [];
-  const palette = (
-    <div className="space-y-3">
-      <div>
-        <div className="mb-1 text-[10px] font-bold uppercase text-slate-400">Shapes</div>
-        <div className="grid grid-cols-2 gap-2">
-          {[ { t: 'wave' as const, label: 'Wave Group', icon: Waves }, { t: 'milestone' as const, label: 'Milestone ◆', icon: Milestone }, { t: 'go_live' as const, label: 'Go-Live ◆', icon: Flag }, { t: 'dep' as const, label: 'Dependency ↳', icon: Link2 } ].map(s => (
-            <button key={s.t} onClick={() => { if (s.t === 'dep') { setLinkMode(true); setLinkSrc(null); } else openAdd(s.t); setPaletteOpen(false); }}
-              className="flex flex-col items-center gap-1 rounded-xl border border-white/70 bg-white/60 px-2 py-2 text-[10px] font-bold text-slate-700 transition hover:bg-white/90 hover:text-[#2563EB]">
-              <s.icon size={15} className="text-[#2563EB]" /> {s.label}
-            </button>
-          ))}
-        </div>
-      </div>
-      <div>
-        <div className="mb-1 text-[10px] font-bold uppercase text-slate-400">Unplaced Projects ({unplaced.length})</div>
-        <div className="max-h-64 space-y-1 overflow-y-auto">
-          {unplaced.map((pid: string) => {
-            const p = (d.all_program_projects || []).find((x: any) => x.id === pid);
-            return (
-              <div key={pid} draggable onDragStart={e => e.dataTransfer.setData('text/plain', 'PROJ:' + pid)}
-                className="flex cursor-grab items-center gap-1 rounded-lg border border-white/70 bg-white/60 py-1 pl-2 pr-0.5 text-[11px] font-semibold text-slate-700">
-                <span className="flex-1 truncate">{pid} · {p?.name}</span>
-                <RowActionMenu actions={[
-                  { label: 'Add to Wave…', onClick: () => setAssignFor(pid) },
-                  { label: 'Place on Lane…', onClick: () => { setPlaceFor(pid); setPlaceTrack((d.tracks || [])[0]?.id || ''); } },
-                ]} />
-              </div>
-            );
-          })}
-          {unplaced.length === 0 && <div className="text-[10px] text-slate-400">All projects placed</div>}
-        </div>
-      </div>
-    </div>
-  );
+  const openPlace = (projectId: string) => {
+    const project = (data.all_program_projects || []).find((item: any) => item.id === projectId);
+    setPlaceFor(projectId);
+    setPlaceForm({ track_id: data.tracks[0]?.id || '', start_date: project?.start_date || data.today, end_date: project?.end_date || project?.start_date || data.today });
+  };
+  const selectRow = async (row: RoadmapRow) => {
+    if (!linkMode) {
+      setInspector(row);
+      return;
+    }
+    if (!linkSource) {
+      setLinkSource(row.id);
+      return;
+    }
+    if (linkSource === row.id) {
+      setLinkSource(null);
+      return;
+    }
+    const ok = await mutate('/roadmap/dependencies/save', { program_id: data.program_id, source_item_id: linkSource, target_item_id: row.id, dependency_type: 'FS' }, 'Dependency linked');
+    if (ok) {
+      setLinkSource(null);
+      setLinkMode(false);
+    }
+  };
+  const exportRoadmap = async (mode: 'clipboard' | 'download') => {
+    try {
+      const result = await copyRoadmapSlide(data, mode);
+      toast.push('success', result === 'clipboard' ? 'Roadmap copied — press Ctrl+V in PowerPoint' : 'PNG downloaded');
+    } catch (reason) { toast.push('error', errorText(reason)); }
+  };
+  const palette = <div className="space-y-4">
+    <section><h3 className="mb-1 text-[10px] font-bold uppercase text-slate-500">Shapes</h3><div className="grid grid-cols-2 gap-2">{[
+      { type: 'wave' as const, label: 'Wave Group', icon: Waves },
+      { type: 'milestone' as const, label: 'Milestone ◆', icon: Milestone },
+      { type: 'go_live' as const, label: 'Go-Live ◆', icon: Flag },
+    ].map(shape => <button type="button" key={shape.type} onClick={() => openAdd(shape.type)} className="flex flex-col items-center gap-1 rounded-xl border border-slate-200 bg-white/60 px-2 py-2 text-[10px] font-bold text-slate-700 hover:bg-blue-50"><shape.icon size={15} className="text-blue-700" />{shape.label}</button>)}<button type="button" onClick={() => { setLinkMode(current => !current); setLinkSource(null); setPaletteOpen(false); }} className={cn('flex flex-col items-center gap-1 rounded-xl border border-slate-200 bg-white/60 px-2 py-2 text-[10px] font-bold text-slate-700 hover:bg-blue-50', linkMode && 'border-blue-400 bg-blue-50')}><Link2 size={15} className="text-blue-700" />Dependency ↳</button></div></section>
+    <section><h3 className="mb-1 text-[10px] font-bold uppercase text-slate-500">Shapes & Projects · Unplaced ({unplaced.length})</h3><div className="max-h-[50dvh] space-y-1 overflow-y-auto">{unplaced.map(projectId => { const project = (data.all_program_projects || []).find((item: any) => item.id === projectId); return <div key={projectId} className="flex items-center gap-1 rounded-lg border border-slate-200 bg-white/60 py-1 pl-2 pr-0.5 text-[11px] font-semibold text-slate-700"><span className="min-w-0 flex-1 truncate" title={project?.entity_name || 'No entity scope'}>{projectId} · {project?.name}<span className="block truncate text-[9px] font-normal text-slate-500">{project?.entity_name || 'No entity scope'}</span></span><RowActionMenu label={`Actions for ${projectId}`} actions={[{ label: 'Add to Wave…', onClick: () => { setAssignFor(projectId); setPaletteOpen(false); } }, { label: 'Place on Lane…', onClick: () => { openPlace(projectId); setPaletteOpen(false); } }]} /></div>; })}{unplaced.length === 0 && <div className="text-[10px] text-slate-500">All projects placed</div>}</div></section>
+  </div>;
+
   return (
-    <div className="space-y-3">
-      <div className="flex flex-wrap items-center gap-2">
-        <div>
-          <h2 className="text-lg font-bold text-navy">Program Roadmap</h2>
-          <div className="text-[11px] text-slate-500">{progName} · {startYear}–{endYear}</div>
-        </div>
-        <span className="flex-1" />
-        <select value={programId} onChange={e => setProgramId(e.target.value)} className={cn(inputCls, 'w-auto max-w-[180px] py-1.5 text-xs')}>{d.programs.map((p: any) => <option key={p.id} value={p.id}>{p.name}</option>)}</select>
-        <button onClick={openSettings} className="btn-glass px-3 py-1.5 text-xs font-bold" title="Configure roadmap years & length">{startYear}–{endYear} ({lengthYears} yrs)</button>
-        <button onClick={() => setPaletteOpen(v => !v)} className={cn('btn-glass flex items-center gap-1 px-3 py-1.5 text-xs font-bold', paletteOpen && '!bg-blue-500/20 !text-[#2563EB]')} title="Shapes & unplaced projects">
-          <Shapes size={13} /> Palette ({unplaced.length})
-        </button>
-        <ActionMenu actions={[
+    <div className="min-w-0 space-y-2">
+      {error && <ErrorState message={error} />}
+      <header className="flex w-full max-w-full items-center gap-2 overflow-x-auto rounded-2xl border border-slate-200 bg-white/50 px-2 py-1.5">
+        <div className="min-w-32 flex-1"><h2 className="truncate text-sm font-bold text-navy">Program Roadmap</h2><div className="truncate text-[10px] text-slate-500">{programName} · {layout.startYear}–{layout.endYear}</div></div>
+        <select aria-label="Roadmap program" value={programId} onChange={event => setProgramId(event.target.value)} className={cn(inputCls, 'w-40 shrink-0 py-1 text-xs')}>{data.programs.map((program: any) => <option key={program.id} value={program.id}>{program.name}</option>)}</select>
+        <button type="button" onClick={() => setSettingsForm({ start_year: layout.startYear, length_years: layout.lengthYears, snap_unit: data.settings?.snap_unit || 'month' })} className="btn-glass shrink-0 px-3 py-1.5 text-xs font-bold" title="Configure roadmap years and length">{layout.startYear}–{layout.endYear} ({layout.lengthYears} yrs)</button>
+        <button type="button" aria-expanded={paletteOpen} onClick={() => setPaletteOpen(true)} className="btn-glass flex shrink-0 items-center gap-1 px-3 py-1.5 text-xs font-bold xl:hidden"><Shapes size={13} />Shapes & Projects ({unplaced.length})</button>
+        <RowActionMenu label="Roadmap actions" actions={[
           { label: '+ Add Wave Group', icon: Waves, onClick: () => openAdd('wave') },
           { label: '+ Add Milestone', icon: Milestone, onClick: () => openAdd('milestone') },
           { label: '+ Add Go-Live', icon: Flag, onClick: () => openAdd('go_live') },
-          { label: 'Link Dependency Mode', icon: Link2, active: linkMode, onClick: () => { setLinkMode(v => !v); setLinkSrc(null); } },
-          { label: 'Configure Years & Length', icon: Settings2, divider: true, onClick: openSettings },
+          { label: 'Link Dependency Mode', icon: Link2, active: linkMode, onClick: () => { setLinkMode(current => !current); setLinkSource(null); } },
+          { label: 'Configure Years & Length', icon: Settings2, divider: true, onClick: () => setSettingsForm({ start_year: layout.startYear, length_years: layout.lengthYears, snap_unit: data.settings?.snap_unit || 'month' }) },
           { label: 'Manage Tracks / Swimlanes', icon: ListOrdered, onClick: () => setTracksOpen(true) },
-          { label: 'Auto-Populate from Projects', icon: Sparkles, onClick: () => setPrepop(true) },
-          { label: 'Copy Slide to PPT', divider: true, onClick: async () => { const h = await copyRoadmapSlide(d); toast.push('success', h === 'clipboard' ? 'Roadmap copied — Ctrl+V in PowerPoint' : 'PNG downloaded'); } },
-          { label: 'Download Roadmap PNG (2×)', onClick: () => copyRoadmapSlide(d, 'download').then(() => toast.push('success', 'PNG downloaded')) },
+          { label: 'Auto-Populate from Projects', icon: Sparkles, onClick: () => setPrepopulate(true) },
+          { label: 'Copy Slide to PPT', divider: true, onClick: () => exportRoadmap('clipboard') },
+          { label: 'Download Roadmap PNG (2×)', onClick: () => exportRoadmap('download') },
         ]} />
-      </div>
-      {linkMode && (
-        <div className="glass-panel flex items-center gap-2 rounded-xl px-3 py-1.5 text-[11px] font-semibold text-[#2563EB]">
-          <Link2 size={13} />
-          {linkSrc ? `Linking from “${(d.items || []).find((i: any) => i.id === linkSrc)?.title}” — tap target item (Esc to cancel)` : 'Tap a source item, then a target item (Esc to cancel)'}
-          <button onClick={() => { setLinkMode(false); setLinkSrc(null); }} className="ml-auto rounded-full p-0.5 hover:bg-white/70"><X size={12} /></button>
-        </div>
-      )}
-      <div className="flex items-start gap-3">
-        {paletteOpen && <Card className="hidden w-[228px] shrink-0 p-3 xl:block">{palette}</Card>}
-        <Card className="min-w-0 flex-1 overflow-x-auto p-0">
-        <div className="relative" style={{ minWidth: left + years.length * yearW + 40 }}>
-          {years.map((y, i) => <div key={y} className="absolute top-0 h-9 text-center text-xs font-bold text-white" style={{ left: left + i * yearW, width: yearW, background: '#0B2249' }}>{y}</div>)}
-          {d.releases.map((r: any) => <div key={r.id} className="absolute top-9 bottom-8 border-l border-dashed border-slate-400" style={{ left: x(r.release_date) }}><span className="absolute top-0 left-1 text-[10px] font-bold text-slate-500">{r.code}</span></div>)}
-          {(() => { const tx = x(d.today); return <div className="absolute top-9 bottom-8 border-l-2 border-dotted border-rose-500" style={{ left: tx }}><span className="absolute top-0 left-1 rounded bg-rose-500 px-1 text-[9px] font-bold text-white">Today</span></div>; })()}
-          <svg className="pointer-events-none absolute inset-0 z-20" style={{ minWidth: left + years.length * yearW + 40, height: top + d.tracks.length * trackH + 20 }}>
-            <defs><marker id="arr" markerWidth="8" markerHeight="8" refX="7" orient="auto"><path d="M0,0 L8,4 L0,8 z" fill="#2563EB" /></marker><marker id="arrR" markerWidth="8" markerHeight="8" refX="7" orient="auto"><path d="M0,0 L8,4 L0,8 z" fill="#E85D3F" /></marker></defs>
-            {(d.dependencies || []).map((dep: any) => {
-              const s = (d.items || []).find((i: any) => i.id === dep.source_item_id), t = (d.items || []).find((i: any) => i.id === dep.target_item_id);
-              if (!s || !t) return null;
-              const sTrack = d.tracks.findIndex((tr: any) => tr.id === s.track_id), tTrack = d.tracks.findIndex((tr: any) => tr.id === t.track_id);
-              const sx = x(s.end_date), sy = top + sTrack * trackH + 33, tx = x(t.start_date), ty = top + tTrack * trackH + 33;
-              const mx = (sx + tx) / 2;
-              const col = dep.is_violation ? '#E85D3F' : '#2563EB';
-              return <path key={dep.id} d={`M${sx},${sy} C${mx},${sy} ${mx},${ty} ${tx},${ty}`} fill="none" stroke={col} strokeWidth="2" strokeDasharray={dep.is_violation ? '6 4' : undefined} markerEnd={dep.is_violation ? 'url(#arrR)' : 'url(#arr)'} />;
-            })}
-          </svg>
-          {d.tracks.map((t: any, ti: number) => (
-            <div key={t.id} className="absolute flex" style={{ top: top + ti * trackH, height: trackH - 10, left: 0, right: 0 }}
-              onDragOver={e => e.preventDefault()} onDrop={e => { const v = e.dataTransfer.getData('text/plain'); if (v.startsWith('PROJ:')) api('/roadmap/items/save', 'POST', { program_id: d.program_id, track_id: t.id, item_type: 'project', title: v.slice(5), project_id: v.slice(5), start_date: d.today, end_date: d.today }).then(load); }}>
-              <div className="sticky left-0 z-10 flex items-center justify-center text-xs font-bold text-white" style={{ width: left, background: t.color }}>{t.name}</div>
-              {(d.items || []).filter((i: any) => i.track_id === t.id).map((it: any) => {
-                const bx = x(it.start_date), bw = Math.max(x(it.end_date) - bx, it.item_type === 'project' || it.item_type === 'wave' ? 60 : 26), by = top + ti * trackH + 18 + (it.lane_row || 0) * 40;
-                const isPoint = it.item_type === 'milestone' || it.item_type === 'go_live';
-                return (
-                  <div key={it.id} className="absolute z-10" style={{ left: bx, top: by }}
-                    draggable onDragStart={e => e.dataTransfer.setData('text/plain', 'ITEM:' + it.id)}
-                    onClick={() => linkMode ? (linkSrc ? (linkSrc === it.id ? setLinkSrc(null) : (api('/roadmap/dependencies/save', 'POST', { program_id: d.program_id, source_item_id: linkSrc, target_item_id: it.id, dependency_type: 'FS' }).then(() => { setLinkSrc(null); setLinkMode(false); load(); toast.push('success', 'Dependency linked ✓'); }))) : setLinkSrc(it.id)) : setInsp(it)}>
-                    {it.item_type === 'wave' ? (
-                      <div className="rounded-xl border-2 border-dashed border-[#2563EB]/70 bg-blue-500/10 p-1.5" style={{ width: bw }}>
-                        <div className="mb-1 rounded-md bg-navy px-2 py-0.5 text-[10px] font-bold text-white">{it.title}</div>
-                        {(it.projects || []).map((p: any) => <div key={p.id} onClick={e => { e.stopPropagation(); dispatch({ type: 'openProject', projectId: p.id }); }} className="mb-0.5 cursor-pointer rounded bg-white/80 px-1.5 py-0.5 text-[9px] font-semibold text-slate-700">{p.id} · {p.name}</div>)}
-                      </div>
-                    ) : isPoint ? (
-                      <div className="flex flex-col items-center">
-                        <div className="h-4 w-4 rotate-45 rounded-[3px]" style={{ background: it.item_type === 'go_live' ? '#E85D3F' : '#0B2249', boxShadow: it.item_type === 'go_live' ? '0 0 10px rgba(232,93,63,0.7)' : 'none' }} />
-                        <span className="mt-0.5 text-[9px] font-bold text-slate-600">{it.title}</span>
-                      </div>
-                    ) : (
-                      <button onClick={e => { e.stopPropagation(); it.project_id && dispatch({ type: 'openProject', projectId: it.project_id }); }} className="flex h-7 items-center rounded-full px-3 text-[10px] font-bold text-white shadow" style={{ width: bw, background: t.color }}>{it.title}</button>
-                    )}
-                  </div>
-                );
+      </header>
+      {linkMode && <div className="glass-panel flex items-center gap-2 rounded-xl px-3 py-1.5 text-[11px] font-semibold text-blue-700"><Link2 size={13} /><span className="min-w-0 flex-1">{linkSource ? `Linking from “${allRows.find(row => row.id === linkSource)?.title}” — select target item` : 'Select a source item, then a target item'}</span><button type="button" aria-label="Cancel dependency linking" onClick={() => { setLinkMode(false); setLinkSource(null); }} className="rounded-full p-1 hover:bg-white/70"><X size={12} /></button></div>}
+      <div className="flex min-w-0 items-start gap-3">
+        <Card className="hidden max-h-[calc(100dvh-9rem)] w-60 shrink-0 overflow-y-auto p-3 xl:block"><div className="mb-2 text-xs font-bold text-navy">Shapes & Projects</div>{palette}</Card>
+        <Card className="min-w-0 flex-1 overflow-hidden p-0">
+          <div className="max-w-full overflow-x-auto" data-testid="roadmap-canvas">
+            <div className="relative" style={{ width: layout.width, height: layout.height, minWidth: '100%' }}>
+              <div className="absolute left-0 right-0 top-0 h-9 bg-navy">{layout.years.map((year, index) => <div key={year} className="absolute top-0 flex h-9 items-center justify-center border-r border-white/20 text-xs font-bold text-white" style={{ left: layout.left + index * layout.yearWidth, width: layout.yearWidth }}>{year}</div>)}</div>
+              {(data.tracks || []).map((track: any, trackIndex: number) => {
+                const rows = layout.rowsByTrack[track.id] || [];
+                const top = layout.axisHeight + trackIndex * layout.trackHeight;
+                return <section key={track.id} aria-label={`${track.name} swimlane`} className="absolute left-0 border-b border-slate-200" style={{ top, width: layout.width, height: layout.trackHeight - 8 }}>
+                  <div className="sticky left-0 z-30 flex h-full items-center justify-center px-2 text-center text-xs font-bold text-white" style={{ width: layout.left, background: track.color }}>{track.name}</div>
+                  {rows.map(row => {
+                    const left = layout.x(row.start_date);
+                    const right = layout.x(row.end_date);
+                    const topOffset = 12 + (layout.laneById.get(row.id) || 0) * 72;
+                    const point = row.kind === 'milestone' || row.kind === 'go_live';
+                    const width = point ? 28 : Math.max(80, right - left);
+                    if (row.kind === 'wave') return <div key={row.id} className="absolute z-10 rounded-xl border-2 border-dashed border-blue-600/70 bg-blue-500/10 p-1.5" style={{ left, top: topOffset, width: Math.max(190, width) }}><button type="button" onClick={() => selectRow(row)} className="mb-1 block w-full truncate rounded-md bg-navy px-2 py-1 text-left text-[10px] font-bold text-white">{row.title} ({row.projects.length})</button><ScopeList projects={row.projects} onOpen={openProject} />{row.callout_items.length > 0 && <div className="mt-1 border-l-2 pl-1.5">{row.callout_items.slice(0, 3).map(item => <div key={item} className="truncate text-[9px] text-slate-500">{item}</div>)}</div>}</div>;
+                    if (point) return <button type="button" key={row.id} onClick={() => selectRow(row)} className="absolute z-10 flex w-28 -translate-x-3 flex-col items-center rounded p-1 text-center hover:bg-white/50" style={{ left, top: topOffset }}><span aria-hidden="true" className="text-xl leading-4" style={{ color: row.kind === 'go_live' ? '#E85D3F' : '#0B2249' }}>◆</span><span className="mt-1 line-clamp-2 text-[9px] font-bold text-slate-600">{row.title}</span></button>;
+                    return <button type="button" key={row.id} onClick={() => selectRow(row)} className="absolute z-10 flex h-8 items-center gap-1.5 truncate rounded-full px-3 text-left text-[10px] font-bold text-white shadow" style={{ left, top: topOffset, width, background: track.color }}><span className="h-2 w-2 shrink-0 rounded-full bg-white/80" /><span className="truncate">{row.title}</span></button>;
+                  })}
+                </section>;
               })}
-              {(d.bars || []).filter((b: any) => b.track_id === t.id && !(d.items || []).some((i: any) => i.track_id === t.id)).map((b: any) => {
-                const bx = x(b.start_date), bw = Math.max(x(b.end_date) - bx, 50), by = top + ti * trackH + 18 + (b.lane_row || 0) * 40;
-                return (
-                  <div key={b.id} className="absolute" style={{ left: bx, top: by }}>
-                    <button onClick={() => b.kind === 'wave' ? setWaveDel(b) : dispatch({ type: 'openProject', projectId: b.project_id })} className="flex h-7 items-center gap-1.5 rounded-full pr-5 text-[10px] font-bold text-white shadow" style={{ width: bw, background: t.color }}>
-                      <span className="ml-2 h-2 w-2 rounded-full" style={{ background: RAG_DOT[b.calculated_rag] || '#10B981' }} />
-                      <span className="truncate">{b.title}{b.kind === 'wave' ? ` (${b.projects.length})` : ''}</span>
-                    </button>
-                    <span className="absolute -right-1 top-1/2 h-3 w-3 -translate-y-1/2 rotate-45" style={{ background: b.milestone_type === 'template_complete' ? '#0B2249' : '#E85D3F' }} />
-                    {b.callout_items?.length > 0 && <div className="mt-0.5 border-l-2 pl-1.5" style={{ borderColor: t.color }}>{b.callout_items.slice(0, 5).map((c: string) => <div key={c} className="text-[9px] text-slate-500">{c}</div>)}</div>}
-                  </div>
-                );
-              })}
+              <svg aria-label="Roadmap dependency arrows" className="pointer-events-none absolute left-0 top-0 z-20" width={layout.width} height={layout.height} viewBox={`0 0 ${layout.width} ${layout.height}`}>
+                <defs><marker id="roadmap-arrow" markerWidth="8" markerHeight="8" refX="7" orient="auto"><path d="M0,0 L8,4 L0,8 z" fill="#2563EB" /></marker><marker id="roadmap-arrow-violation" markerWidth="8" markerHeight="8" refX="7" orient="auto"><path d="M0,0 L8,4 L0,8 z" fill="#E85D3F" /></marker></defs>
+                {(data.dependencies || []).map((dependency: any) => {
+                  const source = allRows.find(row => row.id === dependency.source_item_id);
+                  const target = allRows.find(row => row.id === dependency.target_item_id);
+                  if (!source || !target) return null;
+                  const sourceTrack = data.tracks.findIndex((track: any) => track.id === source.track_id);
+                  const targetTrack = data.tracks.findIndex((track: any) => track.id === target.track_id);
+                  if (sourceTrack < 0 || targetTrack < 0) return null;
+                  const sourceY = layout.axisHeight + sourceTrack * layout.trackHeight + 12 + (layout.laneById.get(source.id) || 0) * 72 + 18;
+                  const targetY = layout.axisHeight + targetTrack * layout.trackHeight + 12 + (layout.laneById.get(target.id) || 0) * 72 + 18;
+                  const violation = Boolean(dependency.is_violation);
+                  return <path key={dependency.id} data-dependency={dependency.id} d={orthogonalDependencyPath(layout.x(source.end_date), sourceY, layout.x(target.start_date), targetY)} fill="none" stroke={violation ? '#E85D3F' : '#2563EB'} strokeWidth="2" strokeDasharray={violation ? '6 4' : undefined} markerEnd={violation ? 'url(#roadmap-arrow-violation)' : 'url(#roadmap-arrow)'} />;
+                })}
+              </svg>
+              {data.today && <div aria-hidden="true" className="pointer-events-none absolute bottom-7 top-9 z-0 border-l-2 border-dotted border-rose-400" style={{ left: layout.x(data.today) }} />}
+              <div className="absolute bottom-0 flex h-7" style={{ left: layout.left, width: layout.years.length * layout.yearWidth }}>{layout.years.map(year => [1, 2, 3, 4].map(quarter => <div key={`${year}-Q${quarter}`} className="flex items-center justify-center border-l border-slate-200 text-[9px] font-semibold text-slate-500" style={{ width: layout.yearWidth / 4 }}>Q{quarter}</div>))}</div>
             </div>
-          ))}
-          <div style={{ height: top + d.tracks.length * trackH + 20 }} />
-          <div className="absolute bottom-0 flex" style={{ left, width: years.length * yearW }}>
-            {years.map(y => [1, 2, 3, 4].map(q => <div key={y + '-Q' + q} className="border-l border-slate-200 text-center text-[9px] font-semibold text-slate-400" style={{ width: yearW / 4 }}>Q{q}</div>))}
           </div>
-        </div>
-      </Card>
+        </Card>
       </div>
-      {paletteOpen && (
-        <div className="fixed inset-0 z-[90] xl:hidden">
-          <div className="absolute inset-0 bg-navy/40 backdrop-blur-sm" onClick={() => setPaletteOpen(false)} />
-          <div className="glass-panel absolute bottom-0 left-0 top-0 w-[264px] overflow-y-auto p-3 shadow-2xl">
-            <div className="mb-2 flex items-center justify-between">
-              <span className="text-xs font-bold text-navy">Palette</span>
-              <button onClick={() => setPaletteOpen(false)} aria-label="Close palette" className="flex h-6 w-6 items-center justify-center rounded-full text-slate-500 hover:bg-white/80"><X size={13} /></button>
-            </div>
-            {palette}
-          </div>
-        </div>
-      )}
-      {insp && (
-        <Modal title={`${insp.item_type}: ${insp.title}`} onClose={() => setInsp(null)} footer={<button onClick={() => setInsp(null)} className="rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-semibold text-slate-600">Close</button>}>
-          <div className="space-y-1 text-xs"><div><b>Track:</b> {d.tracks.find((t: any) => t.id === insp.track_id)?.name}</div><div><b>Dates:</b> {insp.start_date} → {insp.end_date}</div>{insp.project_id && <button onClick={() => { setInsp(null); dispatch({ type: 'openProject', projectId: insp.project_id }); }} className="btn-glass-primary px-3 py-1.5 text-xs font-bold">Open Project Dashboard →</button>}</div>
-        </Modal>
-      )}
-      <div className="flex flex-wrap gap-3 text-[10px] text-slate-500"><span>◆ coral = Go-Live</span><span>◆ navy = Milestone</span><span>┆ dotted red = Today</span><span>L01_2026… = releases</span><span>blue arrow = dependency (red dashed = conflict)</span></div>
-      {settingsOpen && settingsForm && (
-        <Modal title="Roadmap Years & Length" onClose={() => setSettingsOpen(false)} footer={<>
-          <button onClick={() => setSettingsOpen(false)} className="rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-semibold text-slate-600">Cancel</button>
-          <button onClick={async () => { await api('/roadmap/settings', 'POST', { program_id: d.program_id, start_year: +settingsForm.start_year, length_years: +settingsForm.length_years, snap_unit: settingsForm.snap_unit }); setSettingsOpen(false); toast.push('success', 'Roadmap years saved ✓'); load(); }} className="rounded-lg bg-navy px-3 py-1.5 text-xs font-semibold text-white">Save</button>
-        </>}>
-          <div className="grid grid-cols-2 gap-2">
-            <FormField label="Start year"><select value={settingsForm.start_year} onChange={e => setSettingsForm({ ...settingsForm, start_year: +e.target.value })} className={inputCls + ' w-full py-1.5 text-xs'}>{Array.from({ length: 16 }, (_, i) => 2020 + i).map(y => <option key={y} value={y}>{y}</option>)}</select></FormField>
-            <FormField label="Length"><select value={settingsForm.length_years} onChange={e => setSettingsForm({ ...settingsForm, length_years: +e.target.value })} className={inputCls + ' w-full py-1.5 text-xs'}>{[2, 3, 4, 5, 6, 8, 10].map(n => <option key={n} value={n}>{n} yrs</option>)}</select></FormField>
-          </div>
-          <div className="mt-1 text-[11px] text-slate-500">Timeline: {settingsForm.start_year}–{+settingsForm.start_year + +settingsForm.length_years - 1}</div>
-        </Modal>
-      )}
-      {tracksOpen && (
-        <Modal title="Manage Tracks / Swimlanes" onClose={() => { setTracksOpen(false); setTrackDel(null); }} footer={<button onClick={() => { setTracksOpen(false); setTrackDel(null); }} className="rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-semibold text-slate-600">Done</button>}>
-          <div className="space-y-1.5">
-            {(d.tracks || []).map((t: any) => (
-              <div key={t.id} className="flex items-center gap-2 rounded-lg border border-white/70 bg-white/60 px-2 py-1.5">
-                <span className="h-3 w-3 rounded-full" style={{ background: t.color }} />
-                <span className="flex-1 text-xs font-bold text-slate-700">{t.name}</span>
-                <RowActionMenu actions={[{ label: 'Delete Track', destructive: true, onClick: () => setTrackDel(t) }]} />
-              </div>
-            ))}
-          </div>
-          <div className="mt-2 flex gap-2">
-            <input value={newTrack} onChange={e => setNewTrack(e.target.value)} placeholder="New swimlane name…" className={inputCls + ' flex-1 py-1.5 text-xs'} />
-            <button onClick={async () => { if (!newTrack.trim()) return; await api('/roadmap/tracks/save', 'POST', { program_id: d.program_id, name: newTrack.trim(), position: (d.tracks || []).length }); setNewTrack(''); toast.push('success', 'Track added ✓'); load(); }} className="btn-glass-primary px-3 py-1.5 text-xs font-bold">+ Add</button>
-          </div>
-          {trackDel && (
-            <ConfirmDialog title={`Delete swimlane “${trackDel.name}”?`} message="Items on this lane are not deleted." destructive confirmLabel="Delete"
-              onCancel={() => setTrackDel(null)}
-              onConfirm={async () => { await api('/roadmap/tracks/delete', 'POST', { id: trackDel.id }); setTrackDel(null); toast.push('success', 'Track deleted ✓'); load(); }} />
-          )}
-        </Modal>
-      )}
-      {addType && (
-        <Modal title={addType === 'wave' ? 'Add Wave Group' : addType === 'milestone' ? 'Add Milestone' : 'Add Go-Live'} onClose={() => setAddType(null)} footer={<>
-          <button onClick={() => setAddType(null)} className="rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-semibold text-slate-600">Cancel</button>
-          <button onClick={saveNewItem} disabled={!newItem.title || !newItem.track_id || !newItem.start_date || (addType === 'wave' && !newItem.end_date)} className="rounded-lg bg-navy px-3 py-1.5 text-xs font-semibold text-white disabled:opacity-40">Add to Roadmap</button>
-        </>}>
-          <FormField label="Title *"><input autoFocus value={newItem.title} onChange={e => setNewItem({ ...newItem, title: e.target.value })} className={inputCls + ' w-full py-1.5 text-xs'} /></FormField>
-          <div className="grid grid-cols-2 gap-2">
-            <FormField label="Swimlane *"><select value={newItem.track_id} onChange={e => setNewItem({ ...newItem, track_id: e.target.value })} className={inputCls + ' w-full py-1.5 text-xs'}><option value="">—</option>{d.tracks.map((t: any) => <option key={t.id} value={t.id}>{t.name}</option>)}</select></FormField>
-            <FormField label={addType === 'wave' ? 'Start date *' : 'Date *'}><input type="date" value={newItem.start_date} onChange={e => setNewItem({ ...newItem, start_date: e.target.value, end_date: addType === 'wave' ? newItem.end_date : e.target.value })} className={inputCls + ' w-full py-1.5 text-xs'} /></FormField>
-            {addType === 'wave' && <FormField label="End date *"><input type="date" value={newItem.end_date} onChange={e => setNewItem({ ...newItem, end_date: e.target.value })} className={inputCls + ' w-full py-1.5 text-xs'} /></FormField>}
-          </div>
-        </Modal>
-      )}
-      {assignFor && (
-        <Modal title={`Add ${assignFor} to Wave…`} onClose={() => setAssignFor(null)} footer={<button onClick={() => setAssignFor(null)} className="rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-semibold text-slate-600">Cancel</button>}>
-          <div className="space-y-1.5">
-            {(d.items || []).filter((i: any) => i.item_type === 'wave').map((w: any) => (
-              <button key={w.id} onClick={async () => { await api('/roadmap/waves/assign-project', 'POST', { wave_item_id: w.id, project_id: assignFor, program_id: d.program_id }); setAssignFor(null); toast.push('success', `${assignFor} added to “${w.title}” ✓`); load(); }}
-                className="block w-full rounded-lg border border-white/70 bg-white/60 px-3 py-2 text-left text-xs font-bold text-slate-700 hover:bg-white/90 hover:text-[#2563EB]">
-                {w.title} <span className="text-slate-400">· {(w.projects || []).length} projects</span>
-              </button>
-            ))}
-            {!(d.items || []).some((i: any) => i.item_type === 'wave') && <div className="text-xs text-slate-400">No wave groups yet — add one from the ⋮ menu.</div>}
-          </div>
-        </Modal>
-      )}
-      {placeFor && (
-        <Modal title={`Place ${placeFor} on Lane…`} onClose={() => setPlaceFor(null)} footer={<>
-          <button onClick={() => setPlaceFor(null)} className="rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-semibold text-slate-600">Cancel</button>
-          <button onClick={async () => { await api('/roadmap/items/save', 'POST', { program_id: d.program_id, track_id: placeTrack, item_type: 'project', title: placeFor, project_id: placeFor, start_date: d.today, end_date: d.today }); setPlaceFor(null); toast.push('success', `${placeFor} placed on roadmap ✓`); load(); }} disabled={!placeTrack} className="rounded-lg bg-navy px-3 py-1.5 text-xs font-semibold text-white disabled:opacity-40">Place as Individual Project</button>
-        </>}>
-          <FormField label="Swimlane *"><select value={placeTrack} onChange={e => setPlaceTrack(e.target.value)} className={inputCls + ' w-full py-1.5 text-xs'}><option value="">—</option>{d.tracks.map((t: any) => <option key={t.id} value={t.id}>{t.name}</option>)}</select></FormField>
-        </Modal>
-      )}
-      {waveDel && (
-        <Modal title={`Wave: ${waveDel.title}`} onClose={() => setWaveDel(null)} footer={<>
-          <button onClick={() => setWaveDel(null)} className="rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-semibold text-slate-600">Close</button>
-          <ConfirmDialogTrigger wave={waveDel} onDone={() => { setWaveDel(null); load(); }} />
-        </>}>
-          <div className="space-y-1 text-xs"><div><b>Dates:</b> {waveDel.start_date} → {waveDel.end_date} ({waveDel.date_mode})</div><div><b>RAG:</b> {waveDel.calculated_rag} · <b>Progress:</b> {waveDel.progress_pct}%</div>
-            {(waveDel.projects || []).map((p: any) => <button key={p.id} onClick={() => { setWaveDel(null); dispatch({ type: 'openProject', projectId: p.id }); }} className="block w-full rounded border border-slate-100 px-2 py-1 text-left font-semibold hover:bg-slate-50">{p.id} · {p.name} →</button>)}
-          </div>
-        </Modal>
-      )}
-      {prepop && (
-        <ConfirmDialog title="Auto-Populate Roadmap" message="Create the 5 standard swimlanes, L01 release markers, and classify existing projects into tracks/waves? Idempotent — existing edits are kept." confirmLabel="Auto-Populate"
-          onCancel={() => setPrepop(false)}
-          onConfirm={async () => { await api('/roadmap/prepopulate', 'POST', { program_id: d.program_id }); setPrepop(false); toast.push('success', 'Roadmap populated ✓'); load(); }} />
-      )}
+      <div className="flex flex-wrap gap-3 text-[10px] text-slate-500"><span>◆ coral = Go-Live</span><span>◆ navy = Milestone</span><span>Top axis: years · bottom axis: quarters</span><span>Orthogonal blue arrow = dependency · red dashed = conflict</span></div>
+      {paletteOpen && createPortal(<div className="fixed inset-0 z-[90] xl:hidden"><button type="button" aria-label="Close Shapes and Projects drawer" className="absolute inset-0 bg-slate-950/45 backdrop-blur-sm" onClick={() => setPaletteOpen(false)} /><aside role="dialog" aria-modal="true" aria-labelledby="roadmap-palette-title" className="modal-surface absolute bottom-0 left-0 top-0 w-[min(320px,90vw)] overflow-y-auto border-r p-3 shadow-2xl"><div className="sticky top-0 z-10 -mx-3 mb-2 flex items-center justify-between border-b border-slate-200 bg-inherit px-3 py-2"><span id="roadmap-palette-title" className="text-xs font-bold text-navy">Shapes & Projects</span><button ref={drawerCloseRef} type="button" onClick={() => setPaletteOpen(false)} aria-label="Close Shapes and Projects" className="flex h-7 w-7 items-center justify-center rounded-full text-slate-500 hover:bg-white/80"><X size={14} /></button></div>{palette}</aside></div>, document.body)}
+      {inspector && <Modal title={`${inspector.kind.replace('_', ' ')}: ${inspector.title}`} onClose={() => setInspector(null)} footer={<><button type="button" onClick={() => setInspector(null)} className={secondaryCls}>Close</button>{inspector.kind === 'wave' && <button type="button" onClick={() => { setUnbundle(inspector); setInspector(null); }} className="rounded-lg bg-rose-500 px-3 py-1.5 text-xs font-semibold text-white">Unbundle Wave</button>}{inspector.project_id && <button type="button" onClick={() => { const projectId = inspector.project_id!; setInspector(null); openProject(projectId); }} className={primaryCls}>Open Project Dashboard →</button>}</>}><div className="space-y-2 text-xs"><div><b>Track:</b> {data.tracks.find((track: any) => track.id === inspector.track_id)?.name}</div><div><b>Dates:</b> {inspector.start_date} → {inspector.end_date}</div>{inspector.calculated_rag && <div><b>RAG:</b> {inspector.calculated_rag}</div>}<div><b>Entity scope</b><div className="mt-1 rounded-lg border border-slate-200 p-2"><ScopeList projects={inspector.projects} onOpen={projectId => { setInspector(null); openProject(projectId); }} /></div></div></div></Modal>}
+      {settingsForm && <Modal title="Roadmap Years & Length" onClose={() => setSettingsForm(null)} footer={<><button type="button" onClick={() => setSettingsForm(null)} className={secondaryCls}>Cancel</button><button type="button" onClick={async () => { const ok = await mutate('/roadmap/settings', { program_id: data.program_id, start_year: Number(settingsForm.start_year), length_years: Number(settingsForm.length_years), snap_unit: settingsForm.snap_unit }, 'Roadmap years saved'); if (ok) setSettingsForm(null); }} className={primaryCls}>Save</button></>}><div className="grid grid-cols-2 gap-2"><FormField label="Start year"><select value={settingsForm.start_year} onChange={event => setSettingsForm({ ...settingsForm, start_year: Number(event.target.value) })} className={inputCls + ' py-1.5 text-xs'}>{Array.from({ length: 16 }, (_, index) => new Date().getFullYear() - 5 + index).map(year => <option key={year} value={year}>{year}</option>)}</select></FormField><FormField label="Length"><select value={settingsForm.length_years} onChange={event => setSettingsForm({ ...settingsForm, length_years: Number(event.target.value) })} className={inputCls + ' py-1.5 text-xs'}>{[1, 2, 3, 4, 5, 6, 8, 10, 12].map(length => <option key={length} value={length}>{length} yrs</option>)}</select></FormField></div><div className="mt-2 text-[11px] text-slate-500">Timeline: {settingsForm.start_year}–{Number(settingsForm.start_year) + Number(settingsForm.length_years) - 1} · top years / bottom quarters</div></Modal>}
+      {tracksOpen && <Modal title="Manage Tracks / Swimlanes" onClose={() => { setTracksOpen(false); setTrackDelete(null); }} footer={<button type="button" onClick={() => { setTracksOpen(false); setTrackDelete(null); }} className={secondaryCls}>Done</button>}><div className="space-y-1.5">{data.tracks.map((track: any) => <div key={track.id} className="flex items-center gap-2 rounded-lg border border-slate-200 bg-white/60 px-2 py-1.5"><span className="h-3 w-3 rounded-full" style={{ background: track.color }} /><span className="flex-1 text-xs font-bold text-slate-700">{track.name}</span><RowActionMenu label={`Actions for ${track.name}`} actions={[{ label: 'Delete Track', destructive: true, onClick: () => setTrackDelete(track) }]} /></div>)}</div><div className="mt-3 flex gap-2"><input aria-label="New swimlane name" value={newTrack} onChange={event => setNewTrack(event.target.value)} placeholder="New swimlane name…" className={inputCls + ' flex-1 py-1.5 text-xs'} /><button type="button" onClick={async () => { if (!newTrack.trim()) return; const ok = await mutate('/roadmap/tracks/save', { program_id: data.program_id, name: newTrack.trim(), position: data.tracks.length }, 'Track added'); if (ok) setNewTrack(''); }} className={primaryCls}>+ Add</button></div>{trackDelete && <ConfirmDialog title={`Delete swimlane “${trackDelete.name}”?`} message="Only empty swimlanes can be deleted. Move projects, waves, and items first." destructive confirmLabel="Delete" onCancel={() => setTrackDelete(null)} onConfirm={async () => { const ok = await mutate('/roadmap/tracks/delete', { id: trackDelete.id }, 'Track deleted'); if (ok) setTrackDelete(null); }} />}</Modal>}
+      {addType && <Modal title={addType === 'wave' ? 'Add Wave Group' : addType === 'milestone' ? 'Add Milestone' : 'Add Go-Live'} onClose={() => setAddType(null)} footer={<><button type="button" onClick={() => setAddType(null)} className={secondaryCls}>Cancel</button><button type="button" onClick={async () => { const ok = await mutate('/roadmap/items/save', { program_id: data.program_id, track_id: newItem.track_id, item_type: addType, title: newItem.title, start_date: newItem.start_date, end_date: addType === 'wave' ? newItem.end_date : newItem.start_date }, 'Added to roadmap'); if (ok) setAddType(null); }} disabled={!newItem.title || !newItem.track_id || !newItem.start_date || (addType === 'wave' && !newItem.end_date)} className={primaryCls}>Add to Roadmap</button></>}><FormField label="Title *"><input autoFocus value={newItem.title} onChange={event => setNewItem({ ...newItem, title: event.target.value })} className={inputCls + ' py-1.5 text-xs'} /></FormField><div className="grid grid-cols-1 gap-2 sm:grid-cols-2"><FormField label="Swimlane *"><select value={newItem.track_id} onChange={event => setNewItem({ ...newItem, track_id: event.target.value })} className={inputCls + ' py-1.5 text-xs'}><option value="">—</option>{data.tracks.map((track: any) => <option key={track.id} value={track.id}>{track.name}</option>)}</select></FormField><FormField label={addType === 'wave' ? 'Start date *' : 'Date *'}><input type="date" value={newItem.start_date} onChange={event => setNewItem({ ...newItem, start_date: event.target.value, end_date: addType === 'wave' ? newItem.end_date : event.target.value })} className={inputCls + ' py-1.5 text-xs'} /></FormField>{addType === 'wave' && <FormField label="End date *"><input type="date" value={newItem.end_date} onChange={event => setNewItem({ ...newItem, end_date: event.target.value })} className={inputCls + ' py-1.5 text-xs'} /></FormField>}</div></Modal>}
+      {assignFor && <Modal title={`Add ${assignFor} to Wave`} onClose={() => setAssignFor(null)} footer={<button type="button" onClick={() => setAssignFor(null)} className={secondaryCls}>Cancel</button>}><div className="space-y-1.5">{allRows.filter(row => row.kind === 'wave').map(wave => <button type="button" key={wave.id} onClick={async () => { const ok = await mutate('/roadmap/waves/assign-project', { wave_item_id: wave.id, project_id: assignFor, program_id: data.program_id }, `${assignFor} added to ${wave.title}`); if (ok) setAssignFor(null); }} className="block w-full rounded-lg border border-slate-200 bg-white/60 px-3 py-2 text-left text-xs font-bold text-slate-700 hover:bg-blue-50">{wave.title}<span className="text-slate-400"> · {wave.projects.length} projects</span></button>)}{!allRows.some(row => row.kind === 'wave') && <EmptyState>No wave groups yet. Add one from the row menu.</EmptyState>}</div></Modal>}
+      {placeFor && <Modal title={`Place ${placeFor} on Lane`} onClose={() => setPlaceFor(null)} footer={<><button type="button" onClick={() => setPlaceFor(null)} className={secondaryCls}>Cancel</button><button type="button" onClick={async () => { const project = data.all_program_projects.find((item: any) => item.id === placeFor); const ok = await mutate('/roadmap/items/save', { program_id: data.program_id, track_id: placeForm.track_id, item_type: 'project', title: project?.name || placeFor, project_id: placeFor, start_date: placeForm.start_date, end_date: placeForm.end_date }, `${placeFor} placed on roadmap`); if (ok) setPlaceFor(null); }} disabled={!placeForm.track_id || !placeForm.start_date || !placeForm.end_date} className={primaryCls}>Place as Individual Project</button></>}><FormField label="Swimlane *"><select value={placeForm.track_id} onChange={event => setPlaceForm({ ...placeForm, track_id: event.target.value })} className={inputCls + ' py-1.5 text-xs'}><option value="">—</option>{data.tracks.map((track: any) => <option key={track.id} value={track.id}>{track.name}</option>)}</select></FormField><div className="grid grid-cols-2 gap-2"><FormField label="Start date"><input type="date" value={placeForm.start_date} onChange={event => setPlaceForm({ ...placeForm, start_date: event.target.value })} className={inputCls + ' py-1.5 text-xs'} /></FormField><FormField label="End date"><input type="date" value={placeForm.end_date} onChange={event => setPlaceForm({ ...placeForm, end_date: event.target.value })} className={inputCls + ' py-1.5 text-xs'} /></FormField></div></Modal>}
+      {unbundle && <ConfirmDialog title="Unbundle wave?" message={`Return ${unbundle.projects.length} projects to standalone bars. No projects are deleted.`} destructive confirmLabel="Unbundle" onCancel={() => setUnbundle(null)} onConfirm={async () => { const ok = await mutate('/roadmap/waves/delete', { id: unbundle.id }, 'Wave unbundled'); if (ok) setUnbundle(null); }} />}
+      {prepopulate && <ConfirmDialog title="Auto-Populate Roadmap" message="Create standard swimlanes and classify existing projects into tracks and waves. Existing edits are kept." confirmLabel="Auto-Populate" onCancel={() => setPrepopulate(false)} onConfirm={async () => { const ok = await mutate('/roadmap/prepopulate', { program_id: data.program_id }, 'Roadmap populated'); if (ok) setPrepopulate(false); }} />}
     </div>
   );
-}
-function ConfirmDialogTrigger({ wave, onDone }: { wave: any; onDone: () => void }) {
-  const toast = useToast();
-  const [confirm, setConfirm] = useState(false);
-  return confirm ? <ConfirmDialog title="Unbundle wave?" message={`Return ${wave.projects.length} projects to standalone bars? No projects are deleted.`} destructive confirmLabel="Unbundle" onCancel={() => setConfirm(false)} onConfirm={async () => { await api('/roadmap/waves/delete', 'POST', { id: wave.id }); toast.push('success', 'Wave unbundled ✓'); setConfirm(false); onDone(); }} />
-    : <button onClick={() => setConfirm(true)} className="rounded-lg bg-rose-500 px-3 py-1.5 text-xs font-semibold text-white">Unbundle Wave</button>;
 }

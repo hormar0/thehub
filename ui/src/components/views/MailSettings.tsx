@@ -1,47 +1,61 @@
 import { useEffect, useState } from 'react';
 import { api } from '../../lib/api';
-import { Card, inputCls } from '../ui';
+import { Card, ErrorState, LoadingState, inputCls } from '../ui';
+import { useToast } from '../Dialog';
 
 const KEYS = ['smtp_host', 'smtp_port', 'smtp_user', 'smtp_password', 'smtp_from', 'smtp_tls'];
+const MASK = '••••••••';
 
 export default function MailSettings() {
-  const [v, setV] = useState<Record<string, string>>({ smtp_port: '587', smtp_tls: '1' });
-  const [msg, setMsg] = useState('');
+  const toast = useToast();
+  const [values, setValues] = useState<Record<string, string> | null>(null);
+  const [error, setError] = useState('');
+  const [busy, setBusy] = useState(false);
   useEffect(() => {
-    api<any>('/settings').then(s => {
-      const st = s.program_settings || [];
-      const m: Record<string, string> = { smtp_port: '587', smtp_tls: '1' };
-      st.forEach((x: any) => { if (KEYS.includes(x.key)) m[x.key] = x.value; });
-      setV(m);
-    }).catch(() => {});
+    api<any>('/settings').then(settings => {
+      const next: Record<string, string> = { smtp_port: '587', smtp_tls: '1' };
+      (settings.program_settings || []).forEach((item: any) => { if (KEYS.includes(item.key)) next[item.key] = item.value; });
+      setValues(next);
+    }).catch(reason => setError(String(reason)));
   }, []);
   const save = async () => {
-    for (const k of KEYS) await api('/settings/set', 'POST', { key: k, value: v[k] || '' });
-    setMsg('SMTP settings saved ✓');
+    if (!values) return;
+    setBusy(true);
+    setError('');
+    try {
+      for (const key of KEYS) {
+        const value = values[key] || '';
+        if (key === 'smtp_password' && value === MASK) continue;
+        await api('/settings/set', 'POST', { key, value });
+      }
+      toast.push('success', 'SMTP settings saved');
+    } catch (reason) { setError(String(reason)); } finally { setBusy(false); }
   };
   const test = async () => {
-    const r = await api<any>('/mail/test', 'POST', { to: v.smtp_from || 'test@localhost' });
-    setMsg(`Test mail sent via ${r.via === 'smtp' ? 'SMTP ✓' : 'outbox (configure SMTP first)'}`);
+    if (!values) return;
+    setBusy(true);
+    setError('');
+    try {
+      const result = await api<any>('/mail/test', 'POST', { to: values.smtp_from || 'test@localhost' });
+      toast.push('success', `Test mail accepted via ${result.via === 'smtp' ? 'SMTP' : 'local outbox'}`);
+    } catch (reason) { setError(String(reason)); } finally { setBusy(false); }
   };
+  if (!values) return error ? <ErrorState message={error} /> : <LoadingState />;
+  const update = (key: string, value: string) => setValues({ ...values, [key]: value });
   return (
-    <Card className="mb-4 p-4">
-      <div className="mb-2 text-sm font-bold text-navy">SMTP (email for password reset)</div>
-      <div className="grid grid-cols-2 gap-2">
-        <input placeholder="SMTP host (e.g. smtp.gmail.com)" value={v.smtp_host || ''} onChange={e => setV({ ...v, smtp_host: e.target.value })} className={inputCls + ' py-1.5 text-xs'} />
-        <input placeholder="Port (587)" value={v.smtp_port || ''} onChange={e => setV({ ...v, smtp_port: e.target.value })} className={inputCls + ' py-1.5 text-xs'} />
-        <input placeholder="Username" value={v.smtp_user || ''} onChange={e => setV({ ...v, smtp_user: e.target.value })} className={inputCls + ' py-1.5 text-xs'} />
-        <input type="password" placeholder="Password / app password" value={v.smtp_password || ''} onChange={e => setV({ ...v, smtp_password: e.target.value })} className={inputCls + ' py-1.5 text-xs'} />
-        <input placeholder="From address" value={v.smtp_from || ''} onChange={e => setV({ ...v, smtp_from: e.target.value })} className={inputCls + ' py-1.5 text-xs'} />
-        <select value={v.smtp_tls || '1'} onChange={e => setV({ ...v, smtp_tls: e.target.value })} className={inputCls + ' py-1.5 text-xs'}>
-          <option value="1">STARTTLS (587)</option><option value="0">SSL (465)</option>
-        </select>
+    <Card className="p-4">
+      <div className="mb-1 text-sm font-bold text-navy">Mail SMTP</div><p className="mb-3 text-[11px] text-slate-500">Used for password resets and invoice-basis email. Leave the masked password unchanged to keep the existing secret.</p>
+      {error && <div className="mb-3"><ErrorState message={error} /></div>}
+      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+        <label className="text-[11px] font-semibold text-slate-500">SMTP host<input aria-label="SMTP host" value={values.smtp_host || ''} onChange={event => update('smtp_host', event.target.value)} className={inputCls + ' mt-1 py-1.5 text-xs'} /></label>
+        <label className="text-[11px] font-semibold text-slate-500">Port<input aria-label="SMTP port" type="number" value={values.smtp_port || ''} onChange={event => update('smtp_port', event.target.value)} className={inputCls + ' mt-1 py-1.5 text-xs'} /></label>
+        <label className="text-[11px] font-semibold text-slate-500">Username<input aria-label="SMTP username" autoComplete="off" value={values.smtp_user || ''} onChange={event => update('smtp_user', event.target.value)} className={inputCls + ' mt-1 py-1.5 text-xs'} /></label>
+        <label className="text-[11px] font-semibold text-slate-500">Password<input aria-label="SMTP password" type="password" autoComplete="new-password" value={values.smtp_password || ''} onChange={event => update('smtp_password', event.target.value)} className={inputCls + ' mt-1 py-1.5 text-xs'} /></label>
+        <label className="text-[11px] font-semibold text-slate-500">From address<input aria-label="SMTP from address" type="email" value={values.smtp_from || ''} onChange={event => update('smtp_from', event.target.value)} className={inputCls + ' mt-1 py-1.5 text-xs'} /></label>
+        <label className="text-[11px] font-semibold text-slate-500">Security<select aria-label="SMTP security" value={values.smtp_tls || '1'} onChange={event => update('smtp_tls', event.target.value)} className={inputCls + ' mt-1 py-1.5 text-xs'}><option value="1">STARTTLS (587)</option><option value="0">SSL (465)</option></select></label>
       </div>
-      <div className="mt-2 flex items-center gap-2">
-        <button onClick={save} className="rounded-lg bg-navy px-3 py-1.5 text-xs font-semibold text-white">Save</button>
-        <button onClick={test} className="rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-semibold text-slate-600">Send test mail</button>
-        {msg && <span className="text-[11px] font-semibold text-emerald-600">{msg}</span>}
-      </div>
-      <div className="mt-1 text-[10px] text-slate-400">If no SMTP host is set, mail is written to app/mail_outbox.log instead.</div>
+      <div className="mt-4 flex flex-wrap items-center gap-2"><button type="button" disabled={busy} onClick={save} className="rounded-lg bg-navy px-3 py-1.5 text-xs font-semibold text-white disabled:opacity-40">Save</button><button type="button" disabled={busy} onClick={test} className="rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-semibold text-slate-600 disabled:opacity-40">Send test mail</button></div>
+      <p className="mt-2 text-[10px] text-slate-500">Without an SMTP host, messages are written to the local mail outbox.</p>
     </Card>
   );
 }

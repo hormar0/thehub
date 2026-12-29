@@ -1,9 +1,10 @@
 app/milestonehub.db
-
-app/milestonehub.db
 app/server.log
 app/mail_outbox.log
-.github_token
 app/milestonehub.db-wal
 app/milestonehub.db-shm
+.github_token
+__pycache__/
+*.pyc
 ui/logs/
+ui/node_modules/

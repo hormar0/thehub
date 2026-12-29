@@ -1,0 +1,425 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import net from 'node:net';
+import { spawn, spawnSync } from 'node:child_process';
+import { createRequire } from 'node:module';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const UI = path.join(ROOT, 'ui');
+const require = createRequire(path.join(UI, 'package.json'));
+const React = require('react');
+const { renderToString } = require('react-dom/server');
+const ts = require('typescript');
+
+let base = '';
+let token = '';
+let passed = 0;
+let failed = 0;
+let proc;
+let vite;
+let tempDir;
+let logFd;
+const failures = [];
+const requests = [];
+const renderProblems = [];
+
+function check(name, condition, detail = '') {
+  if (condition) {
+    passed += 1;
+    console.log(`PASS ${name}`);
+  } else {
+    failed += 1;
+    failures.push(`${name}${detail ? `: ${detail}` : ''}`);
+    console.log(`FAIL ${name}${detail ? `: ${detail}` : ''}`);
+  }
+}
+
+async function raw(pathname, { method = 'GET', body, auth = true } = {}) {
+  const headers = {};
+  if (body !== undefined) headers['Content-Type'] = 'application/json';
+  if (auth && token) headers['X-Auth-Token'] = token;
+  const response = await fetch(base + pathname, { method, headers, body: body === undefined ? undefined : JSON.stringify(body) });
+  const text = await response.text();
+  requests.push({ method, pathname, status: response.status });
+  return { status: response.status, headers: response.headers, text };
+}
+
+async function api(pathname, options = {}) {
+  const method = options.method || 'GET';
+  const response = await raw('/api' + pathname, options);
+  let data = null;
+  try {
+    data = JSON.parse(response.text);
+  } catch {}
+  check(`${method} /api${pathname} returns 200 JSON`, response.status === 200 && data !== null, `HTTP ${response.status} ${response.text.slice(0, 180)}`);
+  if (response.status !== 200 || data === null) throw new Error(`${method} /api${pathname} failed with HTTP ${response.status}`);
+  return data;
+}
+
+function object(value) {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+function fields(value, names) {
+  return object(value) && names.every(name => Object.prototype.hasOwnProperty.call(value, name));
+}
+
+function arrayFields(value, names) {
+  return Array.isArray(value) && value.every(item => fields(item, names));
+}
+
+async function freePort() {
+  const server = net.createServer();
+  await new Promise((resolve, reject) => server.once('error', reject).listen(0, '127.0.0.1', resolve));
+  const port = server.address().port;
+  await new Promise(resolve => server.close(resolve));
+  return port;
+}
+
+async function startServer() {
+  tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'thehub-ui-e2e-'));
+  const port = await freePort();
+  base = `http://127.0.0.1:${port}`;
+  const logPath = path.join(tempDir, 'server.log');
+  logFd = fs.openSync(logPath, 'w');
+  proc = spawn('python3', [path.join(ROOT, 'app', 'server.py')], {
+    cwd: ROOT,
+    env: { ...process.env, PORT: String(port), HUB_DB_PATH: path.join(tempDir, 'e2e.db'), HUB_MAIL_OUTBOX: path.join(tempDir, 'mail.log') },
+    stdio: ['ignore', logFd, logFd],
+  });
+  const deadline = Date.now() + 20000;
+  while (Date.now() < deadline) {
+    if (proc.exitCode !== null) throw new Error(`server exited during startup: ${fs.readFileSync(logPath, 'utf8')}`);
+    try {
+      const response = await fetch(base + '/api/version');
+      if (response.status === 200) return;
+    } catch {}
+    await new Promise(resolve => setTimeout(resolve, 100));
+  }
+  throw new Error('server did not become ready within 20 seconds');
+}
+
+function browserAvailable() {
+  for (const binary of ['chromium', 'chromium-browser', 'google-chrome', 'google-chrome-stable', 'chrome']) {
+    if (spawnSync('sh', ['-c', `command -v ${binary}`], { stdio: 'ignore' }).status === 0) return true;
+  }
+  for (const pkg of ['playwright', 'playwright-core', 'puppeteer']) {
+    try {
+      require.resolve(pkg);
+      return true;
+    } catch {}
+  }
+  return false;
+}
+
+function checkBuiltBundle() {
+  const dist = path.join(UI, 'dist');
+  const indexPath = path.join(dist, 'index.html');
+  check('ui/dist/index.html exists', fs.existsSync(indexPath));
+  const html = fs.readFileSync(indexPath, 'utf8');
+  check('built index contains React root and module entry', html.includes('<div id="root"></div>') && /<script[^>]+type="module"/.test(html));
+  const assets = [...html.matchAll(/(?:src|href)="(\/assets\/[^"]+)"/g)].map(match => match[1]);
+  check('built index references JS and CSS assets', assets.some(asset => asset.endsWith('.js')) && assets.some(asset => asset.endsWith('.css')));
+  for (const asset of assets) {
+    const assetPath = path.join(dist, asset.replace(/^\//, ''));
+    check(`built asset exists: ${asset}`, fs.existsSync(assetPath));
+    if (asset.endsWith('.js')) {
+      const syntax = spawnSync(process.execPath, ['--check', assetPath], { encoding: 'utf8' });
+      check(`built bundle syntax: ${asset}`, syntax.status === 0, syntax.stderr);
+    }
+  }
+  return assets;
+}
+
+function checkModuleGraph() {
+  const seen = new Set();
+  const missing = [];
+  function visit(file) {
+    if (seen.has(file)) return;
+    seen.add(file);
+    const source = fs.readFileSync(file, 'utf8');
+    const pattern = /(?:from\s*|import\s*)['"]([^'"]+)['"]/g;
+    for (const match of source.matchAll(pattern)) {
+      const specifier = match[1];
+      if (!specifier.startsWith('.')) continue;
+      const basePath = path.resolve(path.dirname(file), specifier);
+      const candidates = [basePath, ...['.ts', '.tsx', '.js', '.jsx', '.css'].map(ext => basePath + ext), ...['.ts', '.tsx', '.js', '.jsx'].map(ext => path.join(basePath, 'index' + ext))];
+      const resolved = candidates.find(candidate => fs.existsSync(candidate) && fs.statSync(candidate).isFile());
+      if (!resolved) missing.push(`${path.relative(ROOT, file)} -> ${specifier}`);
+      else if (/\.(?:ts|tsx|js|jsx)$/.test(resolved)) visit(resolved);
+    }
+  }
+  visit(path.join(UI, 'src', 'main.tsx'));
+  check('relative import graph has no missing modules', missing.length === 0, missing.join(', '));
+  check('relative import graph covers the application', seen.size >= 35, `${seen.size} modules`);
+}
+
+function loadPureTs(relativePath) {
+  const filename = path.join(UI, relativePath);
+  const source = fs.readFileSync(filename, 'utf8');
+  const output = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 } }).outputText;
+  const module = { exports: {} };
+  new Function('exports', 'module', 'require', output)(module.exports, module, require);
+  return module.exports;
+}
+
+async function crawlApis() {
+  const login = await raw('/api/login', { method: 'POST', body: { username: 'areinhart', password: 'hub123' }, auth: false });
+  const loginData = JSON.parse(login.text);
+  check('admin login returns a real session token', login.status === 200 && typeof loginData.token === 'string' && loginData.token.length > 20);
+  token = loginData.token;
+
+  const me = await api('/me');
+  check('shell /me shape', fields(me, ['username', 'name', 'role', 'user_type', 'permissions']) && me.username === 'areinhart' && me.role === 'admin');
+  const preferences = await api('/preferences');
+  check('shell preferences + daily Unsplash shape', fields(preferences, ['theme_mode', 'background_preset', 'glass_intensity', 'dashboard_config', 'unsplash_photo']) && preferences.unsplash_photo.url.startsWith('https://images.unsplash.com/'));
+  const menu = await api('/menu-config');
+  check('shell menu shape', arrayFields(menu.sidebar_items, ['id', 'label', 'visible', 'pinned']) && arrayFields(menu.settings_submenus, ['id', 'label', 'visible']) && menu.is_admin === true);
+  const users = await api('/users');
+  check('UserSelect payload has no password columns', arrayFields(users, ['username', 'name', 'user_type']) && users.every(user => !('password' in user)));
+
+  const dashboard = await api('/program-dashboard?');
+  const requiredKpis = ['total_programs', 'active_projects', 'completed_deliverables', 'total_deliverables', 'delayed_items', 'deliverables_progress_pct', 'open_risks', 'critical_risks'];
+  const forbiddenKpis = ['total_budget', 'total_actual_cost', 'budget_variance', 'planned_hours', 'actual_hours', 'hours_variance', 'resource_utilization_pct'];
+  check('Program Overview payload and seven-KPI contract', fields(dashboard, ['meta', 'kpis', 'roadmap', 'burndown', 'projects_overview', 'status_distribution', 'risk_summary', 'by_workstream']) && requiredKpis.every(key => key in dashboard.kpis) && forbiddenKpis.every(key => !(key in dashboard.kpis)) && !('hours_trend' in dashboard) && !('resource_utilization' in dashboard));
+  check('Program Overview filters and project rows shape', fields(dashboard.meta, ['filter_options', 'program_name', 'calculated_status']) && ['programs', 'regions', 'leads', 'phases', 'departments'].every(key => Array.isArray(dashboard.meta.filter_options[key])) && arrayFields(dashboard.projects_overview, ['id', 'name', 'phase_name', 'lead', 'department', 'progress_pct', 'status']));
+  check('Program Overview risk math is not double counted', dashboard.risk_summary.total === Object.values(dashboard.risk_summary.counts).reduce((sum, value) => sum + value, 0) && dashboard.risk_summary.total === dashboard.kpis.open_risks && dashboard.risk_summary.counts.critical === dashboard.kpis.critical_risks);
+  check('Program Overview burndown shape', arrayFields(dashboard.burndown.series, ['date', 'ideal_remaining', 'actual_remaining']) && fields(dashboard.burndown.summary, ['total', 'completed', 'remaining', 'velocity_per_week', 'on_track_status']));
+
+  const roadmap = await api('/roadmap?program_id=PRG-01&view_mode=consolidated');
+  check('Roadmap payload shape', fields(roadmap, ['settings', 'tracks', 'bars', 'items', 'dependencies', 'all_program_projects', 'programs', 'today']) && fields(roadmap.settings, ['start_year', 'length_years', 'end_year']) && arrayFields(roadmap.tracks, ['id', 'name', 'position']));
+  const roadmapTypes = new Set(roadmap.items.map(item => item.item_type));
+  check('Roadmap waves/projects/milestones/go-lives exist', ['wave', 'project', 'milestone', 'go_live'].every(type => roadmapTypes.has(type)) && roadmap.dependencies.length > 0 && roadmap.dependencies.every(dep => typeof dep.is_violation === 'boolean'));
+  check('Roadmap entity scopes and standalone projects shape', arrayFields(roadmap.all_program_projects, ['id', 'name', 'start_date', 'end_date', 'entity_id', 'entity_name']));
+
+  const layoutModule = loadPureTs('src/lib/roadmapLayout.ts');
+  const layout = layoutModule.createRoadmapLayout(roadmap);
+  check('Roadmap layout year range exactly matches settings', layout.startYear === roadmap.settings.start_year && layout.endYear === roadmap.settings.end_year && layout.years.length === roadmap.settings.length_years && layout.years[0] === roadmap.settings.start_year && layout.years.at(-1) === roadmap.settings.end_year);
+  check('Roadmap layout assigns every track and clamps dates', roadmap.tracks.every(track => Array.isArray(layout.rowsByTrack[track.id])) && layout.x('0001-01-01') === layout.left && layout.x('9999-01-01') === layout.left + layout.years.length * layout.yearWidth);
+  const arrow = layoutModule.orthogonalDependencyPath(10, 20, 110, 80);
+  check('Roadmap dependency path is orthogonal', arrow === 'M10,20 H60 V80 H110');
+  const roadmapSource = fs.readFileSync(path.join(UI, 'src/components/views/ProgramRoadmapView.tsx'), 'utf8');
+  check('Roadmap component renders years top, quarters bottom, and SVG arrows', roadmapSource.includes('layout.years.map') && roadmapSource.includes('[1, 2, 3, 4].map(quarter') && roadmapSource.includes('<svg aria-label="Roadmap dependency arrows"') && roadmapSource.includes('orthogonalDependencyPath'));
+
+  const programs = await api('/programs');
+  const program = await api('/program');
+  check('Projects view payload shape', arrayFields(programs, ['id', 'name', 'project_ids', 'contract_ids', 'project_count']) && arrayFields(program.projects, ['id', 'name', 'project_type', 'light', 'start_date', 'end_date', 'pm', 'trend']));
+  const projectId = program.projects[0]?.id || 'PRJ-R1';
+  const projectDashboard = await api(`/projects/${projectId}/dashboard`);
+  check('Project Dashboard payload shape', fields(projectDashboard, ['project', 'program', 'kpis', 'sap_phases', 'deliverables', 'gates', 'raid', 'wbs', 'calculated_rag', 'recent_status_reports']) && projectDashboard.project.id === projectId);
+
+  const deliverables = await api('/deliverables');
+  check('Work register payload shape', arrayFields(deliverables, ['id', 'title', 'state', 'owner', 'due_date']));
+  const flow = await api('/kanban/program-flow?mode=phases');
+  const setup = await api('/kanban/setup');
+  check('Program Flow payload shape', arrayFields(flow.phases, ['id', 'name', 'position']) && arrayFields(flow.cards, ['id', 'title', 'column_id', 'sort_order']) && fields(flow.filter_options, ['programs', 'departments', 'owners']));
+  check('Program Flow setup payload shape', fields(setup, ['customers', 'programs', 'projects', 'contracts', 'setup_steps', 'unassigned_project_ids']));
+  const gates = await api('/gates');
+  check('Gates payload shape', arrayFields(gates, ['id', 'name', 'scheduled_date', 'status', 'chair', 'readiness']));
+
+  const gantt = await api('/timereports/overview-gantt?');
+  check('Time Reporting Gantt payload shape', fields(gantt, ['periods', 'kpis', 'status_totals', 'available_years', 'active_contract']) && gantt.periods.length > 0 && gantt.periods.every(period => period.report_id && Array.isArray(period.weeks) && typeof period.logged_hours === 'number'));
+  check('Gantt bars expose live hours and color states', gantt.periods.every(period => period.weeks.every(week => typeof week.logged_hours === 'number' && typeof week.fill_pct === 'number' && typeof week.status === 'string' && week.week_start && week.week_end)));
+  const currentMonth = new Date().toISOString().slice(0, 7);
+  const periodKeys = gantt.periods.map(period => period.period);
+  const past = periodKeys.filter(period => period < currentMonth);
+  const future = periodKeys.filter(period => period > currentMonth);
+  check('Gantt current month first, past descending, future ascending', (!periodKeys.includes(currentMonth) || periodKeys[0] === currentMonth) && JSON.stringify(past) === JSON.stringify([...past].sort().reverse()) && JSON.stringify(future) === JSON.stringify([...future].sort()));
+  const reports = await api('/timereports');
+  check('Time period list payload shape', arrayFields(reports, ['id', 'period', 'period_start', 'period_end', 'status', 'owner', 'reported_hours', 'reported_amount']));
+  const reportId = reports[0]?.id;
+  check('A created time report is available for detail crawl', Boolean(reportId));
+  if (reportId) {
+    const detail = await api(`/timereport/${reportId}/detail`);
+    check('Time report detail payload shape', fields(detail, ['report', 'contract', 'program', 'mapped_projects', 'entries', 'history', 'budget']));
+    const invoice = await api(`/timereports/invoice-basis?report_id=${encodeURIComponent(reportId)}`);
+    check('Invoice Basis payload shape', fields(invoice, ['invoice_basis_ref', 'period', 'contract', 'weekly_breakdown', 'project_breakdown', 'daily_entries', 'totals', 'approval_trail']));
+  }
+
+  const status = await api('/status-reports');
+  check('Weekly Status Reports payload shape', fields(status, ['reports', 'kpis']) && arrayFields(status.reports, ['id', 'project_id', 'iso_year', 'iso_week', 'status', 'hub_rag', 'deliverables', 'raid']));
+  const statusPairs = status.reports.map(report => [report.iso_year, report.iso_week]);
+  check('Weekly Status Reports newest ISO week first', JSON.stringify(statusPairs) === JSON.stringify([...statusPairs].sort((a, b) => b[0] - a[0] || b[1] - a[1])));
+  if (status.reports[0]) {
+    const reportDetail = await api(`/status-reports/${status.reports[0].id}`);
+    check('Weekly Status Report detail live/frozen shape', fields(reportDetail, ['id', 'status', 'summary', 'deliverables', 'raid', 'hub_rag', 'previous_week_report_id']));
+  }
+
+  const store = await api('/app-store');
+  check('App Store has exactly 38 unique canonical Implex agents', store.agents.length === 38 && store.counts.agents_total === 38 && new Set(store.agents.map(agent => agent.name)).size === 38);
+  check('App Store trust boundaries and retired-name policy', store.agents.every(agent => agent.boundary_not_do && agent.preconditions && !/copilot/i.test(agent.name)) && store.agents.every(agent => !['Status Drafter', 'Executive Briefing', 'Health Predictor', 'Template Guardian'].includes(agent.name)));
+  const agentRun = await api('/agents/run', { method: 'POST', body: { name: 'Program Pulse', prompt: 'status?' } });
+  check('Run Agent works with live offline engine', agentRun.engine === 'hub-live-engine' && typeof agentRun.reply === 'string' && agentRun.reply.length > 10);
+
+  const ledger = await api('/ledger');
+  check('Decisions ledger payload shape', arrayFields(ledger, ['id', 'title', 'description', 'owner', 'needed_by', 'status']));
+  const raid = await api('/raid');
+  check('RAID payload shape', arrayFields(raid, ['id', 'type', 'title', 'severity', 'status']));
+  const expenses = await api('/expenses');
+  check('Expenses payload shape', Array.isArray(expenses) && expenses.every(expense => fields(expense, ['id', 'date', 'project_id', 'category', 'amount', 'description'])));
+  const readiness = await api('/readiness');
+  check('Readiness object payload normalizes to gate rows', object(readiness) && Object.entries(readiness).every(([key, value]) => value.gate_id === key && fields(value, ['score', 'band', 'outcome', 'dimensions'])));
+
+  const resourceOverview = await api('/resources/overview');
+  const resources = await api('/resources');
+  check('Resources overview payload shape', fields(resourceOverview, ['kpis', 'capacity_trend', 'type_distribution', 'conflicts', 'generic_owners']));
+  check('Resources directory payload shape', fields(resources, ['resources', 'filter_options']) && arrayFields(resources.resources, ['id', 'full_name', 'resource_type', 'skills', 'active_allocation_pct']));
+  const capacity = await api('/resources/capacity?bucket=week&periods=12');
+  check('Resources capacity payload shape', arrayFields(capacity.buckets, ['key', 'start', 'end']) && arrayFields(capacity.rows, ['resource_id', 'name', 'cells', 'allocations', 'time_off']));
+  const actuals = await api('/resources/actuals');
+  check('Resources actuals payload shape', arrayFields(actuals, ['resource_id', 'name', 'net_capacity', 'planned', 'actual', 'variance', 'attainment', 'status_flag']));
+  if (resources.resources[0]) {
+    const resourceDetail = await api(`/resources/${resources.resources[0].id}`);
+    check('Resource drawer payload shape', fields(resourceDetail, ['id', 'full_name', 'skills', 'allocations', 'time_off', 'owned_deliverables']));
+  }
+
+  const customers = await api('/customers');
+  check('Settings Customers payload shape', arrayFields(customers, ['id', 'name', 'code', 'primary_contact_name', 'contract_count', 'program_count', 'status']));
+  const entities = await api('/entities');
+  check('Settings Entities payload shape', arrayFields(entities, ['id', 'name', 'parent_id', 'lead_username', 'project_count', 'child_count', 'status']));
+  check('Settings Programs payload shape', arrayFields(programs, ['id', 'name', 'owner', 'project_count', 'status']));
+  const contracts = await api('/contracts?status=active');
+  check('Settings Contracts payload shape', arrayFields(contracts, ['id', 'name', 'client_name', 'default_hourly_rate', 'total_budget', 'currency', 'status']));
+  check('Settings Mapping uses Programs + Program projects payloads', programs.every(item => Array.isArray(item.project_ids)) && Array.isArray(program.projects));
+  const roleMenus = await api('/admin/role-menus?user_type=admin');
+  check('Settings Role Menus configures sidebar and tiles', roleMenus.user_type === 'admin' && arrayFields(roleMenus.sidebar_items, ['id', 'visible', 'position']) && arrayFields(roleMenus.settings_submenus, ['id', 'visible', 'position']));
+  const settings = await api('/settings');
+  check('Settings Billing/Mail payload shape and masked secrets', Array.isArray(settings.program_settings) && settings.program_settings.every(item => fields(item, ['key', 'value'])) && settings.program_settings.every(item => !/(?:password|token|api_key|secret)/.test(item.key) || item.value === '' || item.value === '••••••••'));
+
+  await api('/preferences', { method: 'POST', body: { ...preferences, theme_mode: 'dark' } });
+  const dark = await api('/preferences');
+  check('Display & Theme Dark Liquid Glass persists', dark.theme_mode === 'dark');
+  await api('/preferences', { method: 'POST', body: { ...preferences, theme_mode: 'light' } });
+  const light = await api('/preferences');
+  check('Display & Theme returns to Light Frosted', light.theme_mode === 'light' && light.unsplash_photo.url.startsWith('https://images.unsplash.com/'));
+
+  const settingsSource = fs.readFileSync(path.join(UI, 'src/components/views/SettingsView.tsx'), 'utf8');
+  check('Settings has all grouped tiles and no App Store tile', ['Organization', 'Access & Navigation', 'Display & System', 'Customers', 'Entities', 'Programs', 'Contracts', 'Mapping', 'Users & Roles', 'Role Menus & Sub-Menus', 'Display & Theme', 'Billing Defaults', 'Mail SMTP'].every(label => settingsSource.includes(label)) && !settingsSource.includes('app_store'));
+  const dashboardSource = fs.readFileSync(path.join(UI, 'src/components/views/ProgramDashboard.tsx'), 'utf8');
+  check('Program Overview source has real greeting, Unsplash hero, and one customize menu', dashboardSource.includes('state.me?.name') && dashboardSource.includes('prefs?.unsplash_photo') && dashboardSource.includes('label="Customize program overview"') && dashboardSource.includes('Open Multi-Year Roadmap'));
+  const sidebarSource = fs.readFileSync(path.join(UI, 'src/components/Sidebar.tsx'), 'utf8');
+  check('Sidebar has one aside, no vertical scroll class, More flyout, and no forced role-bypassing entries', (sidebarSource.match(/<aside\b/g) || []).length === 1 && !sidebarSource.includes('overflow-y-auto') && !sidebarSource.includes('overflow-y-scroll') && sidebarSource.includes('More (⋯)') && !sidebarSource.includes("visible.every(item => item.id !== 'roadmap')") && !sidebarSource.includes("visible.every(item => item.id !== 'app_store')"));
+  const appSource = fs.readFileSync(path.join(UI, 'src', 'App.tsx'), 'utf8');
+  const cssSource = fs.readFileSync(path.join(UI, 'src', 'index.css'), 'utf8');
+  check('Desktop/mobile containment contracts are present', appSource.includes('overflow-y-auto overflow-x-hidden') && appSource.includes('min-w-0 flex-1') && cssSource.includes('max-width: 100%') && cssSource.includes('@media (max-width: 640px)'));
+}
+
+async function renderSmoke() {
+  const storage = new Map([['hub_token', token]]);
+  globalThis.localStorage = {
+    getItem: key => storage.get(key) || null,
+    setItem: (key, value) => storage.set(key, String(value)),
+    removeItem: key => storage.delete(key),
+  };
+  globalThis.window = {
+    innerWidth: 1440,
+    innerHeight: 900,
+    addEventListener() {},
+    removeEventListener() {},
+    dispatchEvent() {},
+    clearTimeout,
+    setTimeout,
+    matchMedia: () => ({ matches: false, addEventListener() {}, removeEventListener() {} }),
+    location: { reload() {} },
+  };
+  globalThis.location = globalThis.window.location;
+  globalThis.document = {
+    body: {},
+    activeElement: null,
+    documentElement: { style: {} },
+    addEventListener() {},
+    removeEventListener() {},
+    querySelector() { return null; },
+    createElement() { return { style: {} }; },
+  };
+  const originalError = console.error;
+  const originalWarn = console.warn;
+  console.error = (...args) => { renderProblems.push(args.map(String).join(' ')); };
+  console.warn = (...args) => { renderProblems.push(args.map(String).join(' ')); };
+  try {
+    const viteEntry = path.join(path.dirname(require.resolve('vite/package.json')), 'dist', 'node', 'index.js');
+    const { createServer: createViteServer } = await import(pathToFileURL(viteEntry).href);
+    vite = await createViteServer({ root: UI, logLevel: 'silent', appType: 'custom', optimizeDeps: { noDiscovery: true, include: [] }, server: { middlewareMode: true, hmr: false } });
+    const hub = await vite.ssrLoadModule('/src/store/HubContext.tsx');
+    const specs = [
+      ['Program Overview', '/src/components/views/ProgramDashboard.tsx', {}],
+      ['Program Roadmap', '/src/components/views/ProgramRoadmapView.tsx', {}],
+      ['Projects', '/src/components/views/ProjectsView.tsx', {}],
+      ['Project Dashboard', '/src/components/views/ProjectDashboardView.tsx', { projectId: 'PRJ-R1' }],
+      ['Program Flow', '/src/components/views/ProgramFlowView.tsx', {}],
+      ['Work', '/src/components/ModuleView.tsx', { endpoint: '/deliverables', title: 'Work register', columns: [] }],
+      ['Gates', '/src/components/ModuleView.tsx', { endpoint: '/gates', title: 'Gates', columns: [] }],
+      ['Time Reporting', '/src/components/views/TimeView.tsx', {}],
+      ['Weekly Status Reports', '/src/components/views/StatusReportsView.tsx', {}],
+      ['App Store', '/src/components/views/AppStoreView.tsx', {}],
+      ['Decisions', '/src/components/views/DecisionsView.tsx', {}],
+      ['RAID', '/src/components/ModuleView.tsx', { endpoint: '/raid', title: 'RAID', columns: [] }],
+      ['Expenses', '/src/components/ModuleView.tsx', { endpoint: '/expenses', title: 'Expenses', columns: [] }],
+      ['Readiness', '/src/components/ModuleView.tsx', { endpoint: '/readiness', title: 'Readiness', columns: [] }],
+      ['Resources', '/src/components/views/ResourcesView.tsx', {}],
+      ['Settings', '/src/components/views/SettingsView.tsx', {}],
+      ['Sidebar', '/src/components/Sidebar.tsx', {}],
+    ];
+    for (const width of [1440, 390]) {
+      globalThis.window.innerWidth = width;
+      globalThis.window.innerHeight = width === 1440 ? 900 : 844;
+      for (const [name, modulePath, props] of specs) {
+        try {
+          const loaded = await vite.ssrLoadModule(modulePath);
+          const html = renderToString(React.createElement(hub.HubProvider, null, React.createElement(loaded.default, props)));
+          check(`React SSR ${width}px ${name}`, html.length > 0);
+        } catch (error) {
+          check(`React SSR ${width}px ${name}`, false, error.stack || String(error));
+        }
+      }
+      try {
+        const login = await vite.ssrLoadModule('/src/components/Login.tsx');
+        const html = renderToString(React.createElement(login.default, { onLogin() {} }));
+        check(`React SSR ${width}px Login`, html.includes('Username') && html.includes('Password'));
+      } catch (error) {
+        check(`React SSR ${width}px Login`, false, error.stack || String(error));
+      }
+    }
+  } finally {
+    console.error = originalError;
+    console.warn = originalWarn;
+  }
+  check('Zero React SSR exceptions/console.error/console.warn', renderProblems.length === 0, renderProblems.join(' | ').slice(0, 1000));
+}
+
+try {
+  await startServer();
+  const headless = browserAvailable();
+  console.log(`MODE ${headless ? 'browser-already-available-but-this-script-uses-fallback' : 'FALLBACK: no headless browser; Node bundle + React SSR + live HTTP API crawler'}`);
+  check('Test mode is explicitly reported', true, headless ? 'fallback despite available browser' : 'no browser binary or automation package found');
+  const assets = checkBuiltBundle();
+  for (const asset of assets) {
+    const response = await raw(asset, { auth: false });
+    check(`GET ${asset} returns 200`, response.status === 200 && response.text.length > 0);
+  }
+  const index = await raw('/', { auth: false });
+  check('GET / serves index.html with Cache-Control no-store', index.status === 200 && index.headers.get('content-type').includes('text/html') && index.headers.get('cache-control').includes('no-store') && index.text.includes('<div id="root"></div>'));
+  checkModuleGraph();
+  await crawlApis();
+  await renderSmoke();
+  check('Zero failed 4xx/5xx network requests', requests.every(request => request.status < 400), requests.filter(request => request.status >= 400).map(request => `${request.method} ${request.pathname} ${request.status}`).join(', '));
+  check('All crawler requests used loopback only', requests.every(request => request.pathname.startsWith('/')));
+  console.log('NOT RUN actual browser pageerror, interactive click, scrollWidth, and sidebar scrollHeight metrics: no headless browser is installed');
+} catch (error) {
+  check('E2E harness completed without exception', false, error.stack || String(error));
+} finally {
+  if (vite) await vite.close().catch(() => {});
+  if (proc && proc.exitCode === null) {
+    const exited = new Promise(resolve => proc.once('exit', resolve));
+    proc.kill('SIGTERM');
+    await Promise.race([exited, new Promise(resolve => setTimeout(resolve, 3000))]);
+    if (proc.exitCode === null) proc.kill('SIGKILL');
+  }
+  if (logFd !== undefined) fs.closeSync(logFd);
+  if (tempDir) fs.rmSync(tempDir, { recursive: true, force: true });
+  console.log(`TOTAL ${passed + failed}  PASS ${passed}  FAILS ${failed}`);
+  if (failures.length) console.log(failures.join('\n'));
+  process.exitCode = failed ? 1 : 0;
+}

@@ -1,15 +1,41 @@
-"""Exact test routine for The Hub. Run: python3 test_hub.py  (server must NOT be running; it starts its own on :8099)"""
-import json, os, subprocess, sys, time, urllib.request, urllib.error, tempfile
+"""Isolated API contract suite. Run: python3 app/test_hub.py from the repository root."""
+import json, os, shutil, socket, subprocess, sys, time, urllib.request, urllib.error, tempfile
 import signal
-os.environ["HUB_DB_PATH"] = os.path.join(tempfile.mkdtemp(), "test.db")
+import traceback
 
-PORT = 8099
+TEST_TEMP_DIR = tempfile.mkdtemp(prefix="thehub-api-")
+os.environ["HUB_DB_PATH"] = os.path.join(TEST_TEMP_DIR, "test.db")
+os.environ["HUB_MAIL_OUTBOX"] = os.path.join(TEST_TEMP_DIR, "mail_outbox.log")
+with socket.socket() as sock:
+    sock.bind(("127.0.0.1", 0))
+    PORT = sock.getsockname()[1]
 BASE = f"http://127.0.0.1:{PORT}"
 os.chdir(os.path.dirname(os.path.abspath(__file__)))
+SERVER_LOG_PATH = os.path.join(TEST_TEMP_DIR, "server.log")
+SERVER_LOG = open(SERVER_LOG_PATH, "w+")
 
-proc = subprocess.Popen([sys.executable, "server.py"], env={**os.environ, "PORT": str(PORT)},
-                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-time.sleep(5)
+
+def start_server():
+    process = subprocess.Popen([sys.executable, "server.py"], env={**os.environ, "PORT": str(PORT)},
+                               stdout=SERVER_LOG, stderr=subprocess.STDOUT)
+    deadline = time.monotonic() + 20
+    while time.monotonic() < deadline:
+        if process.poll() is not None:
+            SERVER_LOG.flush()
+            SERVER_LOG.seek(0)
+            raise RuntimeError("server exited during startup:\n" + SERVER_LOG.read())
+        try:
+            with urllib.request.urlopen(BASE + "/api/version", timeout=1) as response:
+                if response.status == 200:
+                    return process
+        except (urllib.error.URLError, TimeoutError):
+            time.sleep(0.1)
+    process.terminate()
+    raise RuntimeError("server did not become ready within 20 seconds")
+
+
+proc = start_server()
+
 
 def call(p, body=None, tok=None):
     h = {"Content-Type": "application/json"}
@@ -17,22 +43,26 @@ def call(p, body=None, tok=None):
     data = json.dumps(body).encode() if body is not None else None
     req = urllib.request.Request(BASE + "/api" + p, data=data, headers=h, method="POST" if body is not None else "GET")
     try:
-        with urllib.request.urlopen(req) as r:
+        with urllib.request.urlopen(req, timeout=15) as r:
             raw = r.read()
             try: return r.status, json.loads(raw)
-            except Exception: return r.status, raw[:200]
+            except (ValueError, UnicodeDecodeError): return r.status, raw[:200]
     except urllib.error.HTTPError as e:
         raw = e.read().decode()[:400]
         try: return e.code, json.loads(raw)
-        except Exception: return e.code, raw
+        except ValueError: return e.code, raw
+
 
 results = []
-def chk(name, cond): results.append((name, bool(cond))); print(("PASS" if cond else "FAIL"), name)
+def chk(name, cond): results.append((name, bool(cond))); print(("PASS" if cond else "FAIL"), name, flush=True)
 
 try:
     s0, b0 = call("/version")
     chk("GET /api/version 200", s0 == 200)
-    with urllib.request.urlopen(BASE + "/") as r: chk("static / 200", r.status == 200)
+    with urllib.request.urlopen(BASE + "/", timeout=15) as r:
+        index_html = r.read().decode()
+        chk("static / 200 with no-store", r.status == 200 and "no-store" in r.headers.get("Cache-Control", ""))
+        chk("static / serves built React index", '<div id="root"></div>' in index_html and '/assets/' in index_html)
     chk("unauth timereport 401", call("/timereport")[0] == 401)
     chk("unauth timereports 401", call("/timereports")[0] == 401)
     chk("bad login 401", call("/login", {"username": "x", "password": "y"})[0] == 401)
@@ -46,26 +76,39 @@ try:
     s, _c = call("/contracts", {"name": "Contract A", "client_name": "ClientA", "supplier_entity": "SupplierA", "currency": "SEK", "default_hourly_rate": 1200, "total_budget": 2404800, "default_period_hours": 203, "is_default": 1}, tok=atok)
     _cid = _c.get("id", "")
     call("/programs/contracts", {"program_id": "PRG-01", "contracts": [[_cid, True]]}, tok=atok)
-    s, r2 = call("/timereports/add", {"program_id": "PRG-01", "contract_id": _cid, "project_id": "PRJ-02", "period_start": "2026-12-01", "period_end": "2026-12-31"}, tok=tok)
+    s, r2 = call("/timereports/add", {"program_id": "PRG-01", "contract_id": _cid, "project_id": "PRJ-V1", "period_start": "2026-12-01", "period_end": "2026-12-31"}, tok=tok)
     chk("create report 200", s == 200)
-    chk("duplicate 409", call("/timereports/add", {"program_id": "PRG-01", "contract_id": _cid, "project_id": "PRJ-02", "period_start": "2026-12-01", "period_end": "2026-12-31"}, tok=tok)[0] == 409)
-    chk("submit 200", call("/timereports/status", {"id": r2.get("id", ""), "status": "submitted"}, tok=tok)[0] == 200)
+    chk("duplicate 409", call("/timereports/add", {"program_id": "PRG-01", "contract_id": _cid, "project_id": "PRJ-V1", "period_start": "2026-12-01", "period_end": "2026-12-31"}, tok=tok)[0] == 409)
+    s, _ = call("/timereport/add", {"deliverable_id":"","owner":"mokafor","hours":8,"week":"2026-12-07","project_id":"PRJ-V1","day":"2026-12-08","note":"","time_report_id":r2.get("id", "")}, tok=tok)
+    chk(f"timereport/add draft 8h ({s} {_})", s == 200)
     s, h = call("/timereports/history?report_id=" + r2.get("id", ""), tok=tok)
     chk("history >=2 entries", s == 200 and len(h) >= 2)
-    s, _ = call("/timereport/add", {"deliverable_id":"","owner":"mokafor","hours":8,"week":"2026-12-07","project_id":"PRJ-02","day":"2026-12-08","note":""}, tok=tok)
     s, h2 = call("/timereports/history?report_id=" + r2.get("id", ""), tok=tok)
     acts = [x.get("action") for x in h2]
     chk("audit: Created + Hours updated logged", "Created" in acts and "Hours updated" in acts)
-    s, r5 = call("/timereport/add", {"deliverable_id":"","owner":"mokafor","hours":3,"week":"2026-12-07","project_id":"PRJ-C1","day":"2026-12-09","note":""}, tok=tok)
+    s, r5 = call("/timereport/add", {"deliverable_id":"","owner":"mokafor","hours":3,"week":"2026-12-07","project_id":"PRJ-C1","day":"2026-12-09","note":"","time_report_id":r2.get("id", "")}, tok=tok)
     s, h3 = call("/timereports/history?report_id=" + r2.get("id", ""), tok=tok)
     chk("audit: Project added logged", any(x.get("action") == "Project added" for x in h3))
+    cell_status, cell = call("/timereport/set-cell", {"time_report_id": r2["id"], "owner": "mokafor", "hours": 2, "project_id": "PRJ-V1", "day": "2026-12-08"}, tok=tok)
+    s, cell_detail = call("/timereport/" + r2["id"] + "/detail", tok=tok)
+    chk("atomic set-cell replaces hours", cell_status == 200 and s == 200 and cell_detail["budget"]["reported_hours"] == 5)
+    chk("set-cell rejects >24h", call("/timereport/set-cell", {"time_report_id": r2["id"], "hours": 25, "project_id": "PRJ-V1", "day": "2026-12-08"}, tok=tok)[0] == 400)
+    chk("set-cell rejects outside period", call("/timereport/set-cell", {"time_report_id": r2["id"], "hours": 1, "project_id": "PRJ-V1", "day": "2027-01-08"}, tok=tok)[0] == 400)
+    chk("set-cell rejects owner mismatch", call("/timereport/set-cell", {"time_report_id": r2["id"], "owner": "areinhart", "hours": 1, "project_id": "PRJ-V1", "day": "2026-12-08"}, tok=atok)[0] == 400)
+    chk("set-cell cross-owner 403", call("/timereport/set-cell", {"time_report_id": "TR-SEED2", "hours": 1, "project_id": "PRJ-V1", "day": "2026-12-08"}, tok=tok)[0] == 403)
+    chk("submit 200", call("/timereports/status", {"id": r2.get("id", ""), "status": "submitted"}, tok=tok)[0] == 200)
     s, reps2 = call("/timereports", tok=atok)
     chk("admin sees all", s == 200 and len(reps2) >= 2)
-    for ep in ["dashboard","program","roadmap","gates","deliverables","org","users","workstreams","raid","ledger","readiness","timereport","timereports","expenses","settings","sapphases","modules","programs","errors"]:
+    for ep in ["dashboard","program","roadmap","gates","deliverables","org","users","workstreams","raid","ledger","readiness","timereport","timereports","expenses","sapphases","modules","programs"]:
         s, _ = call("/" + ep, tok=tok)
         chk(f"GET /api/{ep} 200", s == 200)
-    s, _ = call("/timereport/add", {"deliverable_id":"","owner":"mokafor","hours":8,"week":"2026-12-07","project_id":"PRJ-02","day":"2026-12-08","note":""}, tok=tok)
-    chk("timereport/add 8h", s == 200)
+    s, nonadmin_settings = call("/settings", tok=tok)
+    chk("GET /api/settings 200 non-admin with secrets masked", s == 200 and all(r["value"] in ("", "••••••••") for r in nonadmin_settings["program_settings"] if any(t in r["key"] for t in ("password", "token", "api_key", "secret"))))
+    chk("GET /api/errors 403 non-admin", call("/errors", tok=tok)[0] == 403)
+    for ep in ["settings", "errors"]:
+        chk(f"GET /api/{ep} 200 admin", call("/" + ep, tok=atok)[0] == 200)
+    s, _ = call("/timereport/add", {"deliverable_id":"","owner":"mokafor","hours":8,"week":"2026-12-07","project_id":"PRJ-V1","day":"2026-12-08","note":"","time_report_id":r2.get("id", "")}, tok=tok)
+    chk("timereport/add locked report 409", s == 409)
     s, r4 = call("/timereports/add", {"program_id": "PRG-01", "contract_id": _cid, "period": "2027-01", "period_start": "2027-01-01", "period_end": "2027-01-31"}, tok=tok)
     s, reps3 = call("/timereports", tok=tok)
     chk("created report owned by session user & visible", s == 200 and any(x["id"] == r4.get("id") and x["owner"] == "mokafor" for x in reps3))
@@ -80,7 +123,8 @@ try:
     s, a2 = call("/timereports/add", {"program_id": "PRG-01", "contract_id": _cid, "period_start": "2027-02-01", "period_end": "2027-02-28"}, tok=tok)
     chk("attachment upload (pdf)", call("/timereports/attachment", {"id": a2["id"], "name": "x.pdf", "size": 1000, "data": "JVBERi0="}, tok=tok)[0] == 200)
     chk("attachment locked after submit", call("/timereports/status", {"id": a2["id"], "status": "submitted"}, tok=tok)[0] == 200 and call("/timereports/attachment", {"id": a2["id"], "name": "y.pdf", "size": 1, "data": "x"}, tok=tok)[0] == 409)
-    chk("settings roundtrip", call("/settings/set", {"key": "hourly_rate", "value": "1200.00"}, tok=tok)[0] == 200)
+    chk("settings roundtrip", call("/settings/set", {"key": "hourly_rate", "value": "1200.00"}, tok=atok)[0] == 200)
+    chk("settings write 403 non-admin", call("/settings/set", {"key": "hourly_rate", "value": "1"}, tok=tok)[0] == 403)
     s, inv = call("/timereports/invoice?report_id=" + r2.get("id", ""), tok=tok)
     chk("invoice endpoint", s == 200 and inv.get("invoice_no", "").startswith("INV-") and isinstance(inv.get("lines"), list) and "amount" in inv)
     s, c1 = call("/contracts", {"name": "Contract A", "client_name": "ClientA", "supplier_entity": "SupplierA", "currency": "SEK", "default_hourly_rate": 1200, "total_budget": 2404800, "default_period_hours": 203, "is_default": 1}, tok=atok)
@@ -88,6 +132,10 @@ try:
     cid = c1["id"]
     s, c2 = call("/contracts", {"name": "Contract B", "supplier_entity": "SupplierB"}, tok=atok)
     chk("contract B", s == 200)
+    s, updated_contract = call("/contracts", {"id": c2["id"], "name": "Contract B Updated", "supplier_entity": "SupplierB", "currency": "EUR"}, tok=atok)
+    s, contract_list = call("/contracts", tok=atok)
+    chk("contract update", s == 200 and updated_contract.get("id") == c2["id"] and any(c["id"] == c2["id"] and c["name"] == "Contract B Updated" and c["currency"] == "EUR" for c in contract_list))
+    chk("contract archive + restore", call(f"/contracts/{c2['id']}/status", {"status": "archived"}, tok=atok)[0] == 200 and call(f"/contracts/{c2['id']}/status", {"status": "active"}, tok=atok)[0] == 200)
     s, _ = call("/programs/contracts", {"program_id": "PRG-01", "contracts": [[cid, True], [c2["id"], False]]}, tok=atok)
     chk("program-contracts link", s == 200)
     s, lr = call("/timereports", tok=tok)
@@ -99,15 +147,23 @@ try:
     chk("new version v2", s == 200 and v2.get("version") == 2)
     s, det = call("/timereport/" + a3["id"] + "/detail", tok=tok)
     chk("detail: budget+mapped+contract", s == 200 and "budget" in det and "mapped_projects" in det and det["contract"]["name"] == "Contract A" and det["budget"]["allocated_hours"] == 203)
-    s, lk = call("/timereport/TR-SEED2/link", {"program_id": "PRG-01", "contract_id": cid}, tok=tok)
-    chk("legacy link clears needs_link", s == 200)
-    call("/programs/add", {"name": "Program Y"}, tok=tok)
+    chk("legacy link forbidden for another user", call("/timereport/TR-SEED2/link", {"program_id": "PRG-01", "contract_id": cid}, tok=tok)[0] == 403)
+    s, lk = call("/timereport/TR-SEED2/link", {"program_id": "PRG-01", "contract_id": cid}, tok=atok)
+    chk("legacy link clears needs_link for owner or admin", s == 200)
+    chk("program create 403 without management capability", call("/programs/add", {"name": "Forbidden Program"}, tok=tok)[0] == 403)
+    call("/programs/add", {"name": "Program Y"}, tok=atok)
+    s, disposable_program = call("/programs/add", {"name": "Disposable Program"}, tok=atok)
+    chk("program update", call("/programs/update", {"id": disposable_program.get("id"), "name": "Disposable Updated"}, tok=atok)[0] == 200)
+    chk("program delete", call("/programs/delete", {"id": disposable_program.get("id")}, tok=atok)[0] == 200)
+    s, program_list_after_delete = call("/programs", tok=atok)
+    chk("program CRUD list", s == 200 and all(p["id"] != disposable_program.get("id") for p in program_list_after_delete))
     import urllib.request as _u
     with _u.urlopen(_u.Request(BASE + "/api/programs", headers={"X-Auth-Token": tok})) as _r:
         _pg2 = next(p["id"] for p in json.loads(_r.read()) if p["name"] == "Program Y")
-    s, pps = call("/programs/projects", {"program_id": _pg2, "project_ids": ["PRJ-V1"]}, tok=tok)
+    chk("mapping write 403 without management capability", call("/programs/projects", {"program_id": _pg2, "project_ids": ["PRJ-V1"]}, tok=tok)[0] == 403)
+    s, pps = call("/programs/projects", {"program_id": _pg2, "project_ids": ["PRJ-V1"]}, tok=atok)
     chk("mapping move 409 without confirm", s == 409)
-    s, pps2 = call("/programs/projects", {"program_id": _pg2, "project_ids": ["PRJ-V1"], "confirm_move": True}, tok=tok)
+    s, pps2 = call("/programs/projects", {"program_id": _pg2, "project_ids": ["PRJ-V1"], "confirm_move": True}, tok=atok)
     chk("mapping move with confirm + projects.program_id sync", s == 200)
     s, imp = call("/resources/import-existing", {}, tok=tok)
     chk("import-existing imports real users", s == 200 and imp["imported_count"] >= 4 and imp["skipped_generic"] >= 0)
@@ -138,14 +194,15 @@ try:
     s, rr = call("/resources/reassign-owner", {"entity_type": "deliverable", "id": "DEL-001", "resource_id": rid}, tok=tok)
     chk("reassign-owner", s == 200)
     s, pd = call("/program-dashboard", tok=tok)
-    chk("program-dashboard payload", s == 200 and all(k in pd for k in ("meta","kpis","roadmap","burndown","projects_overview","status_distribution","risk_summary","by_workstream","hours_trend","resource_utilization")))
+    chk("program-dashboard payload", s == 200 and all(k in pd for k in ("meta","kpis","roadmap","burndown","projects_overview","status_distribution","risk_summary","by_workstream")))
+    chk("program-dashboard has no budget/hours clutter", not ({"total_budget","total_actual_cost","budget_variance","planned_hours","actual_hours","hours_variance","resource_utilization_pct"} & set(pd["kpis"])) and "hours_trend" not in pd and "resource_utilization" not in pd and all("budget" not in p for p in pd["projects_overview"]))
     s, pd2 = call("/program-dashboard?program_id=PRG-01&date_from=2026-01-01&date_to=2026-12-31", tok=tok)
     chk("dashboard filters+no div0", s == 200 and pd2["kpis"]["deliverables_progress_pct"] is not None)
     s, ks = call("/kanban/setup", tok=tok)
     chk("kanban/setup", s == 200 and "unassigned_project_ids" in ks and ks["contracts_enabled"] == True and "setup_steps" in ks)
-    s, mv = call("/kanban/move-project-program", {"project_id": "PRJ-C1", "target_program_id": _pg2}, tok=tok)
+    s, mv = call("/kanban/move-project-program", {"project_id": "PRJ-C1", "target_program_id": _pg2}, tok=atok)
     chk("move conflict 409", s == 409 and mv.get("conflict"))
-    chk("move with confirm", call("/kanban/move-project-program", {"project_id": "PRJ-C1", "target_program_id": _pg2, "confirm_move": True}, tok=tok)[0] == 200)
+    chk("move with confirm", call("/kanban/move-project-program", {"project_id": "PRJ-C1", "target_program_id": _pg2, "confirm_move": True}, tok=atok)[0] == 200)
     s, pf = call("/kanban/program-flow?mode=deliverables", tok=tok)
     chk("program-flow deliverables", s == 200 and "deliverable_columns" in pf and "cards" in pf and "phases" in pf)
     s, mc = call("/kanban/move-card", {"entity_type": "deliverable", "id": "DEL-006", "target_column": "completed"}, tok=tok)
@@ -159,7 +216,7 @@ try:
     chk("customers list+backfill", s == 200 and any(c["name"] == "ClientA" for c in cul))
     s, ul = call("/users", tok=tok)
     chk("users never leak password", s == 200 and all("password" not in u for u in ul))
-    s, st = call("/settings", tok=tok)
+    s, st = call("/settings", tok=atok)
     sp = next((r for r in st["program_settings"] if r["key"] == "smtp_password"), None)
     chk("smtp password masked", sp is None or sp["value"] in ("", "•" * 8))
     s, lg = call("/login", {"username": "mokafor", "password": "hub123"})
@@ -181,20 +238,21 @@ try:
     s, gt2 = call("/timereports/overview-gantt?year=2026", tok=tok)
     chk("gantt 401 unauth", call("/timereports/overview-gantt")[0] == 401)
     for st in ("submitted", "approved", "invoiced", "paid"):
-        s, _ = call("/timereports/status", {"id": r2["id"], "status": st}, tok=tok)
+        s, _ = call("/timereports/status", {"id": r2["id"], "status": st}, tok=atok)
         chk(f"status {st}", s == 200)
+    chk("status approval 403 non-admin", call("/timereports/status", {"id": r4["id"], "status": "approved"}, tok=tok)[0] == 403)
     s, ib = call("/timereports/invoice-basis?report_id=" + r2["id"], tok=tok)
     chk("invoice-basis payload", s == 200 and all(k in ib for k in ("weekly_breakdown","project_breakdown","daily_entries","totals","approval_trail","suggested_recipients")))
     s, sn = call("/timereports/invoice-basis/send", {"report_ids": [r2["id"]], "to": "billing@example.com", "mark_as_invoiced": False}, tok=tok)
     chk("invoice-basis send + log", s == 200 and sn["sent"][0]["invoice_basis_ref"].startswith("IB-"))
-    s, bad = call("/timereports/invoice-basis/send", {"report_ids": [r2["id"]], "to": "not-an-email"}, tok=tok)
-    chk("send rejects bad email", bad if isinstance(bad, int) else s == 400)
+    s, _ = call("/timereports/invoice-basis/send", {"report_ids": [r2["id"]], "to": "not-an-email"}, tok=tok)
+    chk("send rejects bad email", s == 400)
     s, ks2 = call("/kanban/setup", tok=tok)
     chk("setup enriched", s == 200 and "customers" in ks2 and "unlinked_contract_ids" in ks2 and "wip_limit_default" in ks2 and ks2["setup_steps"]["has_programs"])
     s, pf2 = call("/kanban/program-flow?mode=phases", tok=tok)
     ph_ids = {p["id"] for p in pf2["phases"]}
     chk("phase flow column_id matches phases[].id", all(c["column_id"] in ph_ids for c in pf2["cards"]))
-    chk("unassign via null target", call("/kanban/move-project-program", {"project_id": "PRJ-C1", "target_program_id": None}, tok=tok)[0] == 200)
+    chk("unassign via null target", call("/kanban/move-project-program", {"project_id": "PRJ-C1", "target_program_id": None}, tok=atok)[0] == 200)
     chk("deliverables/update evidence guard", call("/deliverables/update", {"id": "DEL-007", "state": "completed"}, tok=tok)[0] == 409)
     s, pd3 = call("/program-dashboard", tok=tok)
     rs = pd3["risk_summary"]
@@ -204,7 +262,7 @@ try:
     chk("unique non-duplicated gantt weeks", len(weeks) == len(set(weeks)))
     # log 8h in current period -> week fill
     if gt3.get("id"):
-        call("/timereport/add", {"deliverable_id": "", "owner": "mokafor", "hours": 8, "week": cur_ym + "-08", "project_id": "PRJ-02", "day": cur_ym + "-08", "note": "", "time_report_id": gt3["id"]}, tok=tok)
+        call("/timereport/add", {"deliverable_id": "", "owner": "mokafor", "hours": 8, "week": cur_ym + "-08", "project_id": "PRJ-V1", "day": cur_ym + "-08", "note": "", "time_report_id": gt3["id"]}, tok=tok)
         s, gt5 = call("/timereports/overview-gantt", tok=tok)
         cp = next(p for p in gt5["periods"] if p["period"] == cur_ym)
         wk = next(w for w in cp["weeks"] if w["logged_hours"] > 0)
@@ -251,8 +309,11 @@ try:
     chk("me perms no time", me2["permissions"]["can_time_report"] == False and me2["permissions"]["can_expenses"] == False)
     chk("client timereports/add 403", call("/timereports/add", {"program_id": "PRG-01", "contract_id": _cid, "period": "2027-06", "period_start": "2027-06-01", "period_end": "2027-06-30"}, tok=ctok)[0] == 403)
     chk("client timereport/add 403", call("/timereport/add", {"owner": "client1", "hours": 1, "week": "2027-06-08", "day": "2027-06-08"}, tok=ctok)[0] == 403)
+    for endpoint in ("/timereport", "/timereports", "/timereports/overview-gantt"):
+        chk(f"client {endpoint} 403", call(endpoint, tok=ctok)[0] == 403)
     s, mc3 = call("/menu-config", tok=ctok)
     chk("menu hides time/expenses for client", all(i["id"] not in ("time", "expenses") for i in mc3["items"]))
+    chk("client role sidebar hides time/app-store/settings", all(i["id"] not in ("time", "app_store", "settings") for i in mc3["sidebar_items"]))
     chk("client customers write 403", call("/customers", {"name": "X"}, tok=ctok)[0] == 403)
     chk("non-admin user_type escalation 403", call("/users/update", {"username": "client1", "user_type": "admin"}, tok=ctok)[0] == 403)
     s, cu2 = call("/customers", {"name": "TestCo", "country": "Sweden", "country_code": "SE", "auto_enrich": False}, tok=atok)
@@ -261,6 +322,27 @@ try:
     chk("customer listed w/ counts", any(c["name"] == "TestCo" and "contract_count" in c for c in cul2))
     s, en = call("/customers/enrich", {"name": "TestCo", "country": "Sweden", "country_code": "SE"}, tok=atok)
     chk("enrich structured (offline-safe)", s == 200 and isinstance(en, dict) and "found" in en and "sources" in en)
+    chk("customer update", call("/customers", {"id": cu2["id"], "name": "TestCo Updated", "code": "TU"}, tok=atok)[0] == 200)
+    chk("customer archive + restore", call(f"/customers/{cu2['id']}/status", {"status": "archived"}, tok=atok)[0] == 200 and call(f"/customers/{cu2['id']}/status", {"status": "active"}, tok=atok)[0] == 200)
+    chk("customer delete", call("/customers/delete", {"id": cu2["id"]}, tok=atok)[0] == 200)
+    s, entity_parent = call("/entities", {"name": "Entity Parent", "code": "EP"}, tok=atok)
+    s, entity_child = call("/entities", {"name": "Entity Child", "parent_id": entity_parent["id"]}, tok=atok)
+    s, entity_target = call("/entities", {"name": "Entity Target"}, tok=atok)
+    chk("entities create", all(x.get("id", "").startswith("ENT-") for x in (entity_parent, entity_child, entity_target)))
+    s, entity_move = call("/entities/move", {"id": entity_parent["id"], "parent_id": entity_target["id"]}, tok=atok)
+    chk("entity linked move 409", s == 409 and entity_move.get("conflict") is True)
+    chk("entity linked move confirmed", call("/entities/move", {"id": entity_parent["id"], "parent_id": entity_target["id"], "confirm_move": True}, tok=atok)[0] == 200)
+    chk("entity cycle 409", call("/entities/move", {"id": entity_target["id"], "parent_id": entity_parent["id"]}, tok=atok)[0] == 409)
+    chk("entity update", call("/entities", {"id": entity_child["id"], "name": "Entity Child Updated", "parent_id": entity_parent["id"], "status": "archived"}, tok=atok)[0] == 200)
+    s, entity_list = call("/entities", tok=atok)
+    chk("entities list + counts", s == 200 and any(e["id"] == entity_child["id"] and e["name"] == "Entity Child Updated" and "project_count" in e and "child_count" in e for e in entity_list))
+    chk("entity project move", call("/entities/project-move", {"project_id": "PRJ-R1", "entity_id": entity_parent["id"]}, tok=atok)[0] == 200)
+    s, entity_project_conflict = call("/entities/project-move", {"project_id": "PRJ-R1", "entity_id": entity_target["id"]}, tok=atok)
+    chk("entity project move conflict 409", s == 409 and entity_project_conflict.get("conflict") is True)
+    chk("entity project move confirmed + reset", call("/entities/project-move", {"project_id": "PRJ-R1", "entity_id": entity_target["id"], "confirm_move": True}, tok=atok)[0] == 200 and call("/entities/project-move", {"project_id": "PRJ-R1", "entity_id": None, "confirm_move": True}, tok=atok)[0] == 200)
+    chk("entity delete linked 409", call("/entities/delete", {"id": entity_parent["id"]}, tok=atok)[0] == 409)
+    call("/entities", {"id": entity_child["id"], "name": "Entity Child Updated", "parent_id": None, "status": "active"}, tok=atok)
+    chk("entity delete", call("/entities/delete", {"id": entity_child["id"]}, tok=atok)[0] == 200 and call("/entities/delete", {"id": entity_parent["id"]}, tok=atok)[0] == 200 and call("/entities/delete", {"id": entity_target["id"]}, tok=atok)[0] == 200)
     chk("project dashboard 401", call("/projects/PRJ-R1/dashboard")[0] == 401)
     chk("project dashboard 404", call("/projects/NOPE/dashboard", tok=tok)[0] == 404)
     s, pd4 = call("/projects/PRJ-R1/dashboard", tok=tok)
@@ -282,6 +364,11 @@ try:
     s, cl2 = call("/users/add", {"username": "viewer1", "name": "V", "password": "pw123456", "user_type": "viewer"}, tok=atok)
     s, vw = call("/login", {"username": "viewer1", "password": "pw123456"})
     vtok = vw["token"] if isinstance(vw, dict) and "token" in vw else ""
+    s, viewer_menu = call("/menu-config", tok=vtok)
+    chk("viewer role sidebar keeps roadmap but hides app-store/time/settings", any(i["id"] == "roadmap" for i in viewer_menu["sidebar_items"]) and all(i["id"] not in ("app_store", "time", "settings") for i in viewer_menu["sidebar_items"]))
+    for endpoint in ("/timereport", "/timereports", "/timereports/overview-gantt"):
+        chk(f"viewer {endpoint} 403", call(endpoint, tok=vtok)[0] == 403)
+    chk("viewer time-cell mutation 403", call("/timereport/set-cell", {"time_report_id": r2["id"], "hours": 1, "day": "2026-12-08"}, tok=vtok)[0] == 403)
     chk("viewer roadmap write 403", call("/roadmap/waves/save", {"program_id": "PRG-01", "name": "x", "track_id": "t"}, tok=vtok)[0] == 403)
     s, st = call("/roadmap/settings", {"program_id": "PRG-01", "start_year": 2026, "length_years": 6}, tok=tok)
     s, rm4 = call("/roadmap?program_id=PRG-01", tok=tok)
@@ -290,7 +377,8 @@ try:
     wid = wv2.get("id", "")
     s, pi = call("/roadmap/items/save", {"program_id": "PRG-01", "track_id": rm4["tracks"][1]["id"], "item_type": "project", "title": "Solo", "project_id": "PRJ-R1", "start_date": "2027-01-01", "end_date": "2027-06-30"}, tok=tok)
     s, mi = call("/roadmap/items/save", {"program_id": "PRG-01", "track_id": rm4["tracks"][0]["id"], "item_type": "milestone", "title": "MS1", "start_date": "2026-06-30", "end_date": "2026-06-30"}, tok=tok)
-    chk("items wave/project/milestone saved", all(x.get("id") for x in (wv2, pi, mi)))
+    s, gi = call("/roadmap/items/save", {"program_id": "PRG-01", "track_id": rm4["tracks"][0]["id"], "item_type": "go_live", "title": "Go-Live 1", "start_date": "2026-12-31", "end_date": "2026-12-31"}, tok=tok)
+    chk("items wave/project/milestone/go-live saved", all(x.get("id") for x in (wv2, pi, mi, gi)))
     chk("assign into wave removes standalone", call("/roadmap/waves/assign-project", {"wave_item_id": wid, "project_id": "PRJ-R1", "program_id": "PRG-01"}, tok=tok)[0] == 200)
     s, rm5 = call("/roadmap?program_id=PRG-01", tok=tok)
     chk("project in wave, not unplaced", "PRJ-R1" not in rm5["unplaced_projects"] and any(p["id"] == "PRJ-R1" for it in rm5["items"] if it["item_type"] == "wave" for p in it["projects"]))
@@ -300,6 +388,15 @@ try:
     chk("dependency violation flagged", dep is not None and dep["is_violation"] == True)
     chk("self-dep 400", call("/roadmap/dependencies/save", {"program_id": "PRG-01", "source_item_id": wid, "target_item_id": wid}, tok=tok)[0] == 400)
     chk("remove-project place_standalone", call("/roadmap/waves/remove-project", {"wave_item_id": wid, "project_id": "PRJ-R1", "place_standalone": True, "track_id": rm4["tracks"][2]["id"], "start_date": "2027-01-01", "end_date": "2027-03-31"}, tok=tok)[0] == 200)
+    s, dynamic_program = call("/programs/add", {"name": "Dynamic Roadmap Years"}, tok=atok)
+    s, dynamic_project = call("/program/projects/add", {"name": "Dynamic Year Project", "program_id": dynamic_program["id"], "start_date": "2032-02-01", "end_date": "2032-11-30"}, tok=atok)
+    chk("dynamic roadmap project create", s == 200 and dynamic_project.get("id"))
+    chk("project create validates entity", call("/program/projects/add", {"name": "Invalid Entity Project", "program_id": dynamic_program["id"], "entity_id": "ENT-NOPE"}, tok=atok)[0] == 400)
+    chk("project create duplicate 409", call("/program/projects/add", {"id": dynamic_project.get("id"), "name": "Duplicate", "program_id": dynamic_program["id"]}, tok=atok)[0] == 409)
+    chk("dynamic roadmap settings save", call("/roadmap/settings", {"program_id": dynamic_program["id"], "start_year": 2032, "length_years": 2}, tok=atok)[0] == 200)
+    s, dynamic_roadmap = call("/roadmap?program_id=" + dynamic_program["id"], tok=atok)
+    dynamic_dates = [value for item in dynamic_roadmap.get("items", []) for value in (item["start_date"], item["end_date"])]
+    chk("roadmap auto-populate respects configured years", s == 200 and dynamic_roadmap["settings"]["end_year"] == 2033 and dynamic_dates and all(value.startswith(("2032-", "2033-")) for value in dynamic_dates))
     chk("viewer write 403", call("/roadmap/items/save", {"program_id": "PRG-01", "track_id": "t", "item_type": "wave", "title": "x", "start_date": "2026-01-01", "end_date": "2026-02-01"}, tok=vtok)[0] == 403)
     s, w1 = call("/status-reports/create", {"project_id": "PRJ-C2"}, tok=tok)
     call("/status-reports/update", {"id": w1["id"], "summary": "Week A summary", "previewed_activities": ["ship X"], "results_achieved": ["did Y"]}, tok=tok)
@@ -311,6 +408,13 @@ try:
     s, w2d = call("/status-reports/" + w2["id"], tok=tok)
     chk("copied summary+results carried", w2d["summary"] == "Week A summary" and json.loads(w2d["results_achieved_json"]) == ["ship X"])
     chk("copy-last-week endpoint", call("/status-reports/copy-last-week", {"id": w2["id"]}, tok=tok)[0] == 200)
+    s, iso_prev = call("/status-reports/create", {"project_id": "PRJ-C4", "iso_year": 2020, "iso_week": 53}, tok=tok)
+    call("/status-reports/update", {"id": iso_prev["id"], "summary": "ISO year boundary"}, tok=tok)
+    s, iso_next = call("/status-reports/create", {"project_id": "PRJ-C4", "iso_year": 2021, "iso_week": 1}, tok=tok)
+    chk("ISO year-boundary auto-copy", s == 200 and iso_next.get("copied_from") == iso_prev["id"])
+    s, iso_list = call("/status-reports?project_id=PRJ-C4", tok=tok)
+    iso_pairs = [(r["iso_year"], r["iso_week"]) for r in iso_list["reports"]]
+    chk("status overview newest ISO week first", s == 200 and iso_pairs == sorted(iso_pairs, reverse=True) and iso_pairs[0] == (2021, 1))
     s, store = call("/app-store", tok=tok)
     chk("app-store payload", s == 200 and len(store["modules"]) >= 9 and len(store["agents"]) >= 25)
     chk("no Copilot wording", all("copilot" not in (a["name"] + a.get("tagline", "")).lower() for a in store["agents"]) and all("copilot" not in (m["label"] + m.get("tagline", "")).lower() for m in store["modules"]))
@@ -319,6 +423,7 @@ try:
     chk("module toggle 403 non-admin", call("/modules/toggle", {"id": "expenses", "enabled": 0}, tok=tok)[0] == 403)
     chk("module toggle admin", call("/modules/toggle", {"id": "expenses", "enabled": 0}, tok=atok)[0] == 200)
     chk("preview cannot enable 400", call("/modules/toggle", {"id": "invoicing", "enabled": 1}, tok=atok)[0] == 400)
+    chk("agent toggle 403 non-admin", call("/agents/toggle", {"name": "Program Pulse", "enabled": 0}, tok=tok)[0] == 403)
     chk("agent toggle admin", call("/agents/toggle", {"name": "Program Pulse", "enabled": 1}, tok=atok)[0] == 200)
     s, run = call("/agents/run", {"name": "Program Pulse", "prompt": "status?"}, tok=tok)
     chk("agent run hub-live-engine offline", s == 200 and run.get("engine") == "hub-live-engine" and len(run.get("reply", "")) > 10)
@@ -338,6 +443,10 @@ try:
     s, pr2 = call("/preferences", {"theme_mode": "dark", "dashboard_config": {"show_welcome_hero": True, "unsplash_daily_rotate": False, "widgets": [{"id": "kpis", "visible": True}]}}, tok=tok)
     s, pr3 = call("/preferences", tok=tok)
     chk("preferences POST persists", s == 200 and pr3["theme_mode"] == "dark" and pr3["dashboard_config"]["unsplash_daily_rotate"] == False)
+    chk("preferences invalid theme 400", call("/preferences", {"theme_mode": "blue"}, tok=tok)[0] == 400)
+    call("/preferences", {"theme_mode": "light", "background_preset": "icy_blue", "glass_intensity": "balanced"}, tok=tok)
+    s, pr4 = call("/preferences", tok=tok)
+    chk("preferences Dark -> Light + background/glass persist", s == 200 and pr4["theme_mode"] == "light" and pr4["background_preset"] == "icy_blue" and pr4["glass_intensity"] == "balanced" and pr4["unsplash_photo"]["url"].startswith("https://images.unsplash.com/"))
     chk("preferences 401", call("/preferences")[0] == 401)
     chk("role-menus GET 403 non-admin", call("/admin/role-menus?user_type=viewer", tok=tok)[0] == 403)
     s, rm9 = call("/admin/role-menus?user_type=viewer", tok=atok)
@@ -350,15 +459,17 @@ try:
     chk("critical_risks == risk_summary.critical", pd5["kpis"]["critical_risks"] == pd5["risk_summary"]["counts"]["critical"] and sum(pd5["risk_summary"]["counts"].values()) == pd5["kpis"]["open_risks"])
     chk("burndown total > 0 on seeded PRG-01", pd5["burndown"]["summary"]["total"] > 0 and pd5["kpis"]["total_deliverables"] > 0)
     chk("by_workstream non-zero", sum(w["deliverable_count"] for w in pd5["by_workstream"]) > 0)
-    chk("mail/test (outbox fallback)", call("/mail/test", {"to": "t@localhost"}, tok=tok)[1].get("via") == "outbox")
-    call("/settings/set", {"key": "smtp_host", "value": ""}, tok=tok)
+    chk("mail/test 403 non-admin", call("/mail/test", {"to": "t@localhost"}, tok=tok)[0] == 403)
+    chk("mail/test (outbox fallback)", call("/mail/test", {"to": "t@localhost"}, tok=atok)[1].get("via") == "outbox")
+    call("/settings/set", {"key": "smtp_host", "value": ""}, tok=atok)
     s, r3 = call("/register", {"username": "newuser1", "password": "secret1", "name": "New User"}, tok=tok)
     chk("register 200 + token", s == 200 and bool(r3.get("token")))
     chk("register duplicate 409", call("/register", {"username": "newuser1", "password": "secret1"})[0] == 409)
     s, rf = call("/forgot", {"username": "mokafor"})
-    chk("forgot sends reset mail", s == 200 and 'Reset link sent' in rf.get('message',''))
+    chk("forgot response is generic", s == 200 and 'If the account exists' in rf.get('message',''))
+    chk("forgot unknown account is identical", call("/forgot", {"username": "missing-user"})[1] == rf)
     import re as _re
-    mail = open('mail_outbox.log').read()
+    mail = open(os.environ["HUB_MAIL_OUTBOX"]).read()
     mt = None
     for m2 in _re.finditer(r'token=([0-9a-f]+)', mail): mt = m2  # last (freshest) token
     tok2 = mt.group(1) if mt else ''
@@ -367,10 +478,26 @@ try:
     chk('reset sets new password', call('/reset', {'token': tok2, 'password': 'newpass123'})[0] == 200)
     chk('login with new password', call('/login', {'username': 'mokafor', 'password': 'newpass123'})[0] == 200)
     chk('reset token single-use', call('/reset', {'token': tok2, 'password': 'other99'})[0] == 400)
-    with urllib.request.urlopen(BASE + '/reset?token=' + tok2) as r: chk('/reset page 200', r.status == 200)
-finally:
+    with urllib.request.urlopen(BASE + '/reset?token=' + tok2, timeout=15) as r: chk('/reset page 200', r.status == 200)
     proc.send_signal(signal.SIGTERM)
-    
+    proc.wait(timeout=10)
+    proc = start_server()
+    chk("idempotent restart + persisted login", call("/login", {"username": "areinhart", "password": "hub123"})[0] == 200)
+    chk("bounded query parsing returns 400", call("/timereports?" + "&".join(f"k{i}=v{i}" for i in range(51)), tok=atok)[0] == 400)
+except Exception:
+    chk("test harness completed without exception", False)
+    traceback.print_exc()
+finally:
+    if proc.poll() is None:
+        proc.send_signal(signal.SIGTERM)
+        try:
+            proc.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.wait(timeout=5)
+    SERVER_LOG.close()
+    shutil.rmtree(TEST_TEMP_DIR, ignore_errors=True)
+
 
 fails = [n for n, c in results if not c]
 print(f"\nTOTAL {len(results)}  FAILS {len(fails)}  {fails}")

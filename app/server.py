@@ -1,5 +1,7 @@
 """Milestone Hub control center - zero-dependency API + static server (Python stdlib)."""
 import base64
+import hashlib
+import hmac
 import io
 import json
 import uuid
@@ -18,8 +20,69 @@ from xml.etree import ElementTree as ET
 from schema import SCHEMA, seed, seed_columns
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
-DB_PATH = os.path.join(BASE_DIR, "milestonehub.db")
 STATIC_DIR = os.path.join(BASE_DIR, "static")
+MAX_BODY_BYTES = 12 * 1024 * 1024
+PUBLIC_GET_PREFIXES = ("/api/share/",)
+PUBLIC_GET_PATHS = {"/api/version"}
+PUBLIC_POST_PATHS = {"/api/login", "/api/register", "/api/forgot", "/api/reset", "/api/reset/validate", "/api/errors/log"}
+ADMIN_GET_PATHS = {"/api/errors", "/api/mistral"}
+ADMIN_POST_PATHS = {
+    "/api/users/add", "/api/mistral/save", "/api/mistral/test", "/api/errors/sync",
+    "/api/taskapps/save", "/api/agents/update", "/api/agents/add", "/api/mail/test",
+    "/api/menu-config", "/api/admin/role-menus", "/api/modules/toggle", "/api/agents/toggle",
+}
+SELF_SERVICE_POST_PATHS = {"/api/preferences", "/api/logout"}
+
+
+def query_params(raw_path):
+    return parse_qs(urlparse(raw_path).query, keep_blank_values=True, max_num_fields=50)
+
+
+def query_value(params, key, default=""):
+    return params.get(key, [default])[0]
+
+
+def json_object(value, default):
+    if isinstance(value, (dict, list)):
+        return value
+    try:
+        parsed = json.loads(value or "")
+        return parsed if isinstance(parsed, type(default)) else default
+    except (TypeError, ValueError, json.JSONDecodeError):
+        return default
+
+
+def entry_date(entry):
+    day = entry.get("day") or ""
+    try:
+        return date.fromisoformat(day)
+    except (TypeError, ValueError):
+        pass
+    week = entry.get("week") or ""
+    try:
+        return date.fromisoformat(week[:10])
+    except (TypeError, ValueError):
+        pass
+    match = re.match(r"^(\d{4})-W(\d{1,2})$", week)
+    if match:
+        try:
+            return date.fromisocalendar(int(match.group(1)), int(match.group(2)), 1)
+        except ValueError:
+            return None
+    return None
+
+
+def entries_for_report(db, report):
+    entries = rows(db.execute("SELECT * FROM time_entries WHERE time_report_id=?", (report["id"],)))
+    legacy = rows(db.execute("SELECT * FROM time_entries WHERE time_report_id IS NULL AND owner=? AND project_id=?", (report["owner"], report.get("project_id") or "")))
+    for entry in legacy:
+        taken_on = entry_date(entry)
+        if not taken_on:
+            continue
+        candidates = rows(db.execute("SELECT id FROM time_reports WHERE owner=? AND project_id=? AND period_start<=? AND period_end>=? ORDER BY period_start DESC, created_at DESC, id DESC LIMIT 1", (report["owner"], report.get("project_id") or "", taken_on.isoformat(), taken_on.isoformat())))
+        if candidates and candidates[0]["id"] == report["id"]:
+            entries.append(entry)
+    return sorted(entries, key=lambda entry: (entry_date(entry) or date.min, entry["id"]))
 
 
 def log_error(db, level, source, message, detail="", device=""):
@@ -47,7 +110,7 @@ def send_mail(db, to, subject, body_text):
     host = cfg.get("smtp_host", "").strip()
     frm = cfg.get("smtp_from") or "thehub@localhost"
     if not host:
-        path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "mail_outbox.log")
+        path = os.environ.get("HUB_MAIL_OUTBOX", os.path.join(os.path.dirname(os.path.abspath(__file__)), "mail_outbox.log"))
         with open(path, "a") as f:
             f.write(f"To: {to}\nFrom: {frm}\nSubject: {subject}\n\n{body_text}\n---\n")
         return "outbox"
@@ -74,17 +137,27 @@ def log_history(db, report_id, action, field, old, new, by):
                (report_id, old, new, by, datetime.now(timezone.utc).isoformat(), action, field))
 
 
-import hashlib as _hl, secrets as _sec
+import secrets as _sec
+
+
 def hash_pw(pw):
-    salt = _sec.token_hex(8)
-    return "pbkdf2$" + salt + "$" + _hl.pbkdf2_hmac("sha256", pw.encode(), bytes.fromhex(salt), 60000).hex()
+    salt = _sec.token_hex(16)
+    digest = hashlib.pbkdf2_hmac("sha256", pw.encode(), bytes.fromhex(salt), 210000).hex()
+    return "pbkdf2$" + salt + "$" + digest
+
+
 def verify_pw(pw, stored):
     if stored.startswith("pbkdf2$"):
         try:
-            _, salt, hexh = stored.split("$")
-            return _hl.pbkdf2_hmac("sha256", pw.encode(), bytes.fromhex(salt), 60000).hex() == hexh
-        except Exception: return False
-    return stored == pw  # legacy plaintext
+            _, salt, expected = stored.split("$")
+            for iterations in (210000, 60000):
+                actual = hashlib.pbkdf2_hmac("sha256", pw.encode(), bytes.fromhex(salt), iterations).hex()
+                if hmac.compare_digest(actual, expected):
+                    return True
+            return False
+        except (ValueError, TypeError):
+            return False
+    return bool(stored) and hmac.compare_digest(stored, pw)
 
 USER_TYPE_DEFAULTS = {
     "admin": {"can_time_report": 1, "can_approve_time": 1, "can_expenses": 1, "can_manage_contracts": 1, "can_manage_customers": 1, "can_edit_work": 1},
@@ -102,6 +175,19 @@ def _require(me, key, msg="not permitted"):
     if me["role"] == "admin" or (key in me and me[key]):
         return None
     return {"error": msg}
+
+
+def _can_access_time(me):
+    if me["role"] == "admin":
+        return True
+    if me["user_type"] in ("viewer", "client_stakeholder"):
+        return False
+    permissions = _perms(me)
+    return permissions["can_time_report"] or permissions["can_approve_time"]
+
+
+def _can_manage_programs(me):
+    return me["role"] == "admin" or _perms(me)["can_manage_customers"]
 
 GENERIC_OWNERS = {"", "team", "tbc", "tbd", "unassigned", "workstream", "all", "n/a", "na"}
 
@@ -187,6 +273,7 @@ def init_db():
     tcols = [r[1] for r in db.execute("PRAGMA table_info(time_entries)")]
     if tcols and "day" not in tcols:
         db.execute("ALTER TABLE time_entries ADD COLUMN day TEXT NOT NULL DEFAULT ''")
+    existing_usernames = {r[0] for r in db.execute("SELECT username FROM users")}
     seed(db)
     db.execute("CREATE TABLE IF NOT EXISTS programs (id TEXT PRIMARY KEY, name TEXT NOT NULL)")
     pgcols = [r[1] for r in db.execute("PRAGMA table_info(programs)")]
@@ -207,9 +294,17 @@ def init_db():
     db.execute("CREATE TABLE IF NOT EXISTS time_reports (id TEXT PRIMARY KEY, owner TEXT NOT NULL, project_id TEXT NOT NULL DEFAULT '', period_start TEXT NOT NULL, period_end TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'draft', comment TEXT NOT NULL DEFAULT '')")
     ucols = [r[1] for r in db.execute("PRAGMA table_info(users)")]
     if "password" not in ucols:
-        db.execute("ALTER TABLE users ADD COLUMN password TEXT NOT NULL DEFAULT 'hub123'")
+        db.execute("ALTER TABLE users ADD COLUMN password TEXT NOT NULL DEFAULT ''")
     if "role" not in ucols:
         db.execute("ALTER TABLE users ADD COLUMN role TEXT NOT NULL DEFAULT 'user'")
+    bootstrap_password = os.environ.get("HUB_BOOTSTRAP_PASSWORD", "hub123")
+    if bootstrap_password:
+        for row in db.execute("SELECT username FROM users").fetchall():
+            if row["username"] not in existing_usernames:
+                db.execute("UPDATE users SET password=? WHERE username=?", (hash_pw(bootstrap_password), row["username"]))
+    for user in db.execute("SELECT username, password FROM users").fetchall():
+        if user["password"] and not user["password"].startswith("pbkdf2$"):
+            db.execute("UPDATE users SET password=? WHERE username=?", (hash_pw(user["password"]), user["username"]))
     db.execute("UPDATE users SET role='admin' WHERE username IN ('areinhart','admin')")
 
 
@@ -227,18 +322,16 @@ def init_db():
         ("PH-APPRAISE", "Appraisal", "2027-01-01", "2027-03-31", 3),
         ("PH-DISSOLVE", "Dissolution", "2027-04-01", "2027-06-30", 4),
     ])
-    if not _ph_exist: pass  # never delete custom phases on existing DBs
     # add charter_scope column on existing DBs
     pcols = [r[1] for r in db.execute("PRAGMA table_info(projects)")]
     if "charter_scope" not in pcols:
         db.execute("ALTER TABLE projects ADD COLUMN charter_scope TEXT NOT NULL DEFAULT ''")
-    # allow project-only time entries (deliverable_id nullable) on existing DBs
-    cols = [r[1] for r in db.execute("PRAGMA table_info(time_entries)")]
-    if cols and "deliverable_id" in cols:
-        db.execute("CREATE TABLE IF NOT EXISTS time_entries_new (id TEXT PRIMARY KEY, deliverable_id TEXT REFERENCES deliverables(id), owner TEXT NOT NULL, hours REAL NOT NULL, week TEXT NOT NULL, project_id TEXT NOT NULL DEFAULT '', day TEXT NOT NULL DEFAULT '', note TEXT NOT NULL DEFAULT '')")
-        db.execute("INSERT OR IGNORE INTO time_entries_new SELECT id, deliverable_id, owner, hours, week, project_id, day, note FROM time_entries")
-        db.execute("DROP TABLE time_entries")
-        db.execute("ALTER TABLE time_entries_new RENAME TO time_entries")
+    deliverable_col = next((r for r in db.execute("PRAGMA table_info(time_entries)") if r[1] == "deliverable_id"), None)
+    if deliverable_col and deliverable_col[3]:
+        db.execute("ALTER TABLE time_entries RENAME TO time_entries_legacy_notnull")
+        db.execute("CREATE TABLE time_entries (id TEXT PRIMARY KEY, deliverable_id TEXT REFERENCES deliverables(id), owner TEXT NOT NULL, hours REAL NOT NULL, week TEXT NOT NULL, project_id TEXT NOT NULL DEFAULT '', day TEXT NOT NULL DEFAULT '', note TEXT NOT NULL DEFAULT '')")
+        db.execute("INSERT INTO time_entries (id, deliverable_id, owner, hours, week, project_id, day, note) SELECT id, deliverable_id, owner, hours, week, project_id, day, note FROM time_entries_legacy_notnull")
+        db.execute("DROP TABLE time_entries_legacy_notnull")
     # migrate projects to the rollout/cell set on every start
     if not db.execute("SELECT COUNT(*) c FROM projects").fetchone()["c"]:
         db.executemany("INSERT OR REPLACE INTO projects (id, name, program_phase_id, sap_phase, start_date, end_date, status, light, project_type, charter_scope, description, quality, cost, time_kpi, pm, trend, program_id) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", [
@@ -276,10 +369,8 @@ def init_db():
             a = s0 + _td(days=round(total * i / 7)); b = s0 + _td(days=round(total * (i + 1) / 7) - 1)
             db.execute("INSERT OR IGNORE INTO project_sap_phases VALUES (?,?,?,?)", (p["id"], ph, a.isoformat(), b.isoformat()))
     db.commit()
-    db.commit()
 
-
-    for c, ddl in [("department","ALTER TABLE projects ADD COLUMN department TEXT NOT NULL DEFAULT ''"),("region","ALTER TABLE projects ADD COLUMN region TEXT NOT NULL DEFAULT ''"),("site_name","ALTER TABLE projects ADD COLUMN site_name TEXT NOT NULL DEFAULT ''"),("site_lat","ALTER TABLE projects ADD COLUMN site_lat REAL"),("site_lng","ALTER TABLE projects ADD COLUMN site_lng REAL"),("budget","ALTER TABLE projects ADD COLUMN budget REAL"),("planned_hours","ALTER TABLE projects ADD COLUMN planned_hours REAL")]:
+    for c, ddl in [("department","ALTER TABLE projects ADD COLUMN department TEXT NOT NULL DEFAULT ''"),("region","ALTER TABLE projects ADD COLUMN region TEXT NOT NULL DEFAULT ''"),("site_name","ALTER TABLE projects ADD COLUMN site_name TEXT NOT NULL DEFAULT ''"),("site_lat","ALTER TABLE projects ADD COLUMN site_lat REAL"),("site_lng","ALTER TABLE projects ADD COLUMN site_lng REAL"),("budget","ALTER TABLE projects ADD COLUMN budget REAL"),("planned_hours","ALTER TABLE projects ADD COLUMN planned_hours REAL"),("entity_id","ALTER TABLE projects ADD COLUMN entity_id TEXT REFERENCES entities(id) ON DELETE SET NULL")]:
         if c not in [r[1] for r in db.execute("PRAGMA table_info(projects)")]: db.execute(ddl)
     for c, ddl in [("completed_at","ALTER TABLE deliverables ADD COLUMN completed_at TEXT"),("status_updated_at","ALTER TABLE deliverables ADD COLUMN status_updated_at TEXT")]:
         if c not in [r[1] for r in db.execute("PRAGMA table_info(deliverables)")]: db.execute(ddl)
@@ -341,7 +432,7 @@ def init_db():
             (cfg.get("contract_name","Default Contract"), cfg.get("supplier_contract_id",""), cfg.get("client_name",""), cfg.get("contract_start") or None, cfg.get("contract_end") or None, cfg.get("currency","SEK"), float(cfg.get("total_budget") or 0), float(cfg["opening_remaining_budget"]) if cfg.get("opening_remaining_budget") else None, float(cfg.get("hourly_rate") or 0), cfg.get("task_label",""), float(cfg.get("period_target_hours") or 0), cfg.get("contact_worker",""), cfg.get("contact_client",""), cfg.get("contact_supplier",""), cfg.get("contact_reporter",""), cfg.get("selfbilling_text","")))
     # backfill customers from contract client names + program customers
     for nm in [r[0] for r in db.execute("SELECT DISTINCT client_name FROM contracts WHERE client_name<>'' UNION SELECT DISTINCT customer FROM programs WHERE customer<>''")]:
-        db.execute("INSERT OR IGNORE INTO customers (id, name, created_at, updated_at) VALUES (?,?,datetime('now'),datetime('now'))", ("CUST-" + _hl.md5(nm.encode()).hexdigest()[:6].upper(), nm))
+        db.execute("INSERT OR IGNORE INTO customers (id, name, created_at, updated_at) VALUES (?,?,datetime('now'),datetime('now'))", ("CUST-" + hashlib.md5(nm.encode(), usedforsecurity=False).hexdigest()[:6].upper(), nm))
         db.execute("UPDATE contracts SET customer_id=(SELECT id FROM customers WHERE name=?) WHERE client_name=? AND customer_id IS NULL", (nm, nm))
         db.execute("UPDATE programs SET customer_id=(SELECT id FROM customers WHERE name=?) WHERE customer=? AND customer_id IS NULL", (nm, nm))
     # seed labels for program management users on first seed
@@ -501,7 +592,7 @@ def mrf_compute(db, gate_id, stale_days=7):
 
 
 import urllib.request as _urlreq
-UA = {"User-Agent": "TheHub/1.1 (MilestoneHub; contact@thehub.local)"}
+UA = {"User-Agent": "TheHub/34.2 (MilestoneHub; contact@thehub.local)"}
 def _fetch_json(url, timeout=6):
     try:
         req = _urlreq.Request(url, headers=UA)
@@ -655,6 +746,24 @@ DEFAULT_DASHBOARD_CFG = {"show_welcome_hero": True, "welcome_message": "", "unsp
     {"id": "kpis", "visible": True}, {"id": "program_phases", "visible": True}, {"id": "burndown", "visible": True}, {"id": "projects_overview", "visible": True}, {"id": "project_status", "visible": True}, {"id": "risk_summary", "visible": True}, {"id": "by_workstream", "visible": True}]}
 
 
+def merged_dashboard_config(value):
+    supplied = json_object(value, {})
+    merged = {**DEFAULT_DASHBOARD_CFG, **supplied}
+    defaults = {w["id"]: w for w in DEFAULT_DASHBOARD_CFG["widgets"]}
+    requested = supplied.get("widgets") if isinstance(supplied.get("widgets"), list) else []
+    widgets = []
+    seen = set()
+    for item in requested:
+        if not isinstance(item, dict) or item.get("id") not in defaults or item["id"] in seen:
+            continue
+        widget_id = item["id"]
+        widgets.append({**defaults[widget_id], **item})
+        seen.add(widget_id)
+    widgets.extend(w for w in DEFAULT_DASHBOARD_CFG["widgets"] if w["id"] not in seen)
+    merged["widgets"] = widgets
+    return merged
+
+
 ROLE_MENU_DEFAULTS = {
     "admin": {"sidebar": ["home","program","projects","work","gates","time","status_reports","roadmap","app_store","ledger","raid","expenses","resources","readiness","settings"],
               "settings": ["customers","entities","programs","contracts","mapping","users","role_menus","display","billing","mail"]},
@@ -677,15 +786,29 @@ SETTINGS_TILES = [
     {"id": "mail", "group": "Display & System", "label": "Mail (SMTP)", "sub": "Email server setup"},
 ]
 ALL_SIDEBAR = ["home","program","projects","work","gates","time","status_reports","roadmap","app_store","ledger","raid","expenses","resources","readiness","settings"]
+SIDEBAR_LABELS = {
+    "home": "Program Overview", "program": "Program Kanban", "projects": "Projects",
+    "work": "Deliverables", "gates": "Gates", "time": "Time Reporting",
+    "status_reports": "Weekly Status Reports", "roadmap": "Program Roadmap",
+    "app_store": "App Store", "ledger": "Decisions & Conditions", "raid": "RAID",
+    "expenses": "Expenses", "resources": "Resources", "readiness": "Readiness", "settings": "Settings",
+}
+
 
 def _role_menus(db, user_type):
+    if user_type not in ROLE_MENU_DEFAULTS:
+        raise ValueError("invalid user_type")
     r = db.execute("SELECT * FROM role_menu_configs WHERE user_type=?", (user_type,)).fetchone()
     if r and r["sidebar_items_json"]:
-        return json.loads(r["sidebar_items_json"]), json.loads(r["settings_submenus_json"] or "[]")
-    d = ROLE_MENU_DEFAULTS.get(user_type, ROLE_MENU_DEFAULTS["consultant"])
-    return [{"id": i, "label": i, "visible": True, "pinned": i in ("home","program","projects","work","gates","time","status_reports"), "position": ALL_SIDEBAR.index(i)} for i in d["sidebar"]], [{"id": t["id"], "group": t["group"], "label": t["label"], "visible": t["id"] in d["settings"], "position": SETTINGS_TILES.index(t)} for t in SETTINGS_TILES]
+        sidebar = json_object(r["sidebar_items_json"], [])
+        submenus = json_object(r["settings_submenus_json"], [])
+        return sidebar, submenus
+    d = ROLE_MENU_DEFAULTS[user_type]
+    return [{"id": i, "label": SIDEBAR_LABELS[i], "visible": True, "pinned": i in ("home","program","projects","work","gates","time","status_reports"), "position": ALL_SIDEBAR.index(i)} for i in d["sidebar"]], [{"id": t["id"], "group": t["group"], "label": t["label"], "sub": t["sub"], "visible": t["id"] in d["settings"], "position": SETTINGS_TILES.index(t)} for t in SETTINGS_TILES]
 
 def seed_appstore(db):
+    for module_id, label in (("invoicing", "Invoicing (preview)"), ("bookkeeping", "Bookkeeping integration (available)"), ("projaccounting", "Project accounting (available)"), ("consolidation", "Consolidation (available)")):
+        db.execute("UPDATE app_modules SET label=? WHERE name=? AND label LIKE '%(placeholder)'", (label, module_id))
     for m in MODULES_SEED:
         mid, name, tagline, cat, icon, af, at, feat, avail, en, ver, route, hl, so = m
         desc = tagline
@@ -754,20 +877,19 @@ def _compute_project_hub_rag(db, project_id):
 
 def build_program_dashboard(db, rawpath):
     from datetime import date as _date, timedelta as _td
-    q = rawpath
-    def qp(k, d=None): return q.split(k + "=")[-1].split("&")[0] if (k + "=") in q else d
+    params = query_params(rawpath)
+    def qp(k, d=None): return query_value(params, k, d)
     today = _date.today()
     year = today.year
     d_from = qp("date_from") or f"{year}-01-01"
     d_to = qp("date_to") or f"{year}-12-31"
+    tables = {r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
     program_id = qp("program_id") or ""
     region = qp("region") or ""
     lead = qp("lead") or ""
     phase_id = qp("phase_id") or ""
     dept = qp("department") or ""
     strict = qp("strict_governance", "0") == "1"
-    tables = {r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
-    has_contracts = "contracts" in tables
     pcols = [r[1] for r in db.execute("PRAGMA table_info(projects)")]
     # projects scoped
     sql = "SELECT p.* FROM projects p"
@@ -783,34 +905,14 @@ def build_program_dashboard(db, rawpath):
     projs = rows(db.execute(sql + " ORDER BY p.start_date", args))
     pids = [p["id"] for p in projs]
     # deliverables for these projects
-    dsql = "SELECT * FROM deliverables WHERE 1=1"
-    dargs = []
-    if pids: dsql += " AND (project_id IN (%s) OR project_id IN (SELECT id FROM projects WHERE program_id=?))" % ",".join("?" * len(pids)); dargs += pids + [program_id or "PRG-01"]
-    dels = rows(db.execute(dsql + " ORDER BY due_date", dargs))
+    dels = rows(db.execute("SELECT * FROM deliverables WHERE project_id IN (%s) ORDER BY due_date" % ",".join("?" * len(pids)), pids)) if pids else []
     dcols = [r[1] for r in db.execute("PRAGMA table_info(deliverables)")]
     def dget(d, k): return d.get(k) if k in dcols else None
     total_d = len(dels)
-    completed = sum(1 for d in dels if d["state"] in ("completed", "accepted", "approved"))
-    delayed = sum(1 for d in dels if d["state"] not in ("completed", "accepted", "approved") and d.get("due_date") and d["due_date"] < today.isoformat())
-    # budget
-    total_budget = None; total_actual = 0.0
-    if has_contracts and program_id:
-        r = db.execute("SELECT SUM(total_budget) b FROM program_contracts pc JOIN contracts c ON c.id=pc.contract_id WHERE pc.program_id=?", (program_id,)).fetchone()
-        total_budget = r["b"] if r and r["b"] else None
-    if total_budget is None and pids and "budget" in pcols:
-        total_budget = sum(p.get("budget") or 0 for p in projs) or None
-    total_actual = db.execute("SELECT COALESCE(SUM(amount),0) a FROM expenses" + (" WHERE project_id IN (%s)" % ",".join("?" * len(pids)) if pids else ""), pids).fetchone()["a"]
-    # hours
-    te_where = "day BETWEEN ? AND ?"; te_args = [d_from, d_to]
-    if pids: te_where += " AND project_id IN (%s)" % ",".join("?" * len(pids)); te_args += pids
-    actual_hours = db.execute("SELECT COALESCE(SUM(hours),0) h FROM time_entries WHERE " + te_where, te_args).fetchone()["h"]
-    planned_hours = 0.0
-    if has_contracts and program_id:
-        planned_hours = db.execute("SELECT COALESCE(SUM(allocated_hours),0) h FROM time_reports WHERE program_id=? AND period_start BETWEEN ? AND ?", (program_id, d_from, d_to)).fetchone()["h"]
-    if not planned_hours and pids and "planned_hours" in pcols:
-        planned_hours = sum(p.get("planned_hours") or 0 for p in projs)
+    completed = sum(1 for d in dels if d["state"] in ("completed", "accepted", "approved", "verified"))
+    delayed = sum(1 for d in dels if d["state"] not in ("completed", "accepted", "approved", "verified") and d.get("due_date") and d["due_date"] < today.isoformat())
     # risks
-    raid = rows(db.execute("SELECT * FROM raid"))
+    raid = rows(db.execute("SELECT * FROM raid WHERE type='risk'"))
     open_risks = [r for r in raid if r["status"] not in ("closed", "mitigated", "resolved")]
     crit = sum(1 for r in open_risks if r["severity"] in ("very_high", "critical"))
     # phases
@@ -821,7 +923,7 @@ def build_program_dashboard(db, rawpath):
     # burndown with snapshots
     snaps = rows(db.execute("SELECT * FROM deliverable_snapshots WHERE program_id IS NULL OR program_id=? ORDER BY snapshot_date", (program_id or "",)))
     db.execute("INSERT OR IGNORE INTO deliverable_snapshots (id, snapshot_date, program_id, total_count, completed_count, remaining_count, unverified_count) VALUES (?,?,?,?,?,?,?)",
-               ("SNAP-" + today.isoformat(), today.isoformat(), program_id or None, total_d, completed, total_d - completed, 0))
+               ("SNAP-" + (program_id or "ALL") + "-" + today.isoformat(), today.isoformat(), program_id or None, total_d, completed, total_d - completed, 0))
     db.commit()
     snap_map = {s["snapshot_date"]: s["remaining_count"] for s in snaps}
     snap_map[today.isoformat()] = total_d - completed
@@ -842,6 +944,7 @@ def build_program_dashboard(db, rawpath):
     # status distribution & rag
     def rag_of(p):
         if p.get("status") == "completed": return "completed"
+        if p.get("light") == "red": return "delayed"
         if p.get("end_date") and p["end_date"] < today.isoformat() and p.get("status") != "completed": return "delayed"
         return "on_track"
     dist = {"on_track": 0, "at_risk": 0, "delayed": 0, "completed": 0}
@@ -850,7 +953,10 @@ def build_program_dashboard(db, rawpath):
         rag = rag_of(p)
         if p.get("light") == "amber" and rag == "on_track": rag = "at_risk"
         dist[rag] += 1
-        proj_rows.append({"id": p["id"], "name": p["name"], "phase_name": p.get("sap_phase"), "lead": p.get("pm"), "department": p.get("department") if "department" in pcols else "", "region": p.get("region") if "region" in pcols else "", "progress_pct": 0, "status": rag, "budget": p.get("budget") if "budget" in pcols else None})
+        project_deliverables = [d for d in dels if d["project_id"] == p["id"]]
+        project_completed = sum(1 for d in project_deliverables if d["state"] in ("completed", "accepted", "approved", "verified"))
+        progress_pct = round(project_completed / len(project_deliverables) * 100) if project_deliverables else 0
+        proj_rows.append({"id": p["id"], "name": p["name"], "phase_name": p.get("sap_phase"), "lead": p.get("pm"), "department": p.get("department") if "department" in pcols else "", "region": p.get("region") if "region" in pcols else "", "progress_pct": progress_pct, "status": rag})
     # sites
     sites = []
     for p in projs:
@@ -860,31 +966,18 @@ def build_program_dashboard(db, rawpath):
     ws = {}
     for p in projs:
         k = (p.get("department") if "department" in pcols else "") or p.get("project_type") or "Unassigned"
-        ws.setdefault(k, {"name": k, "deliverable_count": 0, "completed_count": 0, "budget": 0.0, "actual_cost": 0.0})
+        ws.setdefault(k, {"name": k, "deliverable_count": 0, "completed_count": 0})
     for d in dels:
         k = next((p.get("department") or p.get("project_type") or "Unassigned" for p in projs if p["id"] == d["project_id"]), "Unassigned")
         if k in ws:
             ws[k]["deliverable_count"] += 1
-            if d["state"] in ("completed", "accepted", "approved"): ws[k]["completed_count"] += 1
-    # hours trend monthly
-    htrend = []
-    m = a.replace(day=1)
-    while m <= b:
-        key = f"{m.year}-{m.month:02d}"
-        pa = db.execute("SELECT COALESCE(SUM(hours),0) h FROM time_entries WHERE strftime('%Y-%m', day)=?" + (" AND project_id IN (%s)" % ",".join("?" * len(pids)) if pids else ""), [key] + pids).fetchone()["h"]
-        htrend.append({"label": key, "period_key": key, "planned_hours": 0, "actual_hours": pa})
-        m = _date(m.year + (m.month == 12), (m.month % 12) + 1, 1)
-    # resource utilization
-    util = []
-    for u in rows(db.execute("SELECT username, name FROM users")):
-        ah = db.execute("SELECT COALESCE(SUM(hours),0) h FROM time_entries WHERE owner=? AND day BETWEEN ? AND ?", (u["username"], d_from, d_to)).fetchone()["h"]
-        util.append({"person": u["name"], "actual_hours": ah, "capacity_hours": None, "utilization_pct": None, "is_generic_owner": u["username"].lower() in ("team", "tbc", "tbd", "unassigned")})
+            if d["state"] in ("completed", "accepted", "approved", "verified"): ws[k]["completed_count"] += 1
     cfg = {r["key"]: r["value"] for r in db.execute("SELECT key, value FROM app_settings")}
     progs = rows(db.execute("SELECT id, name FROM programs"))
     return {
         "meta": {"as_of": today.isoformat(), "date_from": d_from, "date_to": d_to, "currency": cfg.get("billing_default_currency", "SEK"),
                   "program_name": next((p["name"] for p in progs if p["id"] == program_id), "All Programs") if program_id else "All Programs",
-                  "calculated_status": "ON TRACK" if dist["delayed"] == 0 else "DELAYED",
+                  "calculated_status": "DELAYED" if dist["delayed"] else ("AT RISK" if dist["at_risk"] or crit else "ON TRACK"),
                   "filter_options": {"programs": [{"id": p["id"], "name": p["name"]} for p in progs],
                                       "regions": sorted({p.get("region") for p in projs if "region" in pcols and p.get("region")}),
                                       "leads": sorted({p.get("pm") for p in projs if p.get("pm")}),
@@ -893,20 +986,14 @@ def build_program_dashboard(db, rawpath):
                   "has_geo_data": any(s["lat"] is not None for s in sites)},
         "kpis": {"total_programs": len(progs), "active_projects": sum(1 for p in projs if p.get("status") != "completed"),
                   "completed_deliverables": completed, "total_deliverables": total_d, "delayed_items": delayed,
-                  "total_budget": total_budget, "total_actual_cost": round(total_actual, 2),
-                  "budget_variance": round(total_budget - total_actual, 2) if total_budget is not None else None,
                   "deliverables_progress_pct": round(completed / total_d * 100) if total_d else 0,
-                  "resource_utilization_pct": None, "open_risks": len(open_risks), "critical_risks": crit,
-                  "planned_hours": planned_hours, "actual_hours": actual_hours, "hours_variance": round(actual_hours - planned_hours, 1),
-                  "governance_flags": {"stale_over_10bd": 0, "approved_without_evidence": 0, "generic_owners": sum(1 for u in util if u["is_generic_owner"]), "forecast_slippage_over_7d": 0}},
+                  "open_risks": len(open_risks), "critical_risks": crit},
         "roadmap": {"phases": phases, "gates": [{"id": g["id"], "name": g["name"], "date": g["scheduled_date"], "status": g["status"]} for g in gates], "sites": sites, "connections": []},
-        "burndown": {"series": series, "gates": [{"label": g["name"], "date": g["scheduled_date"]} for g in gates], "summary": {"total": total_d, "completed": completed, "remaining": total_d - completed, "velocity_per_week": velocity, "on_track_status": "ON TRACK" if dist["delayed"] == 0 else "DELAYED", "unverified_completed": 0}},
+        "burndown": {"series": series, "gates": [{"label": g["name"], "date": g["scheduled_date"]} for g in gates], "summary": {"total": total_d, "completed": completed, "remaining": total_d - completed, "velocity_per_week": velocity, "on_track_status": "DELAYED" if dist["delayed"] else ("AT RISK" if dist["at_risk"] or crit else "ON TRACK"), "unverified_completed": 0}},
         "projects_overview": proj_rows,
         "status_distribution": {"total": len(proj_rows), "counts": dist},
         "risk_summary": {"total": len(open_risks), "counts": {"critical": sum(1 for r in open_risks if r["severity"] in ("very_high","critical")), "high": sum(1 for r in open_risks if r["severity"] == "high"), "medium": sum(1 for r in open_risks if r["severity"] == "medium"), "low": sum(1 for r in open_risks if r["severity"] == "low")}},
         "by_workstream": list(ws.values()),
-        "hours_trend": htrend,
-        "resource_utilization": util,
     }
 
 def build_dashboard(db):
@@ -1170,7 +1257,7 @@ def _ms_todo_create(token, list_id, title, notes, due_date):
     return {"id": res.get("id"), "webUrl": res.get("webUrl")}
 
 
-REPORT_PAGE = """<!DOCTYPE html>
+REPORT_PAGE = r"""<!DOCTYPE html>
 <html><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>Gate report — The Hub</title>
 <style>
@@ -1195,8 +1282,12 @@ REPORT_PAGE = """<!DOCTYPE html>
 <script>
 const gid = location.pathname.split('/').pop();
 const GRADE_CLS = { A: 'gA', B: 'gB', C: 'gC', D: 'gD', F: 'gD' };
-fetch('/api/gates/' + gid + '/report').then(r => r.json()).then(g => {
-  if (g.error) { document.getElementById('d').textContent = g.error; return; }
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const clean = value => JSON.parse(JSON.stringify(value), (key, item) => typeof item === 'string' ? esc(item) : item);
+const safeImage = value => /^(https:\/\/|data:image\/(png|jpe?g|webp|gif);base64,)/i.test(value || '') ? esc(value) : '';
+fetch('/api/gates/' + gid + '/report').then(r => r.json()).then(raw => {
+  const g = clean(raw);
+  if (raw.error) { document.getElementById('d').textContent = raw.error; return; }
   const ev = s => s === 'present' ? '<span class="pill" style="color:#5ee38a;border-color:#5ee38a55">present</span>'
     : s === 'partial' ? '<span class="pill" style="color:#ffcf6e;border-color:#ffcf6e55">partial</span>'
     : '<span class="pill" style="color:#ff7d78;border-color:#ff7d7855">missing</span>';
@@ -1204,7 +1295,7 @@ fetch('/api/gates/' + gid + '/report').then(r => r.json()).then(g => {
   const rc = g.report_config || {};
   const front = (rc.logo || rc.front_title || rc.front_description) ? `
     <div style="text-align:center;padding:40px 0;border-bottom:1px solid rgba(255,255,255,.12);margin-bottom:24px;page-break-after:always">
-      ${rc.logo ? `<img src="${rc.logo}" alt="logo" style="max-height:90px;max-width:260px;margin-bottom:20px">` : ''}
+      ${rc.logo ? `<img src="${safeImage(rc.logo)}" alt="logo" style="max-height:90px;max-width:260px;margin-bottom:20px">` : ''}
       <h1 style="font-size:30px">${rc.front_title || (g.id + ' — ' + g.name)}</h1>
       <p class="muted" style="max-width:560px;margin:12px auto 0;font-size:14px;line-height:1.6">${(rc.front_description || '').replace(/\\n/g,'<br>')}</p>
       <p class="muted" style="margin-top:18px">The Hub · Gate report · generated ${new Date().toISOString().slice(0,10)}</p>
@@ -1234,7 +1325,7 @@ fetch('/api/gates/' + gid + '/report').then(r => r.json()).then(g => {
 </body></html>"""
 
 
-SHARE_PAGE = """<!DOCTYPE html>
+SHARE_PAGE = r"""<!DOCTYPE html>
 <html><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>Shared deliverable — The Hub</title>
 <style>
@@ -1249,8 +1340,11 @@ SHARE_PAGE = """<!DOCTYPE html>
 <div class="card" id="c">Loading…</div>
 <script>
 const token = location.pathname.split('/').pop();
-fetch('/api/share/' + token).then(r => r.json()).then(res => {
-  if (res.error) { document.getElementById('c').textContent = res.error; return; }
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const clean = value => JSON.parse(JSON.stringify(value), (key, item) => typeof item === 'string' ? esc(item) : item);
+fetch('/api/share/' + token).then(r => r.json()).then(raw => {
+  const res = clean(raw);
+  if (raw.error) { document.getElementById('c').textContent = raw.error; return; }
   const d = res.deliverable;
   document.getElementById('c').innerHTML = `
     <div class="muted" style="margin-bottom:8px">Shared from The Hub · ${res.created} · viewed ${res.views}×</div>
@@ -1301,7 +1395,7 @@ async function go(){const m=document.getElementById('m');m.className='';
             try: contract = {**(contract or {}), **_json.loads(r["snapshot_json"])}
             except Exception: pass
         mapped = rows(db.execute("SELECT p.* FROM program_projects pp JOIN projects p ON p.id=pp.project_id WHERE pp.program_id=?", (r.get("program_id") or "",)))
-        entries = rows(db.execute("SELECT * FROM time_entries WHERE time_report_id=? OR (time_report_id IS NULL AND owner=? AND day BETWEEN ? AND ?) ORDER BY day", (rid, r["owner"], r["period_start"], r["period_end"])))
+        entries = entries_for_report(db, r)
         rate = (contract or {}).get("default_hourly_rate", 0) or 0
         def entry_rate(e):
             rt = e.get("rate_type") or "standard"
@@ -1315,7 +1409,7 @@ async function go(){const m=document.getElementById('m');m.className='';
         remaining_hours = allocated - reported_hours
         total_budget = (contract or {}).get("total_budget", 0) or 0
         opening = (contract or {}).get("opening_remaining_budget")
-        prior = db.execute("SELECT COALESCE(SUM(te.hours),0) h FROM time_reports r2 JOIN time_entries te ON te.owner=r2.owner AND te.day BETWEEN r2.period_start AND r2.period_end WHERE r2.contract_id=? AND r2.status IN ('submitted','approved') AND r2.id<>?", (r.get("contract_id"), rid)).fetchone()["h"]
+        prior = db.execute("SELECT COALESCE(SUM(te.hours),0) h FROM time_reports r2 JOIN time_entries te ON te.time_report_id=r2.id WHERE r2.contract_id=? AND r2.status IN ('submitted','approved','invoiced','paid') AND r2.id<>?", (r.get("contract_id"), rid)).fetchone()["h"]
         starting_remaining_budget = (opening if opening is not None else total_budget) - prior * rate
         remaining_amount = round(starting_remaining_budget - reported_amount, 2)
         history = rows(db.execute("SELECT * FROM time_report_history WHERE report_id=? ORDER BY at DESC", (rid,)))
@@ -1344,6 +1438,8 @@ async function go(){const m=document.getElementById('m');m.className='';
             data = json.dumps(body).encode()
         self.send_response(code)
         self.send_header("Content-Type", content_type)
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Referrer-Policy", "same-origin")
         if content_type == "text/html":
             self.send_header("Cache-Control", "no-store, no-cache, must-revalidate")
         self.send_header("Content-Length", str(len(data)))
@@ -1352,2131 +1448,2698 @@ async function go(){const m=document.getElementById('m');m.className='';
 
     def _json_body(self):
         length = int(self.headers.get("Content-Length", 0))
+        if length < 0 or length > MAX_BODY_BYTES:
+            raise ValueError("Request body is too large")
         if not length:
             return {}
-        return json.loads(self.rfile.read(length).decode())
+        body = json.loads(self.rfile.read(length).decode())
+        if not isinstance(body, dict):
+            raise ValueError("JSON body must be an object")
+        return body
 
     def do_GET(self):
         path = urlparse(self.path).path
         db = get_db()
         try:
+            public = path in PUBLIC_GET_PATHS or path.startswith(PUBLIC_GET_PREFIXES)
+            me = self._user() if path.startswith("/api/") and not public else None
+            if path.startswith("/api/") and not public and not me:
+                return self._send(401, {"error": "Not logged in"})
+            if path.startswith("/api/timereport") and not _can_access_time(me):
+                return self._send(403, {"error": "Time reporting is not enabled for your user type"})
+            if path in ADMIN_GET_PATHS and me["role"] != "admin":
+                return self._send(403, {"error": "admin only"})
             return self._do_get(path, db)
+        except PermissionError:
+            return self._send(403, {"error": "forbidden"})
+        except (ValueError, TypeError, json.JSONDecodeError) as e:
+            return self._send(400, {"error": str(e)})
+        except sqlite3.IntegrityError as e:
+            return self._send(409, {"error": str(e)})
         except Exception as e:
             log_error(db, "ERROR", "GET " + path, e, traceback.format_exc())
-            self._send(500, {"error": str(e)})
+            return self._send(500, {"error": "Internal server error"})
         finally:
             db.close()
 
     def _do_get(self, path, db):
-        try:
-            if path.startswith("/api/projects/") and path.endswith("/dashboard"):
-                me = self._user()
-                if not me: return self._send(401, {"error": "Not logged in"})
-                pid = path.split("/api/projects/")[-1].split("/")[0]
-                p = db.execute("SELECT p.*, ph.name AS phase_name FROM projects p LEFT JOIN program_phases ph ON ph.id=p.program_phase_id WHERE p.id=?", (pid,)).fetchone()
-                if not p: return self._send(404, {"error": "project not found"})
-                p = dict(p)
-                prog = db.execute("SELECT * FROM programs WHERE id=?", (p.get("program_id") or "",)).fetchone()
-                prog = dict(prog) if prog else None
-                cust = None
-                if prog and prog.get("customer_id"): cust = db.execute("SELECT * FROM customers WHERE id=?", (prog["customer_id"],)).fetchone()
-                if not cust and prog and prog.get("customer"): cust = db.execute("SELECT * FROM customers WHERE name=?", (prog["customer"],)).fetchone()
-                rag = _compute_project_hub_rag(db, pid)
-                dels = rows(db.execute("SELECT * FROM deliverables WHERE project_id=? ORDER BY due_date", (pid,)))
-                done = ("completed", "accepted", "approved", "verified")
-                today = date.today().isoformat()
-                comp = sum(1 for d in dels if d["state"] in done)
-                delayed = sum(1 for d in dels if d["state"] not in done and d.get("due_date") and d["due_date"] < today)
-                raid = rows(db.execute("SELECT * FROM raid WHERE status NOT IN ('closed','mitigated','resolved') AND (title LIKE ? OR description LIKE ?)", (f"%{pid}%", f"%{pid}%")))
-                crit = sum(1 for r in raid if r["severity"] == "critical")
-                gates = rows(db.execute("SELECT DISTINCT g.* FROM gates g JOIN deliverables d ON d.gate_id=g.id WHERE d.project_id=?", (pid,)))
-                sap = rows(db.execute("SELECT * FROM project_sap_phases WHERE project_id=? ORDER BY start_date", (pid,))) if any(r[0] == "project_sap_phases" for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")) else []
-                wbs = rows(db.execute("SELECT * FROM wbs WHERE project_id=? ORDER BY code", (pid,))) if any(r[0] == "wbs" for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")) else []
-                wsr = rows(db.execute("SELECT * FROM weekly_status_reports WHERE project_id=? ORDER BY iso_year DESC, iso_week DESC LIMIT 4", (pid,))) if any(r[0] == "weekly_status_reports" for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")) else []
-                actual = db.execute("SELECT COALESCE(SUM(hours),0) h FROM time_entries WHERE project_id=?", (pid,)).fetchone()["h"]
-                hbm = []
-                for r in db.execute("SELECT substr(day,1,7) m, SUM(hours) h FROM time_entries WHERE project_id=? AND day!='' GROUP BY m ORDER BY m", (pid,)):
-                    hbm.append({"label": r["m"], "hours": r["h"]})
-                return self._send(200, {"project": p, "program": dict(prog) if prog else None, "customer": dict(cust) if cust else None,
-                    "calculated_rag": rag["rag"], "hub_rag_reason": rag["reason"],
-                    "kpis": {"total_deliverables": len(dels), "completed_deliverables": comp, "progress_pct": round(comp / len(dels) * 100) if dels else 0, "delayed_deliverables": delayed,
-                              "open_risks": len(raid), "critical_risks": crit, "gates_touched": len(gates),
-                              "planned_hours": p.get("planned_hours") or 0, "actual_hours": actual, "hours_variance": round(actual - (p.get("planned_hours") or 0), 1)},
-                    "sap_phases": sap, "deliverables": dels, "gates": gates, "raid": raid, "wbs": wbs,
-                    "recent_status_reports": wsr, "hours_by_month": hbm})
-            if path == "/api/roadmap":
-                me = self._user()
-                if not me: return self._send(401, {"error": "Not logged in"})
-                pq = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
-                g = lambda k, d=None: pq.get(k, [d])[0]
-                program_id = g("program_id") or (db.execute("SELECT id FROM programs WHERE status='active' ORDER BY sort_order LIMIT 1").fetchone() or {"id": "PRG-01"})["id"]
-                view_mode = g("view_mode", "consolidated")
-                if not db.execute("SELECT 1 FROM roadmap_tracks WHERE program_id=?", (program_id,)).fetchone():
-                    prepopulate_program_roadmap(db, program_id)
-                tracks = rows(db.execute("SELECT * FROM roadmap_tracks WHERE program_id=? ORDER BY position", (program_id,)))
-                releases = rows(db.execute("SELECT * FROM roadmap_releases WHERE program_id=? ORDER BY release_date", (program_id,)))
-                waves = rows(db.execute("SELECT * FROM roadmap_waves WHERE program_id=?", (program_id,)))
-                pids = [r[0] for r in db.execute("SELECT project_id FROM program_projects WHERE program_id=?", (program_id,))] or [r[0] for r in db.execute("SELECT id FROM projects WHERE program_id=?", (program_id,))]
-                projs = rows(db.execute("SELECT * FROM projects WHERE id IN (%s)" % ",".join("?"*len(pids)), pids)) if pids else []
-                wmap = {}
-                for w in rows(db.execute("SELECT * FROM roadmap_wave_projects WHERE program_id=?", (program_id,))):
-                    wmap.setdefault(w["wave_id"], []).append(w["project_id"])
-                pmap = {p["id"]: p for p in projs}
-                bars = []
-                for w in waves:
-                    members = [pmap[i] for i in wmap.get(w["id"], []) if i in pmap]
-                    if not members: continue
-                    starts = [p["start_date"] for p in members if p.get("start_date")]
-                    ends = [p.get("go_live_date") or p.get("end_date") or "" for p in members]
-                    sd = w["start_date_override"] if w["date_mode"] == "manual" and w.get("start_date_override") else (min(starts) if starts else "")
-                    ed = w["go_live_date_override"] if w["date_mode"] == "manual" and w.get("go_live_date_override") else (max(ends) if ends else "")
-                    rags = [_compute_project_hub_rag(db, p["id"])["rag"] for p in members]
-                    rag = "red" if "red" in rags else ("amber" if "amber" in rags else "green")
-                    prog = 0
-                    for p in members:
-                        dd = rows(db.execute("SELECT COUNT(*) c, SUM(CASE WHEN state IN ('completed','accepted','approved','verified') THEN 1 ELSE 0 END) d FROM deliverables WHERE project_id=?", (p["id"],)))
-                        prog += round((dd[0]["d"] or 0) / dd[0]["c"] * 100) if dd[0]["c"] else 0
-                    prog = round(prog / len(members)) if members else 0
-                    bars.append({"id": w["id"], "kind": "wave", "track_id": w["track_id"], "release_id": w.get("release_id"), "title": w["name"], "milestone_type": w["milestone_type"], "show_project_callout": w["show_project_callout"], "date_mode": w["date_mode"], "start_date": sd, "end_date": ed, "calculated_rag": rag, "progress_pct": prog, "callout_items": [p["name"] for p in members], "projects": [{"id": p["id"], "name": p["name"], "start_date": p["start_date"], "end_date": p.get("go_live_date") or p.get("end_date"), "pm": p.get("pm"), "sap_phase": p.get("sap_phase")} for p in members]})
-                in_waves = {i for v in wmap.values() for i in v}
-                for p in projs:
-                    if view_mode != "projects" and p["id"] in in_waves: continue
-                    if not p.get("show_on_roadmap", 1): continue
-                    rag = _compute_project_hub_rag(db, p["id"])["rag"]
-                    dd = db.execute("SELECT COUNT(*) c, SUM(CASE WHEN state IN ('completed','accepted','approved','verified') THEN 1 ELSE 0 END) d FROM deliverables WHERE project_id=?", (p["id"],)).fetchone()
-                    bars.append({"id": p["id"], "kind": "project", "project_id": p["id"], "track_id": p.get("roadmap_track_id", ""), "release_id": None, "title": p["name"], "milestone_type": p.get("milestone_type", "go_live"), "show_project_callout": 0, "date_mode": "auto", "start_date": p.get("start_date", ""), "end_date": p.get("go_live_date") or p.get("end_date", ""), "calculated_rag": rag, "progress_pct": round((dd["d"] or 0) / dd["c"] * 100) if dd["c"] else 0, "callout_items": [], "projects": []})
-                # lane packer per track
-                by_track = {}
-                for b in bars: by_track.setdefault(b["track_id"], []).append(b)
-                for t in tracks:
-                    tb = sorted(by_track.get(t["id"], []), key=lambda b: b["start_date"] or "9999")
-                    lanes = []
-                    for b in tb:
-                        placed = False
-                        for li, lane in enumerate(lanes):
-                            if not lane or (b["start_date"] or "9999") >= lane[-1]:
-                                lane.append(b["start_date"] or "9999"); b["lane_row"] = li; placed = True; break
-                        if not placed:
-                            lanes.append([b["start_date"] or "9999"]); b["lane_row"] = len(lanes) - 1
-                unassigned = [p["id"] for p in projs if not p.get("roadmap_track_id") and p["id"] not in in_waves]
-                st = db.execute("SELECT * FROM roadmap_settings WHERE program_id=?", (program_id,)).fetchone()
-                settings = dict(st) if st else {"program_id": program_id, "start_year": 2025, "length_years": 5, "snap_unit": "month"}
-                settings["end_year"] = settings["start_year"] + settings["length_years"] - 1
+        if path.startswith("/api/projects/") and path.endswith("/dashboard"):
+            me = self._user()
+            if not me: return self._send(401, {"error": "Not logged in"})
+            pid = path.split("/api/projects/")[-1].split("/")[0]
+            p = db.execute("SELECT p.*, ph.name AS phase_name FROM projects p LEFT JOIN program_phases ph ON ph.id=p.program_phase_id WHERE p.id=?", (pid,)).fetchone()
+            if not p: return self._send(404, {"error": "project not found"})
+            p = dict(p)
+            prog = db.execute("SELECT * FROM programs WHERE id=?", (p.get("program_id") or "",)).fetchone()
+            prog = dict(prog) if prog else None
+            cust = None
+            if prog and prog.get("customer_id"): cust = db.execute("SELECT * FROM customers WHERE id=?", (prog["customer_id"],)).fetchone()
+            if not cust and prog and prog.get("customer"): cust = db.execute("SELECT * FROM customers WHERE name=?", (prog["customer"],)).fetchone()
+            rag = _compute_project_hub_rag(db, pid)
+            dels = rows(db.execute("SELECT * FROM deliverables WHERE project_id=? ORDER BY due_date", (pid,)))
+            done = ("completed", "accepted", "approved", "verified")
+            today = date.today().isoformat()
+            comp = sum(1 for d in dels if d["state"] in done)
+            delayed = sum(1 for d in dels if d["state"] not in done and d.get("due_date") and d["due_date"] < today)
+            raid = rows(db.execute("SELECT * FROM raid WHERE status NOT IN ('closed','mitigated','resolved') AND (title LIKE ? OR description LIKE ?)", (f"%{pid}%", f"%{pid}%")))
+            crit = sum(1 for r in raid if r["severity"] in ("very_high", "critical"))
+            gates = rows(db.execute("SELECT DISTINCT g.* FROM gates g JOIN deliverables d ON d.gate_id=g.id WHERE d.project_id=?", (pid,)))
+            sap = rows(db.execute("SELECT * FROM project_sap_phases WHERE project_id=? ORDER BY start_date", (pid,))) if any(r[0] == "project_sap_phases" for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")) else []
+            wbs = rows(db.execute("SELECT * FROM wbs WHERE project_id=? ORDER BY code", (pid,))) if any(r[0] == "wbs" for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")) else []
+            wsr = rows(db.execute("SELECT * FROM weekly_status_reports WHERE project_id=? ORDER BY iso_year DESC, iso_week DESC LIMIT 4", (pid,))) if any(r[0] == "weekly_status_reports" for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")) else []
+            actual = db.execute("SELECT COALESCE(SUM(hours),0) h FROM time_entries WHERE project_id=?", (pid,)).fetchone()["h"]
+            hbm = []
+            for r in db.execute("SELECT substr(day,1,7) m, SUM(hours) h FROM time_entries WHERE project_id=? AND day!='' GROUP BY m ORDER BY m", (pid,)):
+                hbm.append({"label": r["m"], "hours": r["h"]})
+            return self._send(200, {"project": p, "program": dict(prog) if prog else None, "customer": dict(cust) if cust else None,
+                "calculated_rag": rag["rag"], "hub_rag_reason": rag["reason"],
+                "kpis": {"total_deliverables": len(dels), "completed_deliverables": comp, "progress_pct": round(comp / len(dels) * 100) if dels else 0, "delayed_deliverables": delayed,
+                          "open_risks": len(raid), "critical_risks": crit, "gates_touched": len(gates),
+                          "planned_hours": p.get("planned_hours") or 0, "actual_hours": actual, "hours_variance": round(actual - (p.get("planned_hours") or 0), 1)},
+                "sap_phases": sap, "deliverables": dels, "gates": gates, "raid": raid, "wbs": wbs,
+                "recent_status_reports": wsr, "hours_by_month": hbm})
+        if path == "/api/roadmap":
+            me = self._user()
+            if not me: return self._send(401, {"error": "Not logged in"})
+            pq = query_params(self.path)
+            g = lambda k, d=None: pq.get(k, [d])[0]
+            program_id = g("program_id") or (db.execute("SELECT id FROM programs WHERE status='active' ORDER BY sort_order LIMIT 1").fetchone() or {"id": "PRG-01"})["id"]
+            view_mode = g("view_mode", "consolidated")
+            if not db.execute("SELECT 1 FROM roadmap_tracks WHERE program_id=?", (program_id,)).fetchone():
+                prepopulate_program_roadmap(db, program_id)
+            tracks = rows(db.execute("SELECT * FROM roadmap_tracks WHERE program_id=? ORDER BY position", (program_id,)))
+            releases = rows(db.execute("SELECT * FROM roadmap_releases WHERE program_id=? ORDER BY release_date", (program_id,)))
+            waves = rows(db.execute("SELECT * FROM roadmap_waves WHERE program_id=?", (program_id,)))
+            pids = [r[0] for r in db.execute("SELECT project_id FROM program_projects WHERE program_id=?", (program_id,))] or [r[0] for r in db.execute("SELECT id FROM projects WHERE program_id=?", (program_id,))]
+            projs = rows(db.execute("SELECT * FROM projects WHERE id IN (%s)" % ",".join("?"*len(pids)), pids)) if pids else []
+            entity_names = {r["id"]: r["name"] for r in db.execute("SELECT id, name FROM entities")}
+            for project in projs:
+                project["entity_name"] = entity_names.get(project.get("entity_id"), "")
+            wmap = {}
+            for w in rows(db.execute("SELECT * FROM roadmap_wave_projects WHERE program_id=?", (program_id,))):
+                wmap.setdefault(w["wave_id"], []).append(w["project_id"])
+            pmap = {p["id"]: p for p in projs}
+            bars = []
+            for w in waves:
+                members = [pmap[i] for i in wmap.get(w["id"], []) if i in pmap]
+                if not members: continue
+                starts = [p["start_date"] for p in members if p.get("start_date")]
+                ends = [p.get("go_live_date") or p.get("end_date") or "" for p in members]
+                sd = w["start_date_override"] if w["date_mode"] == "manual" and w.get("start_date_override") else (min(starts) if starts else "")
+                ed = w["go_live_date_override"] if w["date_mode"] == "manual" and w.get("go_live_date_override") else (max(ends) if ends else "")
+                rags = [_compute_project_hub_rag(db, p["id"])["rag"] for p in members]
+                rag = "red" if "red" in rags else ("amber" if "amber" in rags else "green")
+                prog = 0
+                for p in members:
+                    dd = rows(db.execute("SELECT COUNT(*) c, SUM(CASE WHEN state IN ('completed','accepted','approved','verified') THEN 1 ELSE 0 END) d FROM deliverables WHERE project_id=?", (p["id"],)))
+                    prog += round((dd[0]["d"] or 0) / dd[0]["c"] * 100) if dd[0]["c"] else 0
+                prog = round(prog / len(members)) if members else 0
+                bars.append({"id": w["id"], "kind": "wave", "track_id": w["track_id"], "release_id": w.get("release_id"), "title": w["name"], "milestone_type": w["milestone_type"], "show_project_callout": w["show_project_callout"], "date_mode": w["date_mode"], "start_date": sd, "end_date": ed, "calculated_rag": rag, "progress_pct": prog, "callout_items": [p["name"] for p in members], "projects": [{"id": p["id"], "name": p["name"], "start_date": p["start_date"], "end_date": p.get("go_live_date") or p.get("end_date"), "pm": p.get("pm"), "sap_phase": p.get("sap_phase"), "entity_id": p.get("entity_id"), "entity_name": p.get("entity_name", "")} for p in members]})
+            in_waves = {i for v in wmap.values() for i in v}
+            for p in projs:
+                if view_mode != "projects" and p["id"] in in_waves: continue
+                if not p.get("show_on_roadmap", 1): continue
+                rag = _compute_project_hub_rag(db, p["id"])["rag"]
+                dd = db.execute("SELECT COUNT(*) c, SUM(CASE WHEN state IN ('completed','accepted','approved','verified') THEN 1 ELSE 0 END) d FROM deliverables WHERE project_id=?", (p["id"],)).fetchone()
+                bars.append({"id": p["id"], "kind": "project", "project_id": p["id"], "track_id": p.get("roadmap_track_id", ""), "release_id": None, "title": p["name"], "milestone_type": p.get("milestone_type", "go_live"), "show_project_callout": 0, "date_mode": "auto", "start_date": p.get("start_date", ""), "end_date": p.get("go_live_date") or p.get("end_date", ""), "calculated_rag": rag, "progress_pct": round((dd["d"] or 0) / dd["c"] * 100) if dd["c"] else 0, "callout_items": [], "projects": []})
+            # lane packer per track
+            by_track = {}
+            for b in bars: by_track.setdefault(b["track_id"], []).append(b)
+            for t in tracks:
+                tb = sorted(by_track.get(t["id"], []), key=lambda b: b["start_date"] or "9999")
+                lanes = []
+                for b in tb:
+                    placed = False
+                    for li, lane in enumerate(lanes):
+                        if not lane or (b["start_date"] or "9999") >= lane[-1]:
+                            lane.append(b["start_date"] or "9999"); b["lane_row"] = li; placed = True; break
+                    if not placed:
+                        lanes.append([b["start_date"] or "9999"]); b["lane_row"] = len(lanes) - 1
+            unassigned = [p["id"] for p in projs if not p.get("roadmap_track_id") and p["id"] not in in_waves]
+            st = db.execute("SELECT * FROM roadmap_settings WHERE program_id=?", (program_id,)).fetchone()
+            settings = dict(st) if st else {"program_id": program_id, "start_year": date.today().year, "length_years": 5, "snap_unit": "month"}
+            settings["end_year"] = settings["start_year"] + settings["length_years"] - 1
+            items = rows(db.execute("SELECT * FROM roadmap_items WHERE program_id=? ORDER BY start_date", (program_id,)))
+            for it in items:
+                it["projects"] = rows(db.execute("SELECT p.id, p.name, p.status, p.light, p.sap_phase, p.entity_id, e.name AS entity_name FROM roadmap_wave_projects wp JOIN projects p ON p.id=wp.project_id LEFT JOIN entities e ON e.id=p.entity_id WHERE wp.wave_id=? ORDER BY wp.sort_order", (it["id"],))) if it["item_type"] == "wave" else []
+                if it["item_type"] == "project" and it.get("project_id"):
+                    pr = db.execute("SELECT p.id, p.name, p.status, p.light, p.sap_phase, p.entity_id, e.name AS entity_name FROM projects p LEFT JOIN entities e ON e.id=p.entity_id WHERE p.id=?", (it["project_id"],)).fetchone()
+                    it["project"] = dict(pr) if pr else None
+            deps = rows(db.execute("SELECT * FROM roadmap_dependencies WHERE program_id=?", (program_id,)))
+            imap = {i["id"]: i for i in items}
+            for d in deps:
+                src, tgt = imap.get(d["source_item_id"]), imap.get(d["target_item_id"])
+                d["is_violation"] = bool(src and tgt and d["dependency_type"] == "FS" and tgt["start_date"] < src["end_date"])
+            placed = {i.get("project_id") for i in items if i["item_type"] == "project"}
+            if not items and projs:
+                first_year = int(settings["start_year"])
+                second_year = min(first_year + 1, int(settings["end_year"]))
+                t0 = db.execute("SELECT id FROM roadmap_tracks WHERE program_id=? AND name='Deployment'", (program_id,)).fetchone()
+                t0 = t0["id"] if t0 else (tracks[1]["id"] if len(tracks) > 1 else "")
+                w1 = "RMI-" + uuid.uuid4().hex[:6].upper(); w2 = "RMI-" + uuid.uuid4().hex[:6].upper()
+                db.execute("INSERT INTO roadmap_items (id, program_id, track_id, item_type, title, start_date, end_date, created_at, updated_at) VALUES (?,?,?,?,?,?,?,datetime('now'),datetime('now'))", (w1, program_id, t0, "wave", "Wave 1 · Rollout", f"{first_year}-01-01", f"{first_year}-12-31"))
+                db.execute("INSERT INTO roadmap_items (id, program_id, track_id, item_type, title, start_date, end_date, created_at, updated_at) VALUES (?,?,?,?,?,?,?,datetime('now'),datetime('now'))", (w2, program_id, t0, "wave", "Wave 2 · Rollout", f"{second_year}-01-01", f"{second_year}-12-31"))
+                db.execute("INSERT OR IGNORE INTO roadmap_waves (id, program_id, track_id, name, date_mode, milestone_type, created_at, updated_at) VALUES (?,?,?,'Wave 1 · Rollout','auto','go_live',datetime('now'),datetime('now'))", (w1, program_id, t0))
+                db.execute("INSERT OR IGNORE INTO roadmap_waves (id, program_id, track_id, name, date_mode, milestone_type, created_at, updated_at) VALUES (?,?,?,'Wave 2 · Rollout','auto','go_live',datetime('now'),datetime('now'))", (w2, program_id, t0))
+                rollout = [p["id"] for p in projs if any(k in (p["name"] + p.get("project_type", "")).lower() for k in ("market", "cutover", "rollout", "deploy", "wave"))]
+                for i, pid in enumerate(rollout[:4]):
+                    db.execute("INSERT OR IGNORE INTO roadmap_wave_projects (wave_id, program_id, project_id, sort_order) VALUES (?,?,?,?)", (w1 if i < 2 else w2, program_id, pid, i))
+                solo = next((p["id"] for p in projs if p["id"] not in rollout), None)
+                if solo:
+                    pr = next(p for p in projs if p["id"] == solo)
+                    db.execute("INSERT INTO roadmap_items (id, program_id, track_id, item_type, title, project_id, start_date, end_date, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,datetime('now'),datetime('now'))", ("RMI-" + uuid.uuid4().hex[:6].upper(), program_id, t0, "project", pr["name"], solo, pr["start_date"] or f"{first_year}-01-01", pr.get("go_live_date") or pr.get("end_date") or f"{first_year}-12-31"))
+                m1 = "RMI-" + uuid.uuid4().hex[:6].upper(); g1 = "RMI-" + uuid.uuid4().hex[:6].upper(); g2 = "RMI-" + uuid.uuid4().hex[:6].upper()
+                db.execute("INSERT INTO roadmap_items (id, program_id, track_id, item_type, title, start_date, end_date, created_at, updated_at) VALUES (?,?,?,?,?,?,?,datetime('now'),datetime('now'))", (m1, program_id, t0, "milestone", "Template Release 1", f"{first_year}-06-30", f"{first_year}-06-30"))
+                db.execute("INSERT INTO roadmap_items (id, program_id, track_id, item_type, title, start_date, end_date, created_at, updated_at) VALUES (?,?,?,?,?,?,?,datetime('now'),datetime('now'))", (g1, program_id, t0, "go_live", "Wave 1 Go-Live", f"{first_year}-12-31", f"{first_year}-12-31"))
+                db.execute("INSERT INTO roadmap_items (id, program_id, track_id, item_type, title, start_date, end_date, created_at, updated_at) VALUES (?,?,?,?,?,?,?,datetime('now'),datetime('now'))", (g2, program_id, t0, "go_live", "Wave 2 Go-Live", f"{second_year}-12-31", f"{second_year}-12-31"))
+                for a, b in ((w1, g1), (g1, w2), (w2, g2)):
+                    db.execute("INSERT OR IGNORE INTO roadmap_dependencies (id, program_id, source_item_id, target_item_id, dependency_type, created_at) VALUES (?,?,?,?,?,datetime('now'))", ("RDEP-" + uuid.uuid4().hex[:6].upper(), program_id, a, b, "FS"))
+                db.commit()
                 items = rows(db.execute("SELECT * FROM roadmap_items WHERE program_id=? ORDER BY start_date", (program_id,)))
                 for it in items:
-                    it["projects"] = rows(db.execute("SELECT p.id, p.name, p.status, p.light, p.sap_phase FROM roadmap_wave_projects wp JOIN projects p ON p.id=wp.project_id WHERE wp.wave_id=? ORDER BY wp.sort_order", (it["id"],))) if it["item_type"] == "wave" else []
-                    if it["item_type"] == "project" and it.get("project_id"):
-                        pr = db.execute("SELECT id, name, status, light, sap_phase FROM projects WHERE id=?", (it["project_id"],)).fetchone()
-                        it["project"] = dict(pr) if pr else None
+                    it["projects"] = rows(db.execute("SELECT p.id, p.name, p.status, p.light, p.sap_phase, p.entity_id, e.name AS entity_name FROM roadmap_wave_projects wp JOIN projects p ON p.id=wp.project_id LEFT JOIN entities e ON e.id=p.entity_id WHERE wp.wave_id=? ORDER BY wp.sort_order", (it["id"],))) if it["item_type"] == "wave" else []
                 deps = rows(db.execute("SELECT * FROM roadmap_dependencies WHERE program_id=?", (program_id,)))
                 imap = {i["id"]: i for i in items}
                 for d in deps:
                     src, tgt = imap.get(d["source_item_id"]), imap.get(d["target_item_id"])
                     d["is_violation"] = bool(src and tgt and d["dependency_type"] == "FS" and tgt["start_date"] < src["end_date"])
                 placed = {i.get("project_id") for i in items if i["item_type"] == "project"}
-                if not items and projs:
-                    t0 = db.execute("SELECT id FROM roadmap_tracks WHERE program_id=? AND name='Deployment'", (program_id,)).fetchone()
-                    t0 = t0["id"] if t0 else (tracks[1]["id"] if len(tracks) > 1 else "")
-                    w1 = "RMI-" + uuid.uuid4().hex[:6].upper(); w2 = "RMI-" + uuid.uuid4().hex[:6].upper()
-                    db.execute("INSERT INTO roadmap_items (id, program_id, track_id, item_type, title, start_date, end_date, created_at, updated_at) VALUES (?,?,?,?,?,?,?,datetime('now'),datetime('now'))", (w1, program_id, t0, "wave", "Wave 1 · Rollout", "2026-01-01", "2026-12-31"))
-                    db.execute("INSERT INTO roadmap_items (id, program_id, track_id, item_type, title, start_date, end_date, created_at, updated_at) VALUES (?,?,?,?,?,?,?,datetime('now'),datetime('now'))", (w2, program_id, t0, "wave", "Wave 2 · Rollout", "2027-01-01", "2027-12-31"))
-                    db.execute("INSERT OR IGNORE INTO roadmap_waves (id, program_id, track_id, name, date_mode, milestone_type, created_at, updated_at) VALUES (?,?,?,'Wave 1 · Rollout','auto','go_live',datetime('now'),datetime('now'))", (w1, program_id, t0))
-                    db.execute("INSERT OR IGNORE INTO roadmap_waves (id, program_id, track_id, name, date_mode, milestone_type, created_at, updated_at) VALUES (?,?,?,'Wave 2 · Rollout','auto','go_live',datetime('now'),datetime('now'))", (w2, program_id, t0))
-                    rollout = [p["id"] for p in projs if any(k in (p["name"] + p.get("project_type", "")).lower() for k in ("market", "cutover", "rollout", "deploy", "wave"))]
-                    for i, pid in enumerate(rollout[:4]):
-                        db.execute("INSERT OR IGNORE INTO roadmap_wave_projects (wave_id, program_id, project_id, sort_order) VALUES (?,?,?,?)", (w1 if i < 2 else w2, program_id, pid, i))
-                    solo = next((p["id"] for p in projs if p["id"] not in rollout), None)
-                    if solo:
-                        pr = next(p for p in projs if p["id"] == solo)
-                        db.execute("INSERT INTO roadmap_items (id, program_id, track_id, item_type, title, project_id, start_date, end_date, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,datetime('now'),datetime('now'))", ("RMI-" + uuid.uuid4().hex[:6].upper(), program_id, t0, "project", pr["name"], solo, pr["start_date"] or "2026-01-01", pr.get("go_live_date") or pr.get("end_date") or "2026-12-31"))
-                    m1 = "RMI-" + uuid.uuid4().hex[:6].upper(); g1 = "RMI-" + uuid.uuid4().hex[:6].upper(); g2 = "RMI-" + uuid.uuid4().hex[:6].upper()
-                    db.execute("INSERT INTO roadmap_items (id, program_id, track_id, item_type, title, start_date, end_date, created_at, updated_at) VALUES (?,?,?,?,?,?,?,datetime('now'),datetime('now'))", (m1, program_id, t0, "milestone", "Template Release 1", "2026-06-30", "2026-06-30"))
-                    db.execute("INSERT INTO roadmap_items (id, program_id, track_id, item_type, title, start_date, end_date, created_at, updated_at) VALUES (?,?,?,?,?,?,?,datetime('now'),datetime('now'))", (g1, program_id, t0, "go_live", "Wave 1 Go-Live", "2026-12-31", "2026-12-31"))
-                    db.execute("INSERT INTO roadmap_items (id, program_id, track_id, item_type, title, start_date, end_date, created_at, updated_at) VALUES (?,?,?,?,?,?,?,datetime('now'),datetime('now'))", (g2, program_id, t0, "go_live", "Wave 2 Go-Live", "2027-12-31", "2027-12-31"))
-                    for a, b in ((w1, g1), (g1, w2), (w2, g2)):
-                        db.execute("INSERT OR IGNORE INTO roadmap_dependencies (id, program_id, source_item_id, target_item_id, dependency_type, created_at) VALUES (?,?,?,?,?,datetime('now'))", ("RDEP-" + uuid.uuid4().hex[:6].upper(), program_id, a, b, "FS"))
-                    db.commit()
-                    items = rows(db.execute("SELECT * FROM roadmap_items WHERE program_id=? ORDER BY start_date", (program_id,)))
-                    for it in items:
-                        it["projects"] = rows(db.execute("SELECT p.id, p.name, p.status, p.light, p.sap_phase FROM roadmap_wave_projects wp JOIN projects p ON p.id=wp.project_id WHERE wp.wave_id=? ORDER BY wp.sort_order", (it["id"],))) if it["item_type"] == "wave" else []
-                    deps = rows(db.execute("SELECT * FROM roadmap_dependencies WHERE program_id=?", (program_id,)))
-                    imap = {i["id"]: i for i in items}
-                    for d in deps:
-                        src, tgt = imap.get(d["source_item_id"]), imap.get(d["target_item_id"])
-                        d["is_violation"] = bool(src and tgt and d["dependency_type"] == "FS" and tgt["start_date"] < src["end_date"])
-                    placed = {i.get("project_id") for i in items if i["item_type"] == "project"}
-                unplaced = [p["id"] for p in projs if p["id"] not in in_waves and p["id"] not in placed]
-                return self._send(200, {"program_id": program_id, "settings": settings, "tracks": tracks, "releases": releases, "bars": bars, "items": items, "dependencies": deps, "unassigned_projects": unassigned, "unplaced_projects": unplaced, "all_program_projects": [{"id": p["id"], "name": p["name"]} for p in projs], "today": date.today().isoformat(), "programs": [{"id": p["id"], "name": p["name"]} for p in rows(db.execute("SELECT id, name FROM programs WHERE status='active'"))], "view_mode": view_mode})
-            if path == "/api/admin/role-menus":
-                me = self._user()
-                if not me: return self._send(401, {"error": "Not logged in"})
-                if me["role"] != "admin": return self._send(403, {"error": "admin only"})
-                ut = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query).get("user_type", ["admin"])[0]
-                sb, sub = _role_menus(db, ut)
-                return self._send(200, {"user_type": ut, "sidebar_items": sb, "settings_submenus": sub, "user_types": list(ROLE_MENU_DEFAULTS.keys())})
-            if path == "/api/preferences":
-                me = self._user()
-                if not me: return self._send(401, {"error": "Not logged in"})
-                if True:
-                    r = db.execute("SELECT * FROM user_preferences WHERE username=?", (me["username"],)).fetchone()
-                    if r:
-                        out = dict(r); out["dashboard_config"] = json.loads(r["dashboard_config_json"] or "{}")
-                    else:
-                        out = {"username": me["username"], "theme_mode": "light", "background_preset": "icy_blue", "glass_intensity": "balanced", "accent_color": "#2563EB", "dashboard_config": {}}
-                    dc = {**DEFAULT_DASHBOARD_CFG, **(out.get("dashboard_config") or {})}
-                    out["dashboard_config"] = dc
-                    out["unsplash_photo"] = _daily_unsplash(dc, dc.get("unsplash_category", "nordic")) if dc.get("unsplash_enabled", True) and not dc.get("unsplash_custom_url") else ({"url": dc["unsplash_custom_url"], "photographer": "Custom", "category": "custom", "date_key": date.today().isoformat(), "id": "custom"} if dc.get("unsplash_custom_url") else None)
-                    return self._send(200, out)
-                else:
-                    cols = [c for c in ("theme_mode", "background_preset", "glass_intensity", "accent_color") if body.get(c) is not None]
-                    vals = [body.get(c) for c in cols]
-                    if body.get("dashboard_config") is not None:
-                        cols.append("dashboard_config_json"); vals.append(json.dumps(body["dashboard_config"]))
-                    if db.execute("SELECT 1 FROM user_preferences WHERE username=?", (me["username"],)).fetchone():
-                        if cols: db.execute(f"UPDATE user_preferences SET {', '.join(c+'=?' for c in cols)}, updated_at=datetime('now') WHERE username=?", vals + [me["username"]])
-                    else:
-                        db.execute("INSERT INTO user_preferences (username, " + ", ".join(cols or ["theme_mode"]) + ", dashboard_config_json, updated_at) VALUES (?, " + ", ".join("?" * len(cols or ["theme_mode"])) + ", ?, datetime('now'))", [me["username"]] + (vals or ["light"]) + [json.dumps(body.get("dashboard_config") or {})])
-                    db.commit()
-                    return self._send(200, {"ok": True})
-            if path == "/api/menu-config":
-                me = self._user()
-                if not me: return self._send(401, {"error": "Not logged in"})
-                cfg = db.execute("SELECT value FROM app_settings WHERE key='sidebar_menu_config'").fetchone()
-                try: items = json.loads(cfg["value"]) if cfg else []
-                except Exception: items = []
-                if not items:
-                    row = db.execute("SELECT value FROM app_settings WHERE key='sidebar_menu_config'").fetchone()
-                    items = json.loads(row["value"]) if row else []
-                known = {r[0] for r in db.execute("SELECT name FROM app_modules")}
-                for it in items: it["module_enabled"] = it["id"] not in known or bool(db.execute("SELECT enabled FROM app_modules WHERE name=?", (it["id"],)).fetchone())
-                is_admin = me["role"] == "admin"
-                eff = [it for it in sorted(items, key=lambda x: x.get("position", 0)) if it.get("visible", True) and not it.get("admin_only") or (is_admin and it.get("visible", True))]
-                eff = [it for it in sorted(items, key=lambda x: x.get("position", 0)) if it.get("visible", True) and (not it.get("admin_only") or is_admin)]
-                pm = _perms(me)
-                if not (pm["can_time_report"] or pm["can_approve_time"]): eff = [it for it in eff if it["id"] != "time"]
-                if not pm["can_expenses"]: eff = [it for it in eff if it["id"] != "expenses"]
-                ut = me["user_type"] if "user_type" in me.keys() else ("admin" if is_admin else "consultant")
-                sb_items, submenus = _role_menus(db, ut)
-                pm = _perms(me)
-                if not (pm["can_time_report"] or pm["can_approve_time"]): sb_items = [x for x in sb_items if x["id"] != "time"]
-                if not pm["can_expenses"]: sb_items = [x for x in sb_items if x["id"] != "expenses"]
-                if not is_admin: submenus = [t for t in submenus if t["id"] not in ("users", "role_menus")]
-                return self._send(200, {"items": eff, "sidebar_items": sb_items, "settings_submenus": submenus, "all_items": items if is_admin else [], "is_admin": is_admin, "user_type": ut})
-            if path == "/api/status-reports":
-                me = self._user()
-                if not me: return self._send(401, {"error": "Not logged in"})
-                pq = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
-                g = lambda k, d=None: pq.get(k, [d])[0]
-                sql = "SELECT * FROM weekly_status_reports WHERE 1=1"; args = []
-                if g("program_id"): sql += " AND program_id=?"; args.append(g("program_id"))
-                if g("project_id"): sql += " AND project_id=?"; args.append(g("project_id"))
-                if g("status"): sql += " AND status=?"; args.append(g("status"))
-                if g("q"): sql += " AND (id LIKE ? OR summary LIKE ?)"; args += [f"%{g('q')}%"] * 2
-                if g("week"):
-                    y, w = g("week").split("-W"); sql += " AND iso_year=? AND iso_week=?"; args += [int(y), int(w)]
-                sql += " ORDER BY iso_year DESC, iso_week DESC, project_id ASC"
-                reps = rows(db.execute(sql, args))
-                out = []
-                for r in reps:
-                    r = dict(r)
-                    if r["status"] == "draft":
-                        rag = _compute_project_hub_rag(db, r["project_id"])
-                        db.execute("UPDATE weekly_status_reports SET hub_rag=?, hub_rag_reason=?, updated_at=datetime('now') WHERE id=?", (rag["rag"], rag["reason"], r["id"]))
-                        r["hub_rag"], r["hub_rag_reason"] = rag["rag"], rag["reason"]
-                        r["deliverables"] = rag["deliverables"]; r["raid"] = rag["raid"]
-                    else:
-                        import json as _j
-                        r["deliverables"] = _j.loads(r["deliverables_snapshot_json"] or "[]")
-                        r["raid"] = _j.loads(r["raid_snapshot_json"] or "[]")
-                    r["project_name"] = (db.execute("SELECT name FROM projects WHERE id=?", (r["project_id"],)).fetchone() or {"name": r["project_id"]})["name"]
-                    r["program_name"] = (db.execute("SELECT name FROM programs WHERE id=?", (r["program_id"],)).fetchone() or {"name": ""})["name"] if r["program_id"] else ""
-                    out.append(r)
-                db.commit()
-                today = date.today(); iso = today.isocalendar()
-                all_weeks = sorted({(r["iso_year"], r["iso_week"]) for r in rows(db.execute("SELECT DISTINCT iso_year, iso_week FROM weekly_status_reports"))}, reverse=True)
-                kpis = {"current_week_label": f"W{iso[1]:02d} · {iso[0]}", "total_projects": db.execute("SELECT COUNT(*) c FROM projects").fetchone()["c"],
-                        "saved_this_week": sum(1 for r in out if r["iso_year"] == iso[0] and r["iso_week"] == iso[1] and r["status"] == "saved"),
-                        "pending_drafts": sum(1 for r in out if r["status"] == "draft"),
-                        "rag_counts": {"green": sum(1 for r in out if r["hub_rag"] == "green"), "amber": sum(1 for r in out if r["hub_rag"] == "amber"), "red": sum(1 for r in out if r["hub_rag"] == "red")},
-                        "available_weeks": [f"{y}-W{w:02d}" for y, w in all_weeks]}
-                return self._send(200, {"reports": out, "kpis": kpis})
-            if path.startswith("/api/status-reports/") and path.count("/") == 3:
-                me = self._user()
-                if not me: return self._send(401, {"error": "Not logged in"})
-                rid = path.split("/api/status-reports/")[-1]
-                r = db.execute("SELECT * FROM weekly_status_reports WHERE id=?", (rid,)).fetchone()
-                if not r: return self._send(404, {"error": "not found"})
+            unplaced = [p["id"] for p in projs if p["id"] not in in_waves and p["id"] not in placed]
+            return self._send(200, {"program_id": program_id, "settings": settings, "tracks": tracks, "releases": releases, "bars": bars, "items": items, "dependencies": deps, "unassigned_projects": unassigned, "unplaced_projects": unplaced, "all_program_projects": [{"id": p["id"], "name": p["name"], "start_date": p.get("start_date") or "", "end_date": p.get("go_live_date") or p.get("end_date") or "", "entity_id": p.get("entity_id"), "entity_name": p.get("entity_name", "")} for p in projs], "today": date.today().isoformat(), "programs": [{"id": p["id"], "name": p["name"]} for p in rows(db.execute("SELECT id, name FROM programs WHERE status='active'"))], "view_mode": view_mode})
+        if path == "/api/admin/role-menus":
+            me = self._user()
+            if not me: return self._send(401, {"error": "Not logged in"})
+            if me["role"] != "admin": return self._send(403, {"error": "admin only"})
+            ut = query_params(self.path).get("user_type", ["admin"])[0]
+            sb, sub = _role_menus(db, ut)
+            return self._send(200, {"user_type": ut, "sidebar_items": sb, "settings_submenus": sub, "user_types": list(ROLE_MENU_DEFAULTS.keys())})
+        if path == "/api/preferences":
+            me = self._user()
+            if not me: return self._send(401, {"error": "Not logged in"})
+            r = db.execute("SELECT * FROM user_preferences WHERE username=?", (me["username"],)).fetchone()
+            if r:
+                out = dict(r)
+                out["dashboard_config"] = json_object(r["dashboard_config_json"], {})
+            else:
+                out = {"username": me["username"], "theme_mode": "light", "background_preset": "icy_blue", "glass_intensity": "balanced", "accent_color": "#2563EB", "dashboard_config": {}}
+            out["dashboard_config"] = merged_dashboard_config(out.get("dashboard_config"))
+            dc = out["dashboard_config"]
+            out["unsplash_photo"] = _daily_unsplash(dc, dc.get("unsplash_category", "nordic")) if dc.get("unsplash_enabled", True) and not dc.get("unsplash_custom_url") else ({"url": dc["unsplash_custom_url"], "photographer": "Custom", "category": "custom", "date_key": date.today().isoformat(), "id": "custom"} if dc.get("unsplash_custom_url") else None)
+            return self._send(200, out)
+        if path == "/api/menu-config":
+            me = self._user()
+            if not me: return self._send(401, {"error": "Not logged in"})
+            cfg = db.execute("SELECT value FROM app_settings WHERE key='sidebar_menu_config'").fetchone()
+            items = json_object(cfg["value"] if cfg else "[]", [])
+            module_rows = rows(db.execute("SELECT name, route_view, enabled FROM app_modules"))
+            module_state = {r["name"]: bool(r["enabled"]) for r in module_rows}
+            module_state.update({r["route_view"]: bool(r["enabled"]) for r in module_rows if r["route_view"]})
+            is_admin = me["role"] == "admin"
+            permissions = _perms(me)
+
+            def enabled(item):
+                return item["id"] not in module_state or module_state[item["id"]]
+
+            def allowed(item):
+                if not item.get("visible", True) or not enabled(item):
+                    return False
+                if item.get("admin_only") and not is_admin:
+                    return False
+                if item["id"] == "time" and not (permissions["can_time_report"] or permissions["can_approve_time"]):
+                    return False
+                if item["id"] == "expenses" and not permissions["can_expenses"]:
+                    return False
+                return True
+
+            for item in items:
+                item["module_enabled"] = enabled(item)
+                item.setdefault("label", SIDEBAR_LABELS.get(item["id"], item["id"]))
+            eff = [it for it in sorted(items, key=lambda x: x.get("position", 0)) if allowed(it)]
+            ut = me["user_type"] if "user_type" in me.keys() else ("admin" if is_admin else "consultant")
+            sb_items, submenus = _role_menus(db, ut)
+            for item in sb_items:
+                item["module_enabled"] = enabled(item)
+                item.setdefault("label", SIDEBAR_LABELS.get(item["id"], item["id"]))
+            sb_items = [it for it in sorted(sb_items, key=lambda x: x.get("position", 0)) if allowed(it)]
+            if not is_admin:
+                submenus = [t for t in submenus if t["id"] not in ("users", "role_menus")]
+            return self._send(200, {"items": eff, "sidebar_items": sb_items, "settings_submenus": submenus, "all_items": items if is_admin else [], "is_admin": is_admin, "user_type": ut})
+        if path == "/api/status-reports":
+            me = self._user()
+            if not me: return self._send(401, {"error": "Not logged in"})
+            pq = query_params(self.path)
+            g = lambda k, d=None: pq.get(k, [d])[0]
+            sql = "SELECT * FROM weekly_status_reports WHERE 1=1"; args = []
+            if g("program_id"): sql += " AND program_id=?"; args.append(g("program_id"))
+            if g("project_id"): sql += " AND project_id=?"; args.append(g("project_id"))
+            if g("status"): sql += " AND status=?"; args.append(g("status"))
+            if g("q"): sql += " AND (id LIKE ? OR summary LIKE ?)"; args += [f"%{g('q')}%"] * 2
+            if g("week"):
+                y, w = g("week").split("-W"); sql += " AND iso_year=? AND iso_week=?"; args += [int(y), int(w)]
+            sql += " ORDER BY iso_year DESC, iso_week DESC, project_id ASC"
+            reps = rows(db.execute(sql, args))
+            out = []
+            for r in reps:
                 r = dict(r)
                 if r["status"] == "draft":
                     rag = _compute_project_hub_rag(db, r["project_id"])
-                    r["deliverables"] = rag["deliverables"]; r["raid"] = rag["raid"]; r["hub_rag"] = rag["rag"]; r["hub_rag_reason"] = rag["reason"]
+                    db.execute("UPDATE weekly_status_reports SET hub_rag=?, hub_rag_reason=?, updated_at=datetime('now') WHERE id=?", (rag["rag"], rag["reason"], r["id"]))
+                    r["hub_rag"], r["hub_rag_reason"] = rag["rag"], rag["reason"]
+                    r["deliverables"] = rag["deliverables"]; r["raid"] = rag["raid"]
                 else:
-                    import json as _j
-                    r["deliverables"] = _j.loads(r["deliverables_snapshot_json"] or "[]"); r["raid"] = _j.loads(r["raid_snapshot_json"] or "[]")
-                prev = db.execute("SELECT id FROM weekly_status_reports WHERE project_id=? AND iso_year=? AND iso_week=?", (r["project_id"], r["iso_year"], r["iso_week"] - 1)).fetchone()
-                r["previous_week_report_id"] = prev["id"] if prev else None
-                return self._send(200, r)
-            if path == "/api/kanban/setup":
-                me = self._user()
-                if not me: return self._send(401, {"error": "Not logged in"})
-                tables = {r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
-                customers = rows(db.execute("SELECT c.*, (SELECT COUNT(*) FROM contracts ct WHERE ct.customer_id=c.id) AS contract_count, (SELECT COUNT(*) FROM programs p WHERE p.customer_id=c.id) AS program_count FROM customers c ORDER BY c.name")) if "customers" in tables else []
-                progs = rows(db.execute("SELECT * FROM programs ORDER BY sort_order, name"))
-                projects = rows(db.execute("SELECT p.*, (SELECT COUNT(*) FROM deliverables d WHERE d.project_id=p.id) AS deliverable_count, (SELECT COUNT(*) FROM deliverables d WHERE d.project_id=p.id AND d.state IN ('completed','accepted','approved','verified')) AS completed_deliverable_count FROM projects p ORDER BY p.kanban_order, p.name"))
-                mapped = {r["project_id"]: r["program_id"] for r in db.execute("SELECT project_id, program_id FROM program_projects")} if "program_projects" in tables else {p["id"]: p["program_id"] for p in projects}
-                contracts = rows(db.execute("SELECT c.*, (SELECT GROUP_CONCAT(program_id) FROM program_contracts pc WHERE pc.contract_id=c.id) AS program_ids FROM contracts c ORDER BY c.is_default DESC, c.name")) if "contracts" in tables else []
-                pc = {}
-                if "program_contracts" in tables:
-                    for r in db.execute("SELECT * FROM program_contracts"):
-                        pc.setdefault(r["program_id"], []).append({"contract_id": r["contract_id"], "is_primary": r["is_primary"]})
-                out_p = []
-                for p in progs:
-                    p["contract_ids"] = [c["contract_id"] for c in pc.get(p["id"], [])]
-                    p["primary_contract_id"] = next((c["contract_id"] for c in pc.get(p["id"], []) if c["is_primary"]), None)
-                    p["project_ids"] = [pid for pid, pg in mapped.items() if pg == p["id"]]
-                    p["deliverable_count"] = db.execute("SELECT COUNT(*) c FROM deliverables d JOIN projects pr ON pr.id=d.project_id WHERE pr.program_id=?", (p["id"],)).fetchone()["c"]
-                    p["completed_deliverable_count"] = db.execute("SELECT COUNT(*) c FROM deliverables d JOIN projects pr ON pr.id=d.project_id WHERE pr.program_id=? AND d.state IN ('completed','accepted','approved','verified')", (p["id"],)).fetchone()["c"]
-                    p["active_period_count"] = db.execute("SELECT COUNT(*) c FROM time_reports WHERE program_id=? AND status IN ('submitted','approved','invoiced','paid')", (p["id"],)).fetchone()["c"]
-                    p["draft_period_count"] = db.execute("SELECT COUNT(*) c FROM time_reports WHERE program_id=? AND status='draft'", (p["id"],)).fetchone()["c"]
-                    p["progress_pct"] = round(p["completed_deliverable_count"] / p["deliverable_count"] * 100) if p["deliverable_count"] else 0
-                    p["calculated_rag"] = "on_track"
-                    out_p.append(p)
-                for pr in projects:
-                    pr["program_id"] = mapped.get(pr["id"], pr["program_id"])
-                    pr["progress_pct"] = round(pr["completed_deliverable_count"] / pr["deliverable_count"] * 100) if pr["deliverable_count"] else 0
-                    pr["calculated_rag"] = "delayed" if pr.get("end_date") and pr["end_date"] < date.today().isoformat() and pr.get("status") != "completed" else ("completed" if pr.get("status") == "completed" else ("at_risk" if pr.get("light") == "amber" else "on_track"))
-                for c in contracts:
-                    c["program_ids"] = (c["program_ids"] or "").split(",") if c["program_ids"] else []
-                shared = db.execute("SELECT value FROM app_settings WHERE key='allow_shared_projects'").fetchone()["value"] == "1"
-                wip = int(db.execute("SELECT value FROM app_settings WHERE key='kanban_wip_limit_default'").fetchone()["value"] or 6)
-                auto = db.execute("SELECT value FROM app_settings WHERE key='kanban_autosave_mapping'").fetchone()["value"] == "1"
-                pids_mapped = set(mapped)
-                linked_c = {c["contract_id"] for v in pc.values() for c in v}
-                return self._send(200, {"customers": customers, "programs": out_p, "projects": projects, "unassigned_project_ids": [p["id"] for p in projects if p["id"] not in pids_mapped],
-                    "contracts": contracts, "unlinked_contract_ids": [c["id"] for c in contracts if c["id"] not in linked_c], "contracts_enabled": "contracts" in tables,
-                    "allow_shared_projects": shared, "wip_limit_default": wip, "autosave_mapping": auto,
-                    "setup_steps": {"has_customers": len(customers) > 0, "has_contracts": len(contracts) > 0, "has_programs": len(progs) > 0, "has_mapped_projects": len(pids_mapped) > 0, "has_periods": db.execute("SELECT COUNT(*) c FROM time_reports").fetchone()["c"] > 0}})
-            if path == "/api/kanban/program-flow":
-                me = self._user()
-                if not me: return self._send(401, {"error": "Not logged in"})
-                q = self.path
-                def qp(k, d=None): return q.split(k + "=")[-1].split("&")[0] if (k + "=") in q else d
-                mode = qp("mode", "phases")
-                program_id = qp("program_id") or ""
-                dept = qp("department") or ""
-                owner = qp("owner") or ""
-                ragf = qp("rag") or ""
-                qv = qp("q") or ""
-                strict = qp("strict_governance", "0") == "1"
-                tables = {r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
-                phases = rows(db.execute("SELECT * FROM program_phases ORDER BY position"))
-                if not phases:
-                    phases = [{"id": sp, "name": sp, "position": i} for i, sp in enumerate(sorted({p.get("sap_phase") or "Discover" for p in rows(db.execute("SELECT sap_phase FROM projects"))}))]
-                gates = rows(db.execute("SELECT * FROM gates ORDER BY scheduled_date"))
-                wip = db.execute("SELECT value FROM app_settings WHERE key='kanban_wip_limit_default'").fetchone()["value"]
-                dcols = [r[1] for r in db.execute("PRAGMA table_info(deliverables)")]
-                STATUSES = ["not_started", "in_progress", "in_review", "blocked", "completed", "accepted", "approved", "verified"]
-                present = {r[0] for r in db.execute("SELECT DISTINCT state FROM deliverables")}
-                deliverable_columns = [st for st in STATUSES if st in present] or STATUSES
-                dsql = "SELECT * FROM deliverables WHERE 1=1"; dargs = []
-                if program_id:
-                    pids = [r[0] for r in db.execute("SELECT project_id FROM program_projects WHERE program_id=?", (program_id,))] if "program_projects" in tables else [r[0] for r in db.execute("SELECT id FROM projects WHERE program_id=?", (program_id,))]
-                    dsql += " AND project_id IN (%s)" % ",".join("?" * len(pids)); dargs += pids
-                if dept: dsql += " AND project_id IN (SELECT id FROM projects WHERE department=?)"; dargs.append(dept)
-                if owner: dsql += " AND owner=?"; dargs.append(owner)
-                if qv: dsql += " AND (id LIKE ? OR title LIKE ?)"; dargs += [f"%{qv}%"] * 2
-                dels = rows(db.execute(dsql + " ORDER BY kanban_order, due_date", dargs))
-                cards = []
-                for d in dels:
-                    is_generic = (d.get("owner") or "").lower() in ("", "team", "tbc", "tbd", "unassigned", "workstream")
-                    rag = "delayed" if d.get("due_date") and d["due_date"] < date.today().isoformat() and d["state"] not in ("completed", "accepted", "approved") else ("completed" if d["state"] in ("completed", "accepted", "approved") else "on_track")
-                    if strict and d["state"] in ("completed", "accepted", "approved") and not d.get("evidence_ref"): rag = "at_risk"
-                    cards.append({"id": d["id"], "title": d["title"], "column_id": d["state"], "sort_order": d.get("kanban_order", 0), "project_id": d.get("project_id"), "owner": d.get("owner"), "is_generic_owner": is_generic, "target_date": d.get("due_date"), "evidence_link": d.get("evidence_ref"), "is_unverified": strict and d["state"] in ("completed", "accepted", "approved") and not d.get("evidence_ref"), "calculated_rag": rag, "open_risk_count": db.execute("SELECT COUNT(*) c FROM raid WHERE status!='closed'").fetchone()["c"]})
-                if ragf: cards = [c for c in cards if c["calculated_rag"] == ragf]
-                projs = rows(db.execute("SELECT id, name, sap_phase, program_phase_id, pm, department, light, status, end_date, kanban_order FROM projects ORDER BY kanban_order, name"))
-                ph_by_id = {ph["id"]: ph["id"] for ph in phases}
-                ph_by_name = {str(ph.get("name") or ""): ph["id"] for ph in phases}
-                pcards = [{"id": p["id"], "title": p["name"], "column_id": ph_by_id.get(p.get("program_phase_id")) or ph_by_name.get(p.get("sap_phase")) or (phases[0]["id"] if phases else "Discover"), "sap_phase": p.get("sap_phase"), "sort_order": p.get("kanban_order", 0), "owner": p.get("pm"), "calculated_rag": "delayed" if p.get("status") not in ("completed",) and p.get("end_date") and p["end_date"] < date.today().isoformat() else ("completed" if p.get("status") == "completed" else ("at_risk" if p.get("light") == "amber" else "on_track"))} for p in projs]
-                return self._send(200, {"phases": phases, "gates": gates, "deliverable_columns": deliverable_columns, "cards": cards if mode == "deliverables" else pcards,
-                    "wip_limit": int(wip), "filter_options": {"programs": [{"id": p["id"], "name": p["name"]} for p in rows(db.execute("SELECT id, name FROM programs"))], "departments": sorted({p.get("department") for p in projs if p.get("department")}), "owners": sorted({p.get("pm") for p in projs if p.get("pm")})}})
-            if path == "/api/program-dashboard":
-                me = self._user()
-                if not me: return self._send(401, {"error": "Not logged in"})
-                return self._send(200, build_program_dashboard(db, self.path))
-            if path == "/api/dashboard":
-                return self._send(200, build_dashboard(db))
-            if path == "/api/briefing":
-                return self._send(200, build_briefing(db))
-            if path == "/api/gates":
-                gates = rows(db.execute("SELECT * FROM gates"))
-                for g in gates:
-                    g["readiness"] = gate_readiness(db, g["id"])
-                return self._send(200, gates)
-            if path.startswith("/api/gates/") and path.endswith("/report"):
-                gid = path.split("/")[3]
-                g = db.execute("SELECT * FROM gates WHERE id=?", (gid,)).fetchone()
-                if not g:
-                    return self._send(404, {"error": "gate not found"})
-                out = dict(g)
-                out["readiness"] = gate_readiness(db, gid)
-                out["conditions"] = rows(db.execute("SELECT * FROM conditions WHERE gate_id=? ORDER BY due_date", (gid,)))
-                rep = db.execute("SELECT * FROM gate_reports WHERE gate_id=?", (gid,)).fetchone()
-                out["report_config"] = dict(rep) if rep else {"gate_id": gid, "logo": "", "logo_name": "", "front_title": "", "front_description": ""}
-                out["mrf"] = mrf_compute(db, gid)
-                return self._send(200, out)
-            if path.startswith("/api/gates/"):
-                gid = path.split("/")[-1]
-                g = db.execute("SELECT * FROM gates WHERE id=?", (gid,)).fetchone()
-                if not g:
-                    return self._send(404, {"error": "gate not found"})
-                out = dict(g)
-                out["readiness"] = gate_readiness(db, gid)
-                out["conditions"] = rows(db.execute("SELECT * FROM conditions WHERE gate_id=?", (gid,)))
-                return self._send(200, out)
-            if path == "/api/deliverables":
-                return self._send(200, rows(db.execute("SELECT * FROM deliverables ORDER BY due_date")))
-            if path == "/api/conditions":
-                return self._send(200, rows(db.execute("SELECT * FROM conditions ORDER BY due_date")))
-            if path == "/api/decisions":
-                return self._send(200, rows(db.execute("SELECT * FROM decisions ORDER BY needed_by")))
-            if path == "/api/ledger":
-                return self._send(200, rows(db.execute("SELECT * FROM decisions ORDER BY raised_date DESC")))
-            if path == "/api/raid":
-                return self._send(200, rows(db.execute("SELECT * FROM raid ORDER BY raised_date DESC")))
-            if path == "/api/workstreams":
-                return self._send(200, rows(db.execute("SELECT * FROM workstreams")))
-            if path == "/api/evidence":
-                return self._send(200, rows(db.execute("SELECT * FROM evidence")))
-            if path == "/api/kanban/columns":
-                return self._send(200, rows(db.execute("SELECT * FROM kanban_columns ORDER BY position")))
-            if path == "/api/app-store":
-                me = self._user()
-                if not me: return self._send(401, {"error": "Not logged in"})
-                mods = rows(db.execute("SELECT * FROM app_modules ORDER BY sort_order"))
-                agents = rows(db.execute("SELECT name, slug, layer, fabric_group, phase, release_tag, is_anchor, tagline, who_for, what_you_ask, what_you_get, boundary_not_do, preconditions, what_changes, icon_key, accent_from, accent_to, enabled FROM ai_agents ORDER BY fabric_group, position, name"))
-                return self._send(200, {"modules": mods, "agents": agents, "counts": {"modules_installed": sum(1 for m in mods if m["enabled"]), "modules_total": len(mods), "agents_installed": sum(1 for a in agents if a["enabled"]), "agents_total": len(agents), "total_installed": sum(1 for m in mods if m["enabled"]) + sum(1 for a in agents if a["enabled"])}, "mistral_configured": bool(db.execute("SELECT value FROM app_settings WHERE key='mistral_api_key' AND value<>''").fetchone()), "is_admin": me["role"] == "admin"})
-            if path == "/api/modules":
-                return self._send(200, rows(db.execute("SELECT * FROM app_modules ORDER BY label")))
-            if path == "/api/me":
-                u = self._user()
-                if not u: return self._send(401, {"error": "Not logged in"})
-                return self._send(200, {"permissions": _perms(u), "username": u["username"], "name": u["name"], "role": u["role"], "user_type": u["user_type"] if "user_type" in u.keys() else "consultant", "labels": u["labels"] if "labels" in u.keys() else ""})
-            if path == "/api/customers":
-                me = self._user()
-                if not me: return self._send(401, {"error": "Not logged in"})
-                st = ""
-                if "status=" in self.path: st = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query).get("status", [""])[0]
-                q = "SELECT c.*, (SELECT COUNT(*) FROM contracts ct WHERE ct.customer_id=c.id) AS contract_count, (SELECT COUNT(*) FROM programs p WHERE p.customer_id=c.id) AS program_count, (SELECT COUNT(*) FROM projects pr JOIN program_projects pp ON pp.project_id=pr.id JOIN programs p2 ON p2.id=pp.program_id WHERE p2.customer_id=c.id) AS project_count FROM customers c"
-                args = ()
-                if st in ("active","archived"): q += " WHERE c.status=?"; args = (st,)
-                return self._send(200, rows(db.execute(q + " ORDER BY c.name", args)))
-            if path == "/api/contracts":
-                me = self._user()
-                if not me: return self._send(401, {"error": "Not logged in"})
-                st = ""
-                if "status=" in self.path: st = self.path.split("status=")[-1].split("&")[0]
-                q = "SELECT c.*, (SELECT GROUP_CONCAT(program_id) FROM program_contracts pc WHERE pc.contract_id=c.id) AS program_ids, COALESCE((SELECT SUM(te.hours * COALESCE(c.default_hourly_rate,0)) FROM time_reports r JOIN time_entries te ON te.owner=r.owner AND te.day BETWEEN r.period_start AND r.period_end WHERE r.contract_id=c.id AND r.status IN ('submitted','approved') AND r.id NOT IN (SELECT id FROM time_reports WHERE contract_id=c.id AND status IN ('submitted','approved') AND id=r.id)),0) AS prior_submitted_amount FROM contracts c"
-                args = ()
-                if st in ("active","archived"): q += " WHERE c.status=?"; args = (st,)
-                q += " ORDER BY c.is_default DESC, c.name"
-                return self._send(200, rows(db.execute(q, args)))
-            if path == "/api/timereport" and "?" in self.path and self.path.startswith("/api/timereport/"):
-                pass
-            if path.startswith("/api/timereport/") and path.endswith("/detail"):
-                me = self._user()
-                if not me: return self._send(401, {"error": "Not logged in"})
-                rid = path.split("/api/timereport/")[-1].split("/")[0]
-                return self._send(200, self._report_detail(db, rid, me))
-            if path == "/api/timereports/overview-gantt":
-                me = self._user()
-                if not me: return self._send(401, {"error": "Not logged in"})
-                pq = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
-                g = lambda k, d=None: pq.get(k, [d])[0]
-                year_f = g("year", "all")
-                program_id, contract_id, status_f, qv = g("program_id"), g("contract_id"), g("status"), g("q")
-                sql = "SELECT r.*, pg.name AS program_name, c.name AS contract_name, c.supplier_contract_id, c.client_name AS customer_name, c.contract_role, c.currency, c.default_hourly_rate, c.total_budget, c.billing_email FROM time_reports r LEFT JOIN programs pg ON pg.id=r.program_id LEFT JOIN contracts c ON c.id=r.contract_id WHERE (r.owner=? OR ?='admin')"
-                args = [me["username"], me["role"]]
-                if year_f and year_f != "all": sql += " AND substr(r.period_start,1,4)=?"; args.append(year_f)
-                if program_id: sql += " AND r.program_id=?"; args.append(program_id)
-                if contract_id: sql += " AND r.contract_id=?"; args.append(contract_id)
-                if status_f: sql += " AND r.status=?"; args.append(status_f)
-                if qv: sql += " AND (r.id LIKE ? OR pg.name LIKE ? OR c.name LIKE ?)"; args += [f"%{qv}%"]*3
-                reps = rows(db.execute(sql, args))
-                # sort: current month first, then strictly descending past, then future
-                cur_ym = date.today().strftime("%Y-%m")
-                def sortkey(r):
-                    p = r.get("period") or (r["period_start"] or "")[:7]
-                    pri = 0 if p == cur_ym else (1 if p < cur_ym else 2)
-                    return (pri, p if pri != 1 else "", p) if pri != 1 else (pri, tuple([-ord(c) for c in p]), p)
-                def sortkey2(r):
-                    p = r.get("period") or (r["period_start"] or "")[:7]
-                    pri = 0 if p == cur_ym else (1 if p < cur_ym else 2)
-                    if pri == 1: return (pri, p)
-                    return (pri, p)
-                def pk(r): return r.get("period") or (r["period_start"] or "")[:7]
-                reps = (sorted([r for r in reps if pk(r) == cur_ym], key=lambda r: (r.get("version", 1), r.get("created_at") or ""), reverse=True)
-                        + sorted([r for r in reps if pk(r) < cur_ym], key=lambda r: (pk(r), r.get("version", 1), r.get("created_at") or ""), reverse=True)
-                        + sorted([r for r in reps if pk(r) > cur_ym], key=lambda r: (pk(r), r.get("version", 1))))
-                import datetime as _dt
-                periods = []
-                status_totals = {k: {"hours": 0.0, "amount": 0.0, "count": 0} for k in ("draft", "submitted", "approved", "invoiced", "paid")}
-                for r in reps:
-                    period = r.get("period") or r["period_start"][:7]
-                    rate = r["default_hourly_rate"] or 0
-                    cur = r["currency"] or "SEK"
-                    entries = rows(db.execute("SELECT * FROM time_entries WHERE time_report_id=? OR (time_report_id IS NULL AND owner=? AND (day BETWEEN ? AND ? OR (day='' AND week!='')))", (r["id"], r["owner"], r["period_start"], r["period_end"])))
-                    def erate(e):
-                        rt = e.get("rate_type") or "standard"
-                        cr = r
-                        if rt == "overtime" and cr.get("overtime_rate") if "overtime_rate" in r.keys() else False: return cr["overtime_rate"]
-                        return rate
-                    hours = sum(e["hours"] for e in entries)
-                    amt = round(sum(e["hours"] * erate(e) for e in entries), 2)
-                    st = r["status"]
-                    status_totals[st]["hours"] += hours; status_totals[st]["amount"] += amt; status_totals[st]["count"] += 1
-                    # ISO weeks of this month (Thursday rule), deduped
-                    y, m = int(period[:4]), int(period[5:7])
-                    first = _dt.date(y, m, 1); last = _dt.date(y + (m == 12), (m % 12) + 1, 1) - _dt.timedelta(days=1)
-                    weeks = []; seen = set()
-                    w = first - _dt.timedelta(days=first.weekday())
-                    slot = 1
-                    while w <= last:
-                        thu = w + _dt.timedelta(days=3)
-                        if thu.year == y and thu.month == m and w.isocalendar()[1] not in seen:
-                            seen.add(w.isocalendar()[1])
-                            we = w + _dt.timedelta(days=6)
-                            lh = sum(e["hours"] for e in entries if e.get("day") and w.isoformat() <= e["day"] <= we.isoformat())
-                            if lh == 0: lh = sum(e["hours"] for e in entries if not e.get("day") and e.get("week") and e["week"][:10] >= w.isoformat())
-                            target = 40
-                            weeks.append({"slot": slot, "iso_week": f"W{w.isocalendar()[1]:02d}", "week_start": w.isoformat(), "week_end": we.isoformat(), "target_hours": target, "logged_hours": round(lh, 2), "expected_amount": round(lh * rate, 2), "fill_pct": min(100, round(lh / max(target, 1) * 100)), "status": {"draft": "entered"}.get(st, st), "entry_count": len([e for e in entries if e.get("day") and w.isoformat() <= e["day"] <= we.isoformat()])})
-                            slot += 1
-                        w += _dt.timedelta(weeks=1)
-                    ib_state = "none"
-                    if st in ("invoiced", "paid") or r.get("invoice_basis_sent_at"): ib_state = "sent"
-                    elif st == "approved": ib_state = "ready"
-                    elif st in ("draft", "submitted"): ib_state = "preview"
-                    py, pm = int(period[:4]), int(period[5:7])
-                    periods.append({"period": period, "label": f"{_dt.date(py, pm, 1).strftime('%b')} {py}", "report_id": r["id"], "version": r.get("version", 1), "program_id": r.get("program_id"), "program_name": r.get("program_name"), "contract_id": r.get("contract_id"), "contract_name": r.get("contract_name"), "supplier_contract_id": r.get("supplier_contract_id"), "customer_name": r.get("customer_name"), "contract_role": r.get("contract_role"), "currency": cur, "hourly_rate": rate, "status": {"draft": "entered"}.get(st, st), "logged_hours": round(hours, 2), "allocated_hours": r.get("allocated_hours"), "expected_amount": amt, "invoice_basis_state": ib_state, "invoice_basis_sent_at": r.get("invoice_basis_sent_at"), "invoice_basis_ref": r.get("invoice_basis_ref"), "weeks": weeks, "is_current": period == cur_ym})
-                # contract KPIs across referenced contracts
-                cids = sorted({r["contract_id"] for r in reps if r.get("contract_id")})
-                cs = rows(db.execute("SELECT * FROM contracts WHERE id IN (%s)" % ",".join("?"*len(cids)), cids)) if cids else rows(db.execute("SELECT * FROM contracts WHERE status='active' ORDER BY is_default DESC LIMIT 1"))
-                ac = dict(cs[0]) if contract_id and len(cs) == 1 else (dict(cs[0]) if len(cs) == 1 else None)
-                rate0 = (ac or {}).get("default_hourly_rate") or 0
-                cur0 = (ac or {}).get("currency") or "SEK"
-                total_budget = sum(c["total_budget"] or 0 for c in cs) or None
-                contract_hours = round(total_budget / rate0, 1) if (total_budget and rate0 > 0) else sum(c.get("default_period_hours") or 0 for c in cs)
-                exp_h = sum(p["logged_hours"] for p in periods); exp_a = sum(p["expected_amount"] for p in periods)
-                cur_period = next((p for p in periods if p["is_current"]), periods[0] if periods else None)
-                kpis = {"contract_amount": total_budget, "contract_hours": contract_hours, "expected_total_amount": round(exp_a, 2), "expected_total_hours": round(exp_h, 2),
-                        "remaining_amount": round((total_budget or 0) - exp_a, 2) if total_budget else None, "remaining_hours": round(contract_hours - exp_h, 1),
-                        "consumed_pct": min(100, round(exp_a / total_budget * 100)) if total_budget else 0, "over_budget": bool(total_budget and exp_a > total_budget),
-                        "current_month_label": cur_period["label"].split()[0] if cur_period else date.today().strftime("%b"), "current_month_amount": cur_period["expected_amount"] if cur_period else 0, "current_month_hours": cur_period["logged_hours"] if cur_period else 0}
-                return self._send(200, {"year": year_f, "available_years": sorted({r["period_start"][:4] for r in reps} | {str(date.today().year)}), "active_contract": ({"id": ac["id"], "name": ac["name"], "supplier_contract_id": ac["supplier_contract_id"], "customer_name": ac.get("client_name"), "contract_role": ac.get("contract_role"), "currency": cur0, "default_hourly_rate": rate0, "total_budget": ac["total_budget"], "billing_email": ac.get("billing_email")} if ac else {"mode": "all"}), "kpis": kpis, "status_totals": status_totals, "periods": periods, "months": periods, "totals": {"total_hours": round(exp_h, 2), "total_expected_amount": round(exp_a, 2), "remaining_amount": kpis["remaining_amount"], "remaining_hours": kpis["remaining_hours"], "period_count": len(periods), "week_count": sum(len(p["weeks"]) for p in periods)}})
-            if path == "/api/timereports/invoice-basis":
-                me = self._user()
-                if not me: return self._send(401, {"error": "Not logged in"})
-                pq = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
-                rid = pq.get("report_id", [""])[0]
-                d = self._report_detail(db, rid, me)
-                if "error" in d: return self._send(404, d)
-                r, c, b = d["report"], d["contract"] or {}, d["budget"]
-                entries = d["entries"]
-                import datetime as _dt
-                weekly = {}
-                proj = {}
-                daily = []
-                for e in entries:
-                    wk = _dt.date.fromisoformat(e["day"]).isocalendar()
-                    k = f"W{wk[1]:02d}"
-                    weekly.setdefault(k, {"iso_week": k, "standard_hours": 0, "overtime_hours": 0, "standby_hours": 0, "travel_hours": 0, "total_hours": 0, "amount": 0.0})
+                    r["deliverables"] = json_object(r["deliverables_snapshot_json"], [])
+                    r["raid"] = json_object(r["raid_snapshot_json"], [])
+                r["project_name"] = (db.execute("SELECT name FROM projects WHERE id=?", (r["project_id"],)).fetchone() or {"name": r["project_id"]})["name"]
+                r["program_name"] = (db.execute("SELECT name FROM programs WHERE id=?", (r["program_id"],)).fetchone() or {"name": ""})["name"] if r["program_id"] else ""
+                out.append(r)
+            db.commit()
+            today = date.today(); iso = today.isocalendar()
+            all_weeks = sorted({(r["iso_year"], r["iso_week"]) for r in rows(db.execute("SELECT DISTINCT iso_year, iso_week FROM weekly_status_reports"))}, reverse=True)
+            kpis = {"current_week_label": f"W{iso[1]:02d} · {iso[0]}", "total_projects": db.execute("SELECT COUNT(*) c FROM projects").fetchone()["c"],
+                    "saved_this_week": sum(1 for r in out if r["iso_year"] == iso[0] and r["iso_week"] == iso[1] and r["status"] == "saved"),
+                    "pending_drafts": sum(1 for r in out if r["status"] == "draft"),
+                    "rag_counts": {"green": sum(1 for r in out if r["hub_rag"] == "green"), "amber": sum(1 for r in out if r["hub_rag"] == "amber"), "red": sum(1 for r in out if r["hub_rag"] == "red")},
+                    "available_weeks": [f"{y}-W{w:02d}" for y, w in all_weeks]}
+            return self._send(200, {"reports": out, "kpis": kpis})
+        if path.startswith("/api/status-reports/") and path.count("/") == 3:
+            me = self._user()
+            if not me: return self._send(401, {"error": "Not logged in"})
+            rid = path.split("/api/status-reports/")[-1]
+            r = db.execute("SELECT * FROM weekly_status_reports WHERE id=?", (rid,)).fetchone()
+            if not r: return self._send(404, {"error": "not found"})
+            r = dict(r)
+            if r["status"] == "draft":
+                rag = _compute_project_hub_rag(db, r["project_id"])
+                r["deliverables"] = rag["deliverables"]; r["raid"] = rag["raid"]; r["hub_rag"] = rag["rag"]; r["hub_rag_reason"] = rag["reason"]
+            else:
+                r["deliverables"] = json_object(r["deliverables_snapshot_json"], []); r["raid"] = json_object(r["raid_snapshot_json"], [])
+            previous = (date.fromisocalendar(r["iso_year"], r["iso_week"], 1) - timedelta(days=7)).isocalendar()
+            prev = db.execute("SELECT id FROM weekly_status_reports WHERE project_id=? AND iso_year=? AND iso_week=?", (r["project_id"], previous[0], previous[1])).fetchone()
+            r["previous_week_report_id"] = prev["id"] if prev else None
+            return self._send(200, r)
+        if path == "/api/kanban/setup":
+            me = self._user()
+            if not me: return self._send(401, {"error": "Not logged in"})
+            tables = {r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+            customers = rows(db.execute("SELECT c.*, (SELECT COUNT(*) FROM contracts ct WHERE ct.customer_id=c.id) AS contract_count, (SELECT COUNT(*) FROM programs p WHERE p.customer_id=c.id) AS program_count FROM customers c ORDER BY c.name")) if "customers" in tables else []
+            progs = rows(db.execute("SELECT * FROM programs ORDER BY sort_order, name"))
+            projects = rows(db.execute("SELECT p.*, (SELECT COUNT(*) FROM deliverables d WHERE d.project_id=p.id) AS deliverable_count, (SELECT COUNT(*) FROM deliverables d WHERE d.project_id=p.id AND d.state IN ('completed','accepted','approved','verified')) AS completed_deliverable_count FROM projects p ORDER BY p.kanban_order, p.name"))
+            mapped = {r["project_id"]: r["program_id"] for r in db.execute("SELECT project_id, program_id FROM program_projects")} if "program_projects" in tables else {p["id"]: p["program_id"] for p in projects}
+            contracts = rows(db.execute("SELECT c.*, (SELECT GROUP_CONCAT(program_id) FROM program_contracts pc WHERE pc.contract_id=c.id) AS program_ids FROM contracts c ORDER BY c.is_default DESC, c.name")) if "contracts" in tables else []
+            pc = {}
+            if "program_contracts" in tables:
+                for r in db.execute("SELECT * FROM program_contracts"):
+                    pc.setdefault(r["program_id"], []).append({"contract_id": r["contract_id"], "is_primary": r["is_primary"]})
+            out_p = []
+            for p in progs:
+                p["contract_ids"] = [c["contract_id"] for c in pc.get(p["id"], [])]
+                p["primary_contract_id"] = next((c["contract_id"] for c in pc.get(p["id"], []) if c["is_primary"]), None)
+                p["project_ids"] = [pid for pid, pg in mapped.items() if pg == p["id"]]
+                p["deliverable_count"] = db.execute("SELECT COUNT(*) c FROM deliverables d JOIN projects pr ON pr.id=d.project_id WHERE pr.program_id=?", (p["id"],)).fetchone()["c"]
+                p["completed_deliverable_count"] = db.execute("SELECT COUNT(*) c FROM deliverables d JOIN projects pr ON pr.id=d.project_id WHERE pr.program_id=? AND d.state IN ('completed','accepted','approved','verified')", (p["id"],)).fetchone()["c"]
+                p["active_period_count"] = db.execute("SELECT COUNT(*) c FROM time_reports WHERE program_id=? AND status IN ('submitted','approved','invoiced','paid')", (p["id"],)).fetchone()["c"]
+                p["draft_period_count"] = db.execute("SELECT COUNT(*) c FROM time_reports WHERE program_id=? AND status='draft'", (p["id"],)).fetchone()["c"]
+                p["progress_pct"] = round(p["completed_deliverable_count"] / p["deliverable_count"] * 100) if p["deliverable_count"] else 0
+                p["calculated_rag"] = "on_track"
+                out_p.append(p)
+            for pr in projects:
+                pr["program_id"] = mapped.get(pr["id"], pr["program_id"])
+                pr["progress_pct"] = round(pr["completed_deliverable_count"] / pr["deliverable_count"] * 100) if pr["deliverable_count"] else 0
+                pr["calculated_rag"] = "delayed" if pr.get("end_date") and pr["end_date"] < date.today().isoformat() and pr.get("status") != "completed" else ("completed" if pr.get("status") == "completed" else ("at_risk" if pr.get("light") == "amber" else "on_track"))
+            for c in contracts:
+                c["program_ids"] = (c["program_ids"] or "").split(",") if c["program_ids"] else []
+            shared = db.execute("SELECT value FROM app_settings WHERE key='allow_shared_projects'").fetchone()["value"] == "1"
+            wip = int(db.execute("SELECT value FROM app_settings WHERE key='kanban_wip_limit_default'").fetchone()["value"] or 6)
+            auto = db.execute("SELECT value FROM app_settings WHERE key='kanban_autosave_mapping'").fetchone()["value"] == "1"
+            pids_mapped = set(mapped)
+            linked_c = {c["contract_id"] for v in pc.values() for c in v}
+            return self._send(200, {"customers": customers, "programs": out_p, "projects": projects, "unassigned_project_ids": [p["id"] for p in projects if p["id"] not in pids_mapped],
+                "contracts": contracts, "unlinked_contract_ids": [c["id"] for c in contracts if c["id"] not in linked_c], "contracts_enabled": "contracts" in tables,
+                "allow_shared_projects": shared, "wip_limit_default": wip, "autosave_mapping": auto,
+                "setup_steps": {"has_customers": len(customers) > 0, "has_contracts": len(contracts) > 0, "has_programs": len(progs) > 0, "has_mapped_projects": len(pids_mapped) > 0, "has_periods": db.execute("SELECT COUNT(*) c FROM time_reports").fetchone()["c"] > 0}})
+        if path == "/api/kanban/program-flow":
+            me = self._user()
+            if not me: return self._send(401, {"error": "Not logged in"})
+            params = query_params(self.path)
+            def qp(k, d=None): return query_value(params, k, d)
+            mode = qp("mode", "phases")
+            program_id = qp("program_id") or ""
+            dept = qp("department") or ""
+            owner = qp("owner") or ""
+            ragf = qp("rag") or ""
+            qv = qp("q") or ""
+            strict = qp("strict_governance", "0") == "1"
+            tables = {r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+            phases = rows(db.execute("SELECT * FROM program_phases ORDER BY position"))
+            if not phases:
+                phases = [{"id": sp, "name": sp, "position": i} for i, sp in enumerate(sorted({p.get("sap_phase") or "Discover" for p in rows(db.execute("SELECT sap_phase FROM projects"))}))]
+            gates = rows(db.execute("SELECT * FROM gates ORDER BY scheduled_date"))
+            wip = db.execute("SELECT value FROM app_settings WHERE key='kanban_wip_limit_default'").fetchone()["value"]
+            dcols = [r[1] for r in db.execute("PRAGMA table_info(deliverables)")]
+            STATUSES = ["not_started", "in_progress", "in_review", "blocked", "completed", "accepted", "approved", "verified"]
+            present = {r[0] for r in db.execute("SELECT DISTINCT state FROM deliverables")}
+            deliverable_columns = [st for st in STATUSES if st in present] or STATUSES
+            dsql = "SELECT * FROM deliverables WHERE 1=1"; dargs = []
+            if program_id:
+                pids = [r[0] for r in db.execute("SELECT project_id FROM program_projects WHERE program_id=?", (program_id,))] if "program_projects" in tables else [r[0] for r in db.execute("SELECT id FROM projects WHERE program_id=?", (program_id,))]
+                dsql += " AND project_id IN (%s)" % ",".join("?" * len(pids)); dargs += pids
+            if dept: dsql += " AND project_id IN (SELECT id FROM projects WHERE department=?)"; dargs.append(dept)
+            if owner: dsql += " AND owner=?"; dargs.append(owner)
+            if qv: dsql += " AND (id LIKE ? OR title LIKE ?)"; dargs += [f"%{qv}%"] * 2
+            dels = rows(db.execute(dsql + " ORDER BY kanban_order, due_date", dargs))
+            cards = []
+            for d in dels:
+                is_generic = (d.get("owner") or "").lower() in ("", "team", "tbc", "tbd", "unassigned", "workstream")
+                rag = "delayed" if d.get("due_date") and d["due_date"] < date.today().isoformat() and d["state"] not in ("completed", "accepted", "approved", "verified") else ("completed" if d["state"] in ("completed", "accepted", "approved", "verified") else "on_track")
+                if strict and d["state"] in ("completed", "accepted", "approved", "verified") and not d.get("evidence_ref"): rag = "at_risk"
+                cards.append({"id": d["id"], "title": d["title"], "column_id": d["state"], "sort_order": d.get("kanban_order", 0), "project_id": d.get("project_id"), "owner": d.get("owner"), "is_generic_owner": is_generic, "target_date": d.get("due_date"), "evidence_link": d.get("evidence_ref"), "is_unverified": strict and d["state"] in ("completed", "accepted", "approved", "verified") and not d.get("evidence_ref"), "calculated_rag": rag, "open_risk_count": db.execute("SELECT COUNT(*) c FROM raid WHERE status!='closed'").fetchone()["c"]})
+            if ragf: cards = [c for c in cards if c["calculated_rag"] == ragf]
+            projs = rows(db.execute("SELECT id, name, sap_phase, program_phase_id, pm, department, light, status, end_date, kanban_order FROM projects ORDER BY kanban_order, name"))
+            ph_by_id = {ph["id"]: ph["id"] for ph in phases}
+            ph_by_name = {str(ph.get("name") or ""): ph["id"] for ph in phases}
+            pcards = [{"id": p["id"], "title": p["name"], "column_id": ph_by_id.get(p.get("program_phase_id")) or ph_by_name.get(p.get("sap_phase")) or (phases[0]["id"] if phases else "Discover"), "sap_phase": p.get("sap_phase"), "sort_order": p.get("kanban_order", 0), "owner": p.get("pm"), "calculated_rag": "delayed" if p.get("status") not in ("completed",) and p.get("end_date") and p["end_date"] < date.today().isoformat() else ("completed" if p.get("status") == "completed" else ("at_risk" if p.get("light") == "amber" else "on_track"))} for p in projs]
+            return self._send(200, {"phases": phases, "gates": gates, "deliverable_columns": deliverable_columns, "cards": cards if mode == "deliverables" else pcards,
+                "wip_limit": int(wip), "filter_options": {"programs": [{"id": p["id"], "name": p["name"]} for p in rows(db.execute("SELECT id, name FROM programs"))], "departments": sorted({p.get("department") for p in projs if p.get("department")}), "owners": sorted({p.get("pm") for p in projs if p.get("pm")})}})
+        if path == "/api/program-dashboard":
+            me = self._user()
+            if not me: return self._send(401, {"error": "Not logged in"})
+            return self._send(200, build_program_dashboard(db, self.path))
+        if path == "/api/dashboard":
+            return self._send(200, build_dashboard(db))
+        if path == "/api/briefing":
+            return self._send(200, build_briefing(db))
+        if path == "/api/gates":
+            gates = rows(db.execute("SELECT * FROM gates"))
+            for g in gates:
+                g["readiness"] = gate_readiness(db, g["id"])
+            return self._send(200, gates)
+        if path.startswith("/api/gates/") and path.endswith("/report"):
+            gid = path.split("/")[3]
+            g = db.execute("SELECT * FROM gates WHERE id=?", (gid,)).fetchone()
+            if not g:
+                return self._send(404, {"error": "gate not found"})
+            out = dict(g)
+            out["readiness"] = gate_readiness(db, gid)
+            out["conditions"] = rows(db.execute("SELECT * FROM conditions WHERE gate_id=? ORDER BY due_date", (gid,)))
+            rep = db.execute("SELECT * FROM gate_reports WHERE gate_id=?", (gid,)).fetchone()
+            out["report_config"] = dict(rep) if rep else {"gate_id": gid, "logo": "", "logo_name": "", "front_title": "", "front_description": ""}
+            out["mrf"] = mrf_compute(db, gid)
+            return self._send(200, out)
+        if path.startswith("/api/gates/"):
+            gid = path.split("/")[-1]
+            g = db.execute("SELECT * FROM gates WHERE id=?", (gid,)).fetchone()
+            if not g:
+                return self._send(404, {"error": "gate not found"})
+            out = dict(g)
+            out["readiness"] = gate_readiness(db, gid)
+            out["conditions"] = rows(db.execute("SELECT * FROM conditions WHERE gate_id=?", (gid,)))
+            return self._send(200, out)
+        if path == "/api/deliverables":
+            return self._send(200, rows(db.execute("SELECT * FROM deliverables ORDER BY due_date")))
+        if path == "/api/conditions":
+            return self._send(200, rows(db.execute("SELECT * FROM conditions ORDER BY due_date")))
+        if path == "/api/decisions":
+            return self._send(200, rows(db.execute("SELECT * FROM decisions ORDER BY needed_by")))
+        if path == "/api/ledger":
+            return self._send(200, rows(db.execute("SELECT * FROM decisions ORDER BY raised_date DESC")))
+        if path == "/api/raid":
+            return self._send(200, rows(db.execute("SELECT * FROM raid ORDER BY raised_date DESC")))
+        if path == "/api/workstreams":
+            return self._send(200, rows(db.execute("SELECT * FROM workstreams")))
+        if path == "/api/evidence":
+            return self._send(200, rows(db.execute("SELECT * FROM evidence")))
+        if path == "/api/kanban/columns":
+            return self._send(200, rows(db.execute("SELECT * FROM kanban_columns ORDER BY position")))
+        if path == "/api/app-store":
+            me = self._user()
+            if not me: return self._send(401, {"error": "Not logged in"})
+            mods = rows(db.execute("SELECT * FROM app_modules ORDER BY sort_order"))
+            agents = rows(db.execute("SELECT name, slug, layer, fabric_group, phase, release_tag, is_anchor, tagline, who_for, what_you_ask, what_you_get, boundary_not_do, preconditions, what_changes, icon_key, accent_from, accent_to, enabled FROM ai_agents ORDER BY fabric_group, position, name"))
+            return self._send(200, {"modules": mods, "agents": agents, "counts": {"modules_installed": sum(1 for m in mods if m["enabled"]), "modules_total": len(mods), "agents_installed": sum(1 for a in agents if a["enabled"]), "agents_total": len(agents), "total_installed": sum(1 for m in mods if m["enabled"]) + sum(1 for a in agents if a["enabled"])}, "mistral_configured": bool(db.execute("SELECT value FROM app_settings WHERE key='mistral_api_key' AND value<>''").fetchone()), "is_admin": me["role"] == "admin"})
+        if path == "/api/modules":
+            return self._send(200, rows(db.execute("SELECT * FROM app_modules ORDER BY label")))
+        if path == "/api/me":
+            u = self._user()
+            if not u: return self._send(401, {"error": "Not logged in"})
+            return self._send(200, {"permissions": _perms(u), "username": u["username"], "name": u["name"], "role": u["role"], "user_type": u["user_type"] if "user_type" in u.keys() else "consultant", "labels": u["labels"] if "labels" in u.keys() else ""})
+        if path == "/api/customers":
+            me = self._user()
+            if not me: return self._send(401, {"error": "Not logged in"})
+            st = ""
+            if "status=" in self.path: st = query_params(self.path).get("status", [""])[0]
+            q = "SELECT c.*, (SELECT COUNT(*) FROM contracts ct WHERE ct.customer_id=c.id) AS contract_count, (SELECT COUNT(*) FROM programs p WHERE p.customer_id=c.id) AS program_count, (SELECT COUNT(*) FROM projects pr JOIN program_projects pp ON pp.project_id=pr.id JOIN programs p2 ON p2.id=pp.program_id WHERE p2.customer_id=c.id) AS project_count FROM customers c"
+            args = ()
+            if st in ("active","archived"): q += " WHERE c.status=?"; args = (st,)
+            return self._send(200, rows(db.execute(q + " ORDER BY c.name", args)))
+        if path == "/api/entities":
+            me = self._user()
+            if not me: return self._send(401, {"error": "Not logged in"})
+            status = query_value(query_params(self.path), "status")
+            sql = "SELECT e.*, (SELECT COUNT(*) FROM projects p WHERE p.entity_id=e.id) AS project_count, (SELECT COUNT(*) FROM entities child WHERE child.parent_id=e.id) AS child_count FROM entities e"
+            args = ()
+            if status in ("active", "archived"):
+                sql += " WHERE e.status=?"
+                args = (status,)
+            return self._send(200, rows(db.execute(sql + " ORDER BY e.name", args)))
+        if path == "/api/contracts":
+            me = self._user()
+            if not me: return self._send(401, {"error": "Not logged in"})
+            st = ""
+            st = query_value(query_params(self.path), "status")
+            q = "SELECT c.*, (SELECT GROUP_CONCAT(program_id) FROM program_contracts pc WHERE pc.contract_id=c.id) AS program_ids, COALESCE((SELECT SUM(te.hours * COALESCE(c.default_hourly_rate,0)) FROM time_reports r JOIN time_entries te ON te.time_report_id=r.id WHERE r.contract_id=c.id AND r.status IN ('submitted','approved','invoiced','paid')),0) AS prior_submitted_amount FROM contracts c"
+            args = ()
+            if st in ("active","archived"): q += " WHERE c.status=?"; args = (st,)
+            q += " ORDER BY c.is_default DESC, c.name"
+            return self._send(200, rows(db.execute(q, args)))
+        if path.startswith("/api/timereport/") and path.endswith("/detail"):
+            me = self._user()
+            if not me: return self._send(401, {"error": "Not logged in"})
+            rid = path.split("/api/timereport/")[-1].split("/")[0]
+            detail = self._report_detail(db, rid, me)
+            if "error" in detail:
+                return self._send(404, detail)
+            return self._send(200, detail)
+        if path == "/api/timereports/overview-gantt":
+            me = self._user()
+            if not me: return self._send(401, {"error": "Not logged in"})
+            pq = query_params(self.path)
+            g = lambda k, d=None: pq.get(k, [d])[0]
+            year_f = g("year", "all")
+            program_id, contract_id, status_f, qv = g("program_id"), g("contract_id"), g("status"), g("q")
+            sql = "SELECT r.*, pg.name AS program_name, c.name AS contract_name, c.supplier_contract_id, c.client_name AS customer_name, c.contract_role, c.currency, c.default_hourly_rate, c.overtime_rate, c.standby_rate, c.travel_rate, c.total_budget, c.billing_email FROM time_reports r LEFT JOIN programs pg ON pg.id=r.program_id LEFT JOIN contracts c ON c.id=r.contract_id WHERE (r.owner=? OR ?='admin')"
+            args = [me["username"], me["role"]]
+            if year_f and year_f != "all": sql += " AND substr(r.period_start,1,4)=?"; args.append(year_f)
+            if program_id: sql += " AND r.program_id=?"; args.append(program_id)
+            if contract_id: sql += " AND r.contract_id=?"; args.append(contract_id)
+            if status_f: sql += " AND r.status=?"; args.append(status_f)
+            if qv: sql += " AND (r.id LIKE ? OR pg.name LIKE ? OR c.name LIKE ?)"; args += [f"%{qv}%"]*3
+            reps = rows(db.execute(sql, args))
+            available_years = sorted({r[0] for r in db.execute("SELECT DISTINCT substr(period_start,1,4) FROM time_reports WHERE (owner=? OR ?='admin')", (me["username"], me["role"])) if r[0]} | {str(date.today().year)}, reverse=True)
+            # sort: current month first, then strictly descending past, then future
+            cur_ym = date.today().strftime("%Y-%m")
+            def pk(r): return r.get("period") or (r["period_start"] or "")[:7]
+            reps = (sorted([r for r in reps if pk(r) == cur_ym], key=lambda r: (r.get("version", 1), r.get("created_at") or ""), reverse=True)
+                    + sorted([r for r in reps if pk(r) < cur_ym], key=lambda r: (pk(r), r.get("version", 1), r.get("created_at") or ""), reverse=True)
+                    + sorted([r for r in reps if pk(r) > cur_ym], key=lambda r: (pk(r), r.get("version", 1))))
+            import datetime as _dt
+            periods = []
+            status_totals = {k: {"hours": 0.0, "amount": 0.0, "count": 0} for k in ("draft", "submitted", "approved", "invoiced", "paid")}
+            for r in reps:
+                period = r.get("period") or r["period_start"][:7]
+                rate = r["default_hourly_rate"] or 0
+                cur = r["currency"] or "SEK"
+                entries = entries_for_report(db, r)
+                def erate(e):
                     rt = e.get("rate_type") or "standard"
-                    weekly[k][("standard_hours" if rt == "standard" else rt + "_hours")] = weekly[k].get(("standard_hours" if rt == "standard" else rt + "_hours"), 0) + e["hours"]
-                    rate = c.get("default_hourly_rate", 0) or 0
-                    if rt == "overtime" and c.get("overtime_rate"): rate = c["overtime_rate"]
-                    elif rt == "standby" and c.get("standby_rate"): rate = c["standby_rate"]
-                    elif rt == "travel" and c.get("travel_rate"): rate = c["travel_rate"]
-                    weekly[k]["total_hours"] += e["hours"]; weekly[k]["amount"] = round(weekly[k]["amount"] + e["hours"] * rate, 2)
-                    pj = e.get("project_id") or "—"
-                    proj.setdefault(pj, {"project_id": pj, "hours": 0, "amount": 0.0})
-                    proj[pj]["hours"] += e["hours"]; proj[pj]["amount"] = round(proj[pj]["amount"] + e["hours"] * rate, 2)
-                    daily.append({"date": e["day"], "iso_week": k, "project_id": pj, "rate_type": rt, "task_label": e.get("task_label", ""), "hours": e["hours"], "rate": rate, "amount": round(e["hours"] * rate, 2), "note": e.get("note", "")})
-                for k in weekly: weekly[k]["amount"] = round(weekly[k]["amount"], 2)
-                hist = d["history"]
-                recipients = [x for x in [c.get("billing_email"), c.get("supplier_contact_email"), c.get("client_contact_email")] if x]
-                sent_hist = rows(db.execute("SELECT * FROM invoice_basis_log WHERE report_id=? ORDER BY sent_at DESC", (rid,)))
-                return self._send(200, {"invoice_basis_ref": f"IB-{rid}", "generated_at": datetime.now(timezone.utc).isoformat(), "period": r.get("period"), "period_start": r["period_start"], "period_end": r["period_end"], "status": r["status"], "version": r.get("version", 1),
-                    "customer": {"name": c.get("client_name", ""), "contact_name": c.get("client_contact_name", ""), "contact_email": c.get("client_contact_email", "")},
-                    "contract": {"id": c.get("id"), "name": c.get("name"), "supplier_contract_id": c.get("supplier_contract_id"), "contract_role": c.get("contract_role") or c.get("default_task_label", ""), "currency": c.get("currency", "SEK"), "default_hourly_rate": c.get("default_hourly_rate", 0), "overtime_rate": c.get("overtime_rate"), "standby_rate": c.get("standby_rate"), "travel_rate": c.get("travel_rate"), "total_budget": c.get("total_budget", 0), "remaining_amount": b["remaining_amount"], "remaining_hours": b["remaining_hours"], "notice_text": c.get("notice_text", "")},
-                    "program": d["program"], "worker": {"username": r["owner"], "name": r.get("worker_name") or r["owner"]},
-                    "weekly_breakdown": sorted(weekly.values(), key=lambda x: x["iso_week"]), "project_breakdown": list(proj.values()), "daily_entries": daily,
-                    "totals": {"total_hours": b["reported_hours"], "total_amount": b["reported_amount"], "prior_billed_amount": round((c.get("total_budget") or 0) - b["starting_remaining_budget"], 2), "remaining_budget_after": b["remaining_amount"], "remaining_hours_after": b["remaining_hours"]},
-                    "attachment": {"name": r.get("attachment_name"), "size": r.get("attachment_size")} if r.get("attachment_name") else None,
-                    "approval_trail": [{"at": h.get("at"), "action": h.get("action") or h.get("event_type"), "by": h.get("changed_by")} for h in hist],
-                    "suggested_recipients": recipients, "sent_history": sent_hist})
-            if path == "/api/timereports":
-                me = self._user()
-                if not me: return self._send(401, {"error": "Not logged in"})
-                q = "SELECT r.id, r.period, r.period_start, r.period_end, r.status, r.owner, r.worker_name, r.version, r.program_id, r.contract_id, r.needs_link, r.legacy_raw_label, r.attachment_name, COALESCE(pg.name, r.legacy_raw_label) AS program_name, COALESCE(c.name, r.legacy_raw_label) AS contract_name, c.supplier_contract_id, c.client_name, c.supplier_entity, c.currency, c.default_hourly_rate AS hourly_rate, (SELECT COALESCE(SUM(hours),0) FROM time_entries te WHERE te.owner=r.owner AND te.day BETWEEN r.period_start AND r.period_end) AS reported_hours FROM time_reports r LEFT JOIN programs pg ON pg.id=r.program_id LEFT JOIN contracts c ON c.id=r.contract_id"
-                args = []
-                flt = []
-                if me["role"] != "admin":
-                    flt.append("r.owner=?"); args.append(me["username"])
-                qs = self.path
-                for key in ("q","program_id","contract_id","period","status","supplier_entity","client_name","worker"):
-                    if (key + "=") in qs:
-                        v = qs.split(key + "=")[-1].split("&")[0]
-                        if key == "q": flt.append("(r.id LIKE ? OR pg.name LIKE ? OR c.name LIKE ? OR r.period LIKE ?)"); args += [f"%{v}%"]*4
-                        elif key == "worker": flt.append("(r.worker_name LIKE ? OR r.owner LIKE ?)"); args += [f"%{v}%"]*2
-                        elif key == "client_name": flt.append("c.client_name LIKE ?"); args.append(f"%{v}%")
-                        elif key == "supplier_entity": flt.append("c.supplier_entity=?"); args.append(v)
-                        else: flt.append(f"r.{key}=?"); args.append(v)
-                if "unlinked_only=1" in qs: flt.append("r.needs_link=1")
-                if flt: q += " WHERE " + " AND ".join(flt)
-                q += " ORDER BY r.period_start DESC"
-                out = []
-                for r in rows(db.execute(q, args)):
-                    r["reported_amount"] = round(r["reported_hours"] * (r["hourly_rate"] or 0), 2)
-                    out.append(r)
-                return self._send(200, out)
-            if path == "/api/timereports/invoice":
-                me = self._user()
-                if not me: return self._send(401, {"error": "Not logged in"})
-                rid = self.path.split("report_id=")[-1].split("&")[0] if "report_id=" in self.path else ""
-                d = self._report_detail(db, rid, me)
-                if "error" in d: return self._send(404, d)
-                r, c, b = d["report"], d["contract"] or {}, d["budget"]
-                return self._send(200, {
-                    "invoice_no": f"INV-{r['id']}", "report_id": r["id"], "status": r["status"], "version": r.get("version", 1),
-                    "period": r.get("period"), "period_start": r["period_start"], "period_end": r["period_end"],
-                    "client": c.get("client_name", ""), "contract_name": c.get("name", ""), "supplier_contract_id": c.get("supplier_contract_id", ""),
-                    "worker": r.get("worker_name") or r["owner"], "currency": c.get("currency", "SEK"), "rate": c.get("default_hourly_rate", 0),
-                    "hours": b["reported_hours"], "amount": b["reported_amount"], "target_hours": b["allocated_hours"],
-                    "remaining_hours": b["remaining_hours"], "remaining_amount": b["remaining_amount"],
-                    "program_name": (d["program"] or {}).get("name", ""),
-                    "lines": [{"date": e["day"], "project": e["project_id"], "hours": e["hours"], "note": e["note"]} for e in d["entries"]],
-                })
-            if path == "/api/timereports/history":
-                me = self._user()
-                if not me: return self._send(401, {"error": "Not logged in"})
-                rid = self.path.split("report_id=")[-1].split("&")[0] if "report_id=" in self.path else ""
-                return self._send(200, rows(db.execute("SELECT * FROM time_report_history WHERE report_id=? ORDER BY at DESC", (rid,))))
-            if path == "/api/timereport":
-                me = self._user()
-                if not me: return self._send(401, {"error": "Not logged in"})
-                q = "SELECT t.*, d.title AS deliverable_title, d.gate_id FROM time_entries t LEFT JOIN deliverables d ON d.id = t.deliverable_id"
-                args = ()
-                if me["role"] != "admin":
-                    q += " WHERE t.owner=?"; args = (me["username"],)
-                q += " ORDER BY t.week, t.day, t.owner"
-                entries = rows(db.execute(q, args))
-                wstat = rows(db.execute("SELECT * FROM week_status"))
-                by_owner = {}
-                for e in entries:
-                    by_owner.setdefault(e["owner"], {"hours": 0, "items": 0})
-                    by_owner[e["owner"]]["hours"] += e["hours"]
-                    by_owner[e["owner"]]["items"] += 1
-                by_project = {}
-                for e in entries:
-                    pid = e.get("project_id") or "(unassigned)"
-                    by_project.setdefault(pid, {"hours": 0, "items": 0})
-                    by_project[pid]["hours"] += e["hours"]
-                    by_project[pid]["items"] += 1
-                ps = db.execute("SELECT report_on FROM program_settings WHERE id=1").fetchone()
-                return self._send(200, {"entries": entries, "by_owner": by_owner, "by_project": by_project, "report_on": ps["report_on"] if ps else "deliverables", "week_status": wstat})
-            if path == "/api/calendar":
-                dels = rows(db.execute("SELECT id, title, due_date, state, priority, gate_id, dtype, project_id FROM deliverables WHERE due_date != ''"))
-                gates = rows(db.execute("SELECT id, name, scheduled_date, status FROM gates"))
-                wbs = rows(db.execute("SELECT id, name, start_date, end_date, project_id FROM wbs WHERE start_date != ''"))
-                return self._send(200, {"deliverables": dels, "gates": [{**g, "due_date": g["scheduled_date"]} for g in gates], "wbs": wbs})
-            if path == "/api/gantt":
-                dels = rows(db.execute("SELECT id, title, owner, gate_id, state, due_date, dependency_ids, priority, tags, planned_hours, project_id, dtype FROM deliverables ORDER BY due_date"))
-                gates = rows(db.execute("SELECT id, name, scheduled_date, status FROM gates ORDER BY scheduled_date"))
-                return self._send(200, {"deliverables": dels, "gates": gates})
-            if path == "/api/version":
-                import subprocess
-                try:
-                    v = subprocess.run(["git", "describe", "--tags", "--always"], cwd=os.path.dirname(os.path.abspath(__file__)) + "/..", capture_output=True, text=True).stdout.strip()
-                except Exception:
-                    v = "dev"
-                return self._send(200, {"version": v})
-            if path == "/api/resources/overview":
-                me = self._user()
-                if not me: return self._send(401, {"error": "Not logged in"})
-                q = self.path
-                def qp(k, d=None):
-                    return q.split(k + "=")[-1].split("&")[0] if (k + "=") in q else d
-                import datetime as _dt
-                d_to = qp("date_to") or (_dt.date.today() + _dt.timedelta(weeks=12)).isoformat()
-                d_from = qp("date_from") or (_dt.date.today() - _dt.timedelta(weeks=4)).isoformat()
-                bucket = qp("bucket", "week")
-                periods = 16 if bucket == "week" else 6
-                res = rows(db.execute("SELECT * FROM resources WHERE status='active'"))
-                buckets = _buckets(d_from, periods, bucket)
-                trend = []
+                    if rt == "overtime" and r.get("overtime_rate"):
+                        return r["overtime_rate"]
+                    if rt == "standby" and r.get("standby_rate"):
+                        return r["standby_rate"]
+                    if rt == "travel" and r.get("travel_rate"):
+                        return r["travel_rate"]
+                    return rate
+                hours = sum(e["hours"] for e in entries)
+                amt = round(sum(e["hours"] * erate(e) for e in entries), 2)
+                st = r["status"]
+                status_totals.setdefault(st, {"hours": 0.0, "amount": 0.0, "count": 0})
+                status_totals[st]["hours"] += hours; status_totals[st]["amount"] += amt; status_totals[st]["count"] += 1
+                # ISO weeks of this month (Thursday rule), deduped
+                y, m = int(period[:4]), int(period[5:7])
+                first = _dt.date(y, m, 1); last = _dt.date(y + (m == 12), (m % 12) + 1, 1) - _dt.timedelta(days=1)
+                weeks = []; seen = set()
+                w = first - _dt.timedelta(days=first.weekday())
+                slot = 1
+                while w <= last:
+                    thu = w + _dt.timedelta(days=3)
+                    if thu.year == y and thu.month == m and w.isocalendar()[1] not in seen:
+                        seen.add(w.isocalendar()[1])
+                        we = w + _dt.timedelta(days=6)
+                        def in_week(e):
+                            taken_on = entry_date(e)
+                            return taken_on is not None and w <= taken_on <= we
+                        lh = sum(e["hours"] for e in entries if in_week(e))
+                        target = 40
+                        weeks.append({"slot": slot, "iso_week": f"W{w.isocalendar()[1]:02d}", "week_start": w.isoformat(), "week_end": we.isoformat(), "target_hours": target, "logged_hours": round(lh, 2), "expected_amount": round(sum(e["hours"] * erate(e) for e in entries if in_week(e)), 2), "fill_pct": min(100, round(lh / max(target, 1) * 100)), "status": {"draft": "entered"}.get(st, st), "entry_count": sum(1 for e in entries if in_week(e))})
+                        slot += 1
+                    w += _dt.timedelta(weeks=1)
+                ib_state = "none"
+                if st in ("invoiced", "paid") or r.get("invoice_basis_sent_at"): ib_state = "sent"
+                elif st == "approved": ib_state = "ready"
+                elif st in ("draft", "submitted"): ib_state = "preview"
+                py, pm = int(period[:4]), int(period[5:7])
+                periods.append({"period": period, "label": f"{_dt.date(py, pm, 1).strftime('%b')} {py}", "report_id": r["id"], "version": r.get("version", 1), "program_id": r.get("program_id"), "program_name": r.get("program_name"), "contract_id": r.get("contract_id"), "contract_name": r.get("contract_name"), "supplier_contract_id": r.get("supplier_contract_id"), "customer_name": r.get("customer_name"), "contract_role": r.get("contract_role"), "currency": cur, "hourly_rate": rate, "status": {"draft": "entered"}.get(st, st), "logged_hours": round(hours, 2), "allocated_hours": r.get("allocated_hours"), "expected_amount": amt, "invoice_basis_state": ib_state, "invoice_basis_sent_at": r.get("invoice_basis_sent_at"), "invoice_basis_ref": r.get("invoice_basis_ref"), "weeks": weeks, "is_current": period == cur_ym})
+            # contract KPIs across referenced contracts
+            cids = sorted({r["contract_id"] for r in reps if r.get("contract_id")})
+            cs = rows(db.execute("SELECT * FROM contracts WHERE id IN (%s)" % ",".join("?"*len(cids)), cids)) if cids else rows(db.execute("SELECT * FROM contracts WHERE status='active' ORDER BY is_default DESC LIMIT 1"))
+            ac = dict(cs[0]) if contract_id and len(cs) == 1 else (dict(cs[0]) if len(cs) == 1 else None)
+            rate0 = (ac or {}).get("default_hourly_rate") or 0
+            cur0 = (ac or {}).get("currency") or "SEK"
+            total_budget = sum(c["total_budget"] or 0 for c in cs) or None
+            contract_hours = round(total_budget / rate0, 1) if (total_budget and rate0 > 0) else sum(c.get("default_period_hours") or 0 for c in cs)
+            exp_h = sum(p["logged_hours"] for p in periods); exp_a = sum(p["expected_amount"] for p in periods)
+            cur_period = next((p for p in periods if p["is_current"]), periods[0] if periods else None)
+            kpis = {"contract_amount": total_budget, "contract_hours": contract_hours, "expected_total_amount": round(exp_a, 2), "expected_total_hours": round(exp_h, 2),
+                    "remaining_amount": round((total_budget or 0) - exp_a, 2) if total_budget else None, "remaining_hours": round(contract_hours - exp_h, 1),
+                    "consumed_pct": min(100, round(exp_a / total_budget * 100)) if total_budget else 0, "over_budget": bool(total_budget and exp_a > total_budget),
+                    "current_month_label": cur_period["label"].split()[0] if cur_period else date.today().strftime("%b"), "current_month_amount": cur_period["expected_amount"] if cur_period else 0, "current_month_hours": cur_period["logged_hours"] if cur_period else 0}
+            return self._send(200, {"year": year_f, "available_years": available_years, "active_contract": ({"id": ac["id"], "name": ac["name"], "supplier_contract_id": ac["supplier_contract_id"], "customer_name": ac.get("client_name"), "contract_role": ac.get("contract_role"), "currency": cur0, "default_hourly_rate": rate0, "total_budget": ac["total_budget"], "billing_email": ac.get("billing_email")} if ac else {"mode": "all"}), "kpis": kpis, "status_totals": status_totals, "periods": periods, "months": periods, "totals": {"total_hours": round(exp_h, 2), "total_expected_amount": round(exp_a, 2), "remaining_amount": kpis["remaining_amount"], "remaining_hours": kpis["remaining_hours"], "period_count": len(periods), "week_count": sum(len(p["weeks"]) for p in periods)}})
+        if path == "/api/timereports/invoice-basis":
+            me = self._user()
+            if not me: return self._send(401, {"error": "Not logged in"})
+            pq = query_params(self.path)
+            rid = pq.get("report_id", [""])[0]
+            d = self._report_detail(db, rid, me)
+            if "error" in d: return self._send(404, d)
+            r, c, b = d["report"], d["contract"] or {}, d["budget"]
+            entries = d["entries"]
+            import datetime as _dt
+            weekly = {}
+            proj = {}
+            daily = []
+            for e in entries:
+                taken_on = entry_date(e)
+                wk = taken_on.isocalendar() if taken_on else None
+                k = f"W{wk[1]:02d}" if wk else "Undated"
+                weekly.setdefault(k, {"iso_week": k, "standard_hours": 0, "overtime_hours": 0, "standby_hours": 0, "travel_hours": 0, "total_hours": 0, "amount": 0.0})
+                rt = e.get("rate_type") or "standard"
+                weekly[k][("standard_hours" if rt == "standard" else rt + "_hours")] = weekly[k].get(("standard_hours" if rt == "standard" else rt + "_hours"), 0) + e["hours"]
+                rate = c.get("default_hourly_rate", 0) or 0
+                if rt == "overtime" and c.get("overtime_rate"): rate = c["overtime_rate"]
+                elif rt == "standby" and c.get("standby_rate"): rate = c["standby_rate"]
+                elif rt == "travel" and c.get("travel_rate"): rate = c["travel_rate"]
+                weekly[k]["total_hours"] += e["hours"]; weekly[k]["amount"] = round(weekly[k]["amount"] + e["hours"] * rate, 2)
+                pj = e.get("project_id") or "—"
+                proj.setdefault(pj, {"project_id": pj, "hours": 0, "amount": 0.0})
+                proj[pj]["hours"] += e["hours"]; proj[pj]["amount"] = round(proj[pj]["amount"] + e["hours"] * rate, 2)
+                daily.append({"entry_id": e["id"], "date": taken_on.isoformat() if taken_on else "", "iso_week": k, "project_id": pj, "rate_type": rt, "task_label": e.get("task_label", ""), "hours": e["hours"], "rate": rate, "amount": round(e["hours"] * rate, 2), "note": e.get("note", "")})
+            for k in weekly: weekly[k]["amount"] = round(weekly[k]["amount"], 2)
+            hist = d["history"]
+            recipients = [x for x in [c.get("billing_email"), c.get("supplier_contact_email"), c.get("client_contact_email")] if x]
+            sent_hist = rows(db.execute("SELECT * FROM invoice_basis_log WHERE report_id=? ORDER BY sent_at DESC", (rid,)))
+            return self._send(200, {"invoice_basis_ref": f"IB-{rid}", "generated_at": datetime.now(timezone.utc).isoformat(), "period": r.get("period"), "period_start": r["period_start"], "period_end": r["period_end"], "status": r["status"], "version": r.get("version", 1),
+                "customer": {"name": c.get("client_name", ""), "contact_name": c.get("client_contact_name", ""), "contact_email": c.get("client_contact_email", "")},
+                "contract": {"id": c.get("id"), "name": c.get("name"), "supplier_contract_id": c.get("supplier_contract_id"), "contract_role": c.get("contract_role") or c.get("default_task_label", ""), "currency": c.get("currency", "SEK"), "default_hourly_rate": c.get("default_hourly_rate", 0), "overtime_rate": c.get("overtime_rate"), "standby_rate": c.get("standby_rate"), "travel_rate": c.get("travel_rate"), "total_budget": c.get("total_budget", 0), "remaining_amount": b["remaining_amount"], "remaining_hours": b["remaining_hours"], "notice_text": c.get("notice_text", "")},
+                "program": d["program"], "worker": {"username": r["owner"], "name": r.get("worker_name") or r["owner"]},
+                "weekly_breakdown": sorted(weekly.values(), key=lambda x: x["iso_week"]), "project_breakdown": list(proj.values()), "daily_entries": daily,
+                "totals": {"total_hours": b["reported_hours"], "total_amount": b["reported_amount"], "prior_billed_amount": round((c.get("total_budget") or 0) - b["starting_remaining_budget"], 2), "remaining_budget_after": b["remaining_amount"], "remaining_hours_after": b["remaining_hours"]},
+                "attachment": {"name": r.get("attachment_name"), "size": r.get("attachment_size")} if r.get("attachment_name") else None,
+                "approval_trail": [{"at": h.get("at"), "action": h.get("action") or h.get("event_type"), "by": h.get("changed_by")} for h in hist],
+                "suggested_recipients": recipients, "sent_history": sent_hist})
+        if path == "/api/timereports":
+            me = self._user()
+            if not me: return self._send(401, {"error": "Not logged in"})
+            q = "SELECT r.id, r.period, r.period_start, r.period_end, r.status, r.owner, r.worker_name, r.version, r.program_id, r.contract_id, r.needs_link, r.legacy_raw_label, r.attachment_name, COALESCE(pg.name, r.legacy_raw_label) AS program_name, COALESCE(c.name, r.legacy_raw_label) AS contract_name, c.supplier_contract_id, c.client_name, c.supplier_entity, c.currency, c.default_hourly_rate AS hourly_rate, c.overtime_rate, c.standby_rate, c.travel_rate FROM time_reports r LEFT JOIN programs pg ON pg.id=r.program_id LEFT JOIN contracts c ON c.id=r.contract_id"
+            args = []
+            flt = []
+            if me["role"] != "admin":
+                flt.append("r.owner=?"); args.append(me["username"])
+            params = query_params(self.path)
+            for key in ("q","program_id","contract_id","period","status","supplier_entity","client_name","worker"):
+                if key in params:
+                    v = query_value(params, key)
+                    if key == "q": flt.append("(r.id LIKE ? OR pg.name LIKE ? OR c.name LIKE ? OR r.period LIKE ?)"); args += [f"%{v}%"]*4
+                    elif key == "worker": flt.append("(r.worker_name LIKE ? OR r.owner LIKE ?)"); args += [f"%{v}%"]*2
+                    elif key == "client_name": flt.append("c.client_name LIKE ?"); args.append(f"%{v}%")
+                    elif key == "supplier_entity": flt.append("c.supplier_entity=?"); args.append(v)
+                    else: flt.append(f"r.{key}=?"); args.append(v)
+            if query_value(params, "unlinked_only") == "1":
+                flt.append("r.needs_link=1")
+            if flt: q += " WHERE " + " AND ".join(flt)
+            q += " ORDER BY r.period_start DESC"
+            out = []
+            for r in rows(db.execute(q, args)):
+                entries = entries_for_report(db, r)
+                def list_rate(entry):
+                    rate_type = entry.get("rate_type") or "standard"
+                    if rate_type == "overtime" and r.get("overtime_rate"): return r["overtime_rate"]
+                    if rate_type == "standby" and r.get("standby_rate"): return r["standby_rate"]
+                    if rate_type == "travel" and r.get("travel_rate"): return r["travel_rate"]
+                    return r["hourly_rate"] or 0
+                r["reported_hours"] = round(sum(entry["hours"] for entry in entries), 2)
+                r["reported_amount"] = round(sum(entry["hours"] * list_rate(entry) for entry in entries), 2)
+                out.append(r)
+            current_month = date.today().strftime("%Y-%m")
+            period_key = lambda report: report.get("period") or (report.get("period_start") or "")[:7]
+            out = (sorted((report for report in out if period_key(report) == current_month), key=lambda report: (report.get("version", 1), report["id"]), reverse=True)
+                   + sorted((report for report in out if period_key(report) < current_month), key=lambda report: (period_key(report), report.get("version", 1), report["id"]), reverse=True)
+                   + sorted((report for report in out if period_key(report) > current_month), key=lambda report: (period_key(report), report.get("version", 1), report["id"])))
+            return self._send(200, out)
+        if path == "/api/timereports/invoice":
+            me = self._user()
+            if not me: return self._send(401, {"error": "Not logged in"})
+            rid = query_value(query_params(self.path), "report_id")
+            d = self._report_detail(db, rid, me)
+            if "error" in d: return self._send(404, d)
+            r, c, b = d["report"], d["contract"] or {}, d["budget"]
+            return self._send(200, {
+                "invoice_no": f"INV-{r['id']}", "report_id": r["id"], "status": r["status"], "version": r.get("version", 1),
+                "period": r.get("period"), "period_start": r["period_start"], "period_end": r["period_end"],
+                "client": c.get("client_name", ""), "contract_name": c.get("name", ""), "supplier_contract_id": c.get("supplier_contract_id", ""),
+                "worker": r.get("worker_name") or r["owner"], "currency": c.get("currency", "SEK"), "rate": c.get("default_hourly_rate", 0),
+                "hours": b["reported_hours"], "amount": b["reported_amount"], "target_hours": b["allocated_hours"],
+                "remaining_hours": b["remaining_hours"], "remaining_amount": b["remaining_amount"],
+                "program_name": (d["program"] or {}).get("name", ""),
+                "lines": [{"date": e["day"], "project": e["project_id"], "hours": e["hours"], "note": e["note"]} for e in d["entries"]],
+            })
+        if path == "/api/timereports/history":
+            me = self._user()
+            if not me: return self._send(401, {"error": "Not logged in"})
+            rid = query_value(query_params(self.path), "report_id")
+            report = db.execute("SELECT owner FROM time_reports WHERE id=?", (rid,)).fetchone()
+            if not report:
+                return self._send(404, {"error": "not found"})
+            if report["owner"] != me["username"] and me["role"] != "admin":
+                return self._send(403, {"error": "forbidden"})
+            return self._send(200, rows(db.execute("SELECT * FROM time_report_history WHERE report_id=? ORDER BY at DESC", (rid,))))
+        if path == "/api/timereport":
+            me = self._user()
+            if not me: return self._send(401, {"error": "Not logged in"})
+            q = "SELECT t.*, d.title AS deliverable_title, d.gate_id FROM time_entries t LEFT JOIN deliverables d ON d.id = t.deliverable_id"
+            args = ()
+            if me["role"] != "admin":
+                q += " WHERE t.owner=?"; args = (me["username"],)
+            q += " ORDER BY t.week, t.day, t.owner"
+            entries = rows(db.execute(q, args))
+            wstat = rows(db.execute("SELECT * FROM week_status"))
+            by_owner = {}
+            for e in entries:
+                by_owner.setdefault(e["owner"], {"hours": 0, "items": 0})
+                by_owner[e["owner"]]["hours"] += e["hours"]
+                by_owner[e["owner"]]["items"] += 1
+            by_project = {}
+            for e in entries:
+                pid = e.get("project_id") or "(unassigned)"
+                by_project.setdefault(pid, {"hours": 0, "items": 0})
+                by_project[pid]["hours"] += e["hours"]
+                by_project[pid]["items"] += 1
+            ps = db.execute("SELECT report_on FROM program_settings WHERE id=1").fetchone()
+            return self._send(200, {"entries": entries, "by_owner": by_owner, "by_project": by_project, "report_on": ps["report_on"] if ps else "deliverables", "week_status": wstat})
+        if path == "/api/calendar":
+            dels = rows(db.execute("SELECT id, title, due_date, state, priority, gate_id, dtype, project_id FROM deliverables WHERE due_date != ''"))
+            gates = rows(db.execute("SELECT id, name, scheduled_date, status FROM gates"))
+            wbs = rows(db.execute("SELECT id, name, start_date, end_date, project_id FROM wbs WHERE start_date != ''"))
+            return self._send(200, {"deliverables": dels, "gates": [{**g, "due_date": g["scheduled_date"]} for g in gates], "wbs": wbs})
+        if path == "/api/gantt":
+            dels = rows(db.execute("SELECT id, title, owner, gate_id, state, due_date, dependency_ids, priority, tags, planned_hours, project_id, dtype FROM deliverables ORDER BY due_date"))
+            gates = rows(db.execute("SELECT id, name, scheduled_date, status FROM gates ORDER BY scheduled_date"))
+            return self._send(200, {"deliverables": dels, "gates": gates})
+        if path == "/api/version":
+            import subprocess
+            try:
+                v = subprocess.run(["git", "describe", "--tags", "--always"], cwd=os.path.dirname(os.path.abspath(__file__)) + "/..", capture_output=True, text=True).stdout.strip()
+            except Exception:
+                v = "dev"
+            return self._send(200, {"version": v})
+        if path == "/api/resources/overview":
+            me = self._user()
+            if not me: return self._send(401, {"error": "Not logged in"})
+            params = query_params(self.path)
+            def qp(k, d=None):
+                return query_value(params, k, d)
+            import datetime as _dt
+            d_to = qp("date_to") or (_dt.date.today() + _dt.timedelta(weeks=12)).isoformat()
+            d_from = qp("date_from") or (_dt.date.today() - _dt.timedelta(weeks=4)).isoformat()
+            bucket = qp("bucket", "week")
+            periods = 16 if bucket == "week" else 6
+            res = rows(db.execute("SELECT * FROM resources WHERE status='active'"))
+            buckets = _buckets(d_from, periods, bucket)
+            trend = []
+            for key, bs, be in buckets:
+                tot = toff = hard = soft = act = 0.0
+                for r in res:
+                    c = _res_capacity(db, r, bs, be)
+                    tot += c["capacity"]; toff += c["time_off"]; hard += c["hard"]; soft += c["soft"]; act += c["actual"]
+                trend.append({"bucket_key": key, "label": key, "total_capacity": round(tot,1), "time_off_hours": round(toff,1), "net_capacity": round(tot-toff,1), "hard_planned": round(hard,1), "soft_planned": round(soft,1), "actual_hours": round(act,1)})
+            utils = [c for r in res for c in [_res_capacity(db, r, d_from, d_to)] if c["utilization_pct"] is not None]
+            kpis = {
+                "total_active": len(res),
+                "internal_count": sum(1 for r in res if r["resource_type"] == "internal"),
+                "external_count": sum(1 for r in res if r["resource_type"] != "internal"),
+                "avg_utilization_pct": round(sum(c["utilization_pct"] for c in utils) / len(utils)) if utils else 0,
+                "over_allocated_count": sum(1 for c in utils if c["utilization_pct"] > 100),
+                "bench_count": sum(1 for c in utils if c["utilization_pct"] <= 80),
+                "bench_hours": round(sum(c["net"] - c["planned"] for c in utils if c["utilization_pct"] <= 80), 1),
+                "generic_owner_items": db.execute("SELECT COUNT(*) c FROM deliverables WHERE lower(coalesce(owner,'')) IN ('','team','tbc','tbd','unassigned','workstream','all','n/a')").fetchone()["c"] + db.execute("SELECT COUNT(*) c FROM projects WHERE lower(coalesce(pm,'')) IN ('','team','tbc','tbd','unassigned','workstream','all','n/a')").fetchone()["c"],
+            }
+            dist = {t: sum(1 for r in res if r["resource_type"] == t) for t in ("internal","system_integrator","vendor","contractor")}
+            conflicts = []
+            for r in res:
+                peak = None
                 for key, bs, be in buckets:
-                    tot = toff = hard = soft = act = 0.0
-                    for r in res:
-                        c = _res_capacity(db, r, bs, be)
-                        tot += c["capacity"]; toff += c["time_off"]; hard += c["hard"]; soft += c["soft"]; act += c["actual"]
-                    trend.append({"bucket_key": key, "label": key, "total_capacity": round(tot,1), "time_off_hours": round(toff,1), "net_capacity": round(tot-toff,1), "hard_planned": round(hard,1), "soft_planned": round(soft,1), "actual_hours": round(act,1)})
-                utils = [c for r in res for c in [_res_capacity(db, r, d_from, d_to)] if c["utilization_pct"] is not None]
-                kpis = {
-                    "total_active": len(res),
-                    "internal_count": sum(1 for r in res if r["resource_type"] == "internal"),
-                    "external_count": sum(1 for r in res if r["resource_type"] != "internal"),
-                    "avg_utilization_pct": round(sum(c["utilization_pct"] for c in utils) / len(utils)) if utils else 0,
-                    "over_allocated_count": sum(1 for c in utils if c["utilization_pct"] > 100),
-                    "bench_count": sum(1 for c in utils if c["utilization_pct"] <= 80),
-                    "bench_hours": round(sum(c["net"] - c["planned"] for c in utils if c["utilization_pct"] <= 80), 1),
-                    "generic_owner_items": db.execute("SELECT COUNT(*) c FROM deliverables WHERE lower(coalesce(owner,'')) IN ('','team','tbc','tbd','unassigned','workstream','all','n/a')").fetchone()["c"] + db.execute("SELECT COUNT(*) c FROM projects WHERE lower(coalesce(pm,'')) IN ('','team','tbc','tbd','unassigned','workstream','all','n/a')").fetchone()["c"],
-                }
-                dist = {t: sum(1 for r in res if r["resource_type"] == t) for t in ("internal","system_integrator","vendor","contractor")}
-                conflicts = []
-                for r in res:
-                    peak = None
-                    for key, bs, be in buckets:
-                        c = _res_capacity(db, r, bs, be)
-                        if c["utilization_pct"] is not None and c["utilization_pct"] > 100 and (peak is None or c["utilization_pct"] > peak[0]):
-                            peak = (c["utilization_pct"], key)
-                    if peak: conflicts.append({"resource_id": r["id"], "name": r["full_name"], "peak_pct": peak[0], "peak_bucket": peak[1]})
-                generic = [{"entity_type": "deliverable", "id": d["id"], "title": d["title"], "current_owner": d["owner"], "status": d["state"]} for d in rows(db.execute("SELECT * FROM deliverables WHERE lower(coalesce(owner,'')) IN ('','team','tbc','tbd','unassigned','workstream','all','n/a')"))]
-                generic += [{"entity_type": "project", "id": p["id"], "title": p["name"], "current_owner": p["pm"], "status": p["status"]} for p in rows(db.execute("SELECT * FROM projects WHERE lower(coalesce(pm,'')) IN ('','team','tbc','tbd','unassigned','workstream','all','n/a')"))]
-                return self._send(200, {"kpis": kpis, "capacity_trend": trend, "type_distribution": dist, "conflicts": conflicts, "generic_owners": generic})
-            if path == "/api/resources/capacity":
-                me = self._user()
-                if not me: return self._send(401, {"error": "Not logged in"})
-                q = self.path
-                def qp2(k, d=None): return q.split(k + "=")[-1].split("&")[0] if (k + "=") in q else d
-                import datetime as _dt
-                bucket = qp2("bucket", "week")
-                periods = int(qp2("periods", 12 if bucket == "week" else 6))
-                start = qp2("start") or _dt.date.today().isoformat()
-                res = rows(db.execute("SELECT * FROM resources WHERE status='active' ORDER BY full_name"))
-                buckets = _buckets(start, periods, bucket)
-                rowsout = []
-                for r in res:
-                    cells = []
-                    for key, bs, be in buckets:
-                        c = _res_capacity(db, r, bs, be)
-                        cells.append({"bucket": key, **c})
-                    rowsout.append({"resource_id": r["id"], "name": r["full_name"], "cells": cells,
-                                    "allocations": rows(db.execute("SELECT * FROM resource_allocations WHERE resource_id=? AND status='active'", (r["id"],))),
-                                    "time_off": rows(db.execute("SELECT * FROM resource_time_off WHERE resource_id=?", (r["id"],)))})
-                return self._send(200, {"buckets": [{"key": k, "start": bs, "end": be} for k, bs, be in buckets], "rows": rowsout})
-            if path == "/api/resources/suggestions":
-                me = self._user()
-                if not me: return self._send(401, {"error": "Not logged in"})
-                q = self.path
-                def qp3(k, d=None): return q.split(k + "=")[-1].split("&")[0] if (k + "=") in q else d
-                import datetime as _dt
-                d_from = qp3("start_date") or _dt.date.today().isoformat()
-                d_to = qp3("end_date") or ( _dt.date.today() + _dt.timedelta(weeks=4)).isoformat()
-                hpw = float(qp3("hours_per_week", 40))
-                skills = [x.strip().lower() for x in (qp3("skill") or "").split(",") if x.strip()]
-                out = []
-                for r in rows(db.execute("SELECT * FROM resources WHERE status='active'")):
-                    c = _res_capacity(db, r, d_from, d_to)
-                    free = max(0.0, c["net"] - c["planned"])
-                    sk = rows(db.execute("SELECT skill_name, proficiency FROM resource_skills WHERE resource_id=?", (r["id"],)))
-                    match = sum(2 * s["proficiency"] for s in sk if s["skill_name"].lower() in skills) if skills else 0
-                    score = match * 10 + (100 if free >= hpw else 0) + (20 if (r["department"] or "") == (qp3("department") or r["department"]) else 0)
-                    if free >= hpw * 0.5 or match > 0:
-                        out.append({"resource_id": r["id"], "name": r["full_name"], "free_hours": round(free,1), "skills": [s["skill_name"] for s in sk], "score": score,
-                                    "reasons": ([f"Expert match" if match else ""] + ([f"{round(free,0)}h/wk free"] if free >= hpw else []) + [f"{r['region']}" if r["region"] else ""])})
-                out.sort(key=lambda x: -x["score"])
-                return self._send(200, out[:5])
-            if path == "/api/resources/actuals":
-                me = self._user()
-                if not me: return self._send(401, {"error": "Not logged in"})
-                q = self.path
-                def qp4(k, d=None): return q.split(k + "=")[-1].split("&")[0] if (k + "=") in q else d
-                import datetime as _dt
-                today = _dt.date.today()
-                d_from = qp4("date_from") or f"{today.year}-{today.month:02d}-01"
-                d_to = qp4("date_to") or today.isoformat()
-                out = []
-                for r in rows(db.execute("SELECT * FROM resources WHERE status='active' ORDER BY full_name")):
-                    c = _res_capacity(db, r, d_from, d_to)
-                    actual = c["actual"]
-                    planned = c["planned"]
-                    var = round(actual - planned, 2)
-                    flag = "on_plan" if abs(var) <= max(4, planned * 0.1) and planned > 0 else ("unlogged" if actual == 0 and planned > 0 else ("unplanned_burn" if actual > 0 and planned == 0 else "over_plan"))
-                    out.append({"resource_id": r["id"], "name": r["full_name"], "net_capacity": c["net"], "planned": planned, "actual": actual, "variance": var, "attainment": round(actual / planned * 100) if planned else None, "status_flag": flag, "rate": r["hourly_bill_rate"], "currency": r["currency"]})
-                return self._send(200, out)
-            if path.startswith("/api/resources/") and path.count("/") == 3:
-                me = self._user()
-                if not me: return self._send(401, {"error": "Not logged in"})
-                rid = path.split("/api/resources/")[-1]
-                r = db.execute("SELECT * FROM resources WHERE id=?", (rid,)).fetchone()
-                if not r: return self._send(404, {"error": "not found"})
-                r = dict(r)
-                r["skills"] = rows(db.execute("SELECT * FROM resource_skills WHERE resource_id=?", (rid,)))
-                r["allocations"] = rows(db.execute("SELECT a.*, p.name AS program_name, pr.name AS project_name FROM resource_allocations a LEFT JOIN programs p ON p.id=a.program_id LEFT JOIN projects pr ON pr.id=a.project_id WHERE a.resource_id=?", (rid,)))
-                r["time_off"] = rows(db.execute("SELECT * FROM resource_time_off WHERE resource_id=?", (rid,)))
-                r["owned_deliverables"] = rows(db.execute("SELECT * FROM deliverables WHERE owner=? OR lower(owner)=lower(?)", (r["username"] or "", r["full_name"])))
-                return self._send(200, r)
-            if path == "/api/resources":
-                me = self._user()
-                if not me: return self._send(401, {"error": "Not logged in"})
-                q = self.path
-                def qp5(k, d=None): return q.split(k + "=")[-1].split("&")[0] if (k + "=") in q else d
-                import datetime as _dt
-                d_to = qp5("date_to") or (_dt.date.today() + _dt.timedelta(weeks=12)).isoformat()
-                d_from = qp5("date_from") or (_dt.date.today() - _dt.timedelta(weeks=4)).isoformat()
-                sql = "SELECT * FROM resources WHERE 1=1"; args = []
-                for k in ("resource_type","department","region","status"):
-                    v = qp5(k)
-                    if v: sql += f" AND {k}=?"; args.append(v)
-                qv = qp5("q")
-                if qv: sql += " AND (full_name LIKE ? OR role_title LIKE ? OR vendor_org LIKE ?)"; args += [f"%{qv}%"]*3
-                sk = qp5("skill")
-                if sk: sql += " AND id IN (SELECT resource_id FROM resource_skills WHERE lower(skill_name)=lower(?))"; args.append(sk)
-                sql += " ORDER BY full_name"
-                out = []
-                for r in rows(db.execute(sql, args)):
-                    r["skills"] = rows(db.execute("SELECT skill_name, proficiency FROM resource_skills WHERE resource_id=?", (r["id"],)))
-                    c = _res_capacity(db, r, d_from, d_to)
-                    r["active_allocation_pct"] = c["utilization_pct"]
-                    r["planned_hours"] = c["planned"]; r["available_hours"] = round(max(0, c["net"] - c["planned"]), 1); r["actual_hours"] = c["actual"]
-                    r["over_allocated"] = bool(c["utilization_pct"] and c["utilization_pct"] > 100)
-                    r["owned_deliverables_count"] = db.execute("SELECT COUNT(*) c FROM deliverables WHERE owner=? OR lower(owner)=lower(?)", (r["username"] or "", r["full_name"])).fetchone()["c"]
-                    out.append(r)
-                fo = {"departments": [x[0] for x in db.execute("SELECT DISTINCT department FROM resources WHERE department<>''")],
-                      "regions": [x[0] for x in db.execute("SELECT DISTINCT region FROM resources WHERE region<>''")],
-                      "skills": [x[0] for x in db.execute("SELECT DISTINCT skill_name FROM resource_skills")],
-                      "vendor_orgs": [x[0] for x in db.execute("SELECT DISTINCT vendor_org FROM resources WHERE vendor_org<>''")]}
-                return self._send(200, {"resources": out, "filter_options": fo})
-            if path == "/api/programs":
-                out = []
-                for p in rows(db.execute("SELECT * FROM programs ORDER BY name")):
-                    pcs = rows(db.execute("SELECT contract_id, is_primary FROM program_contracts WHERE program_id=?", (p["id"],)))
-                    pps = [r["project_id"] for r in db.execute("SELECT project_id FROM program_projects WHERE program_id=?", (p["id"],))]
-                    p["contract_ids"] = [c["contract_id"] for c in pcs]
-                    p["primary_contract_id"] = next((c["contract_id"] for c in pcs if c["is_primary"]), None)
-                    p["project_ids"] = pps
-                    p["project_count"] = len(pps)
-                    p["active_period_count"] = db.execute("SELECT COUNT(*) c FROM time_reports WHERE program_id=? AND status IN ('submitted','approved')", (p["id"],)).fetchone()["c"]
-                    p["draft_period_count"] = db.execute("SELECT COUNT(*) c FROM time_reports WHERE program_id=? AND status='draft'", (p["id"],)).fetchone()["c"]
-                    out.append(p)
-                return self._send(200, out)
-            if path == "/api/programs":
-                progs = rows(db.execute("SELECT p.*, (SELECT COUNT(*) FROM projects pr WHERE pr.program_id = p.id) AS project_count FROM programs p ORDER BY p.name"))
-                return self._send(200, progs)
-            if path == "/api/settings":
-                return self._send(200, {"program_settings": [dict(r) for r in db.execute("SELECT key, value FROM app_settings")]})
-            if path == "/api/program":
-                phases = rows(db.execute("SELECT * FROM program_phases ORDER BY position"))
-                projects = rows(db.execute("SELECT p.*, ph.name AS phase_name FROM projects p LEFT JOIN program_phases ph ON ph.id = p.program_phase_id ORDER BY p.start_date"))
-                repo = db.execute("SELECT * FROM doc_repo WHERE id=1").fetchone()
-                ps = db.execute("SELECT light FROM program_settings WHERE id=1").fetchone()
-                rps = db.execute("SELECT report_on FROM program_settings WHERE id=1").fetchone()
-                return self._send(200, {"phases": phases, "projects": projects, "doc_repo": dict(repo) if repo else None, "program_light": ps["light"] if ps else "green", "report_on": rps["report_on"] if rps else "deliverables"})
-            if path == "/api/users":
-                return self._send(200, rows(db.execute("SELECT u.username, u.name, u.email, u.phone, u.project_id, u.skills, u.role, u.labels, u.user_type, u.can_time_report, u.can_approve_time, u.can_expenses, u.can_manage_contracts, u.can_manage_customers, u.can_edit_work, p.name AS project_name FROM users u LEFT JOIN projects p ON p.id = u.project_id ORDER BY u.username")))
-            if path == "/api/roadmap":
-                return self._send(200, {
-                    "workstreams": rows(db.execute("SELECT * FROM workstreams ORDER BY id")),
-                    "phases": rows(db.execute("SELECT * FROM program_phases ORDER BY position")),
-                    "milestones": rows(db.execute("SELECT * FROM milestones ORDER BY sort_key")),
-                    "gates": rows(db.execute("SELECT * FROM gates ORDER BY scheduled_date")),
-                    "projects": rows(db.execute("SELECT * FROM projects ORDER BY start_date")),
-                    "program_light": db.execute("SELECT light FROM program_settings WHERE id=1").fetchone()["light"],
-                })
-            if path == "/api/readiness":
-                out = {}
-                for g in db.execute("SELECT id FROM gates"):
-                    out[g["id"]] = mrf_compute(db, g["id"])
-                return self._send(200, out)
-            if path.startswith("/api/readiness/"):
-                gid = path.split("/")[-1]
-                if not db.execute("SELECT id FROM gates WHERE id=?", (gid,)).fetchone():
-                    return self._send(404, {"error": "gate not found"})
-                return self._send(200, mrf_compute(db, gid))
-            if path == "/api/mistral":
-                cfg = db.execute("SELECT * FROM mistral_config WHERE id=1").fetchone()
-                out = dict(cfg) if cfg else {}
-                out["api_key"] = ("•••" + out["api_key"][-4:]) if out.get("api_key") else ""
-                return self._send(200, out)
-            if path == "/api/allocation":
-                users = rows(db.execute("SELECT u.*, p.name AS project_name FROM users u LEFT JOIN projects p ON p.id = u.project_id ORDER BY u.username"))
-                hours = {}
-                for e in db.execute("SELECT owner, project_id, SUM(hours) h FROM time_entries GROUP BY owner, project_id"):
-                    hours[(e["owner"], e["project_id"])] = e["h"]
-                projects = rows(db.execute("SELECT * FROM projects ORDER BY id"))
-                return self._send(200, {"users": users, "projects": projects, "hours": {f"{k[0]}|{k[1]}": v for k, v in hours.items()}})
-            if path == "/api/org":
-                return self._send(200, rows(db.execute("SELECT * FROM project_org")))
-            if path == "/api/sapphases":
-                return self._send(200, rows(db.execute("SELECT * FROM project_sap_phases ORDER BY project_id, start_date")))
-            if path == "/api/expenses":
+                    c = _res_capacity(db, r, bs, be)
+                    if c["utilization_pct"] is not None and c["utilization_pct"] > 100 and (peak is None or c["utilization_pct"] > peak[0]):
+                        peak = (c["utilization_pct"], key)
+                if peak: conflicts.append({"resource_id": r["id"], "name": r["full_name"], "peak_pct": peak[0], "peak_bucket": peak[1]})
+            generic = [{"entity_type": "deliverable", "id": d["id"], "title": d["title"], "current_owner": d["owner"], "status": d["state"]} for d in rows(db.execute("SELECT * FROM deliverables WHERE lower(coalesce(owner,'')) IN ('','team','tbc','tbd','unassigned','workstream','all','n/a')"))]
+            generic += [{"entity_type": "project", "id": p["id"], "title": p["name"], "current_owner": p["pm"], "status": p["status"]} for p in rows(db.execute("SELECT * FROM projects WHERE lower(coalesce(pm,'')) IN ('','team','tbc','tbd','unassigned','workstream','all','n/a')"))]
+            return self._send(200, {"kpis": kpis, "capacity_trend": trend, "type_distribution": dist, "conflicts": conflicts, "generic_owners": generic})
+        if path == "/api/resources/capacity":
+            me = self._user()
+            if not me: return self._send(401, {"error": "Not logged in"})
+            params = query_params(self.path)
+            def qp2(k, d=None): return query_value(params, k, d)
+            import datetime as _dt
+            bucket = qp2("bucket", "week")
+            periods = int(qp2("periods", 12 if bucket == "week" else 6))
+            start = qp2("start") or _dt.date.today().isoformat()
+            res = rows(db.execute("SELECT * FROM resources WHERE status='active' ORDER BY full_name"))
+            buckets = _buckets(start, periods, bucket)
+            rowsout = []
+            for r in res:
+                cells = []
+                for key, bs, be in buckets:
+                    c = _res_capacity(db, r, bs, be)
+                    cells.append({"bucket": key, **c})
+                rowsout.append({"resource_id": r["id"], "name": r["full_name"], "cells": cells,
+                                "allocations": rows(db.execute("SELECT * FROM resource_allocations WHERE resource_id=? AND status='active'", (r["id"],))),
+                                "time_off": rows(db.execute("SELECT * FROM resource_time_off WHERE resource_id=?", (r["id"],)))})
+            return self._send(200, {"buckets": [{"key": k, "start": bs, "end": be} for k, bs, be in buckets], "rows": rowsout})
+        if path == "/api/resources/suggestions":
+            me = self._user()
+            if not me: return self._send(401, {"error": "Not logged in"})
+            params = query_params(self.path)
+            def qp3(k, d=None): return query_value(params, k, d)
+            import datetime as _dt
+            d_from = qp3("start_date") or _dt.date.today().isoformat()
+            d_to = qp3("end_date") or ( _dt.date.today() + _dt.timedelta(weeks=4)).isoformat()
+            hpw = float(qp3("hours_per_week", 40))
+            skills = [x.strip().lower() for x in (qp3("skill") or "").split(",") if x.strip()]
+            out = []
+            for r in rows(db.execute("SELECT * FROM resources WHERE status='active'")):
+                c = _res_capacity(db, r, d_from, d_to)
+                free = max(0.0, c["net"] - c["planned"])
+                sk = rows(db.execute("SELECT skill_name, proficiency FROM resource_skills WHERE resource_id=?", (r["id"],)))
+                match = sum(2 * s["proficiency"] for s in sk if s["skill_name"].lower() in skills) if skills else 0
+                score = match * 10 + (100 if free >= hpw else 0) + (20 if (r["department"] or "") == (qp3("department") or r["department"]) else 0)
+                if free >= hpw * 0.5 or match > 0:
+                    out.append({"resource_id": r["id"], "name": r["full_name"], "free_hours": round(free,1), "skills": [s["skill_name"] for s in sk], "score": score,
+                                "reasons": ([f"Expert match" if match else ""] + ([f"{round(free,0)}h/wk free"] if free >= hpw else []) + [f"{r['region']}" if r["region"] else ""])})
+            out.sort(key=lambda x: -x["score"])
+            return self._send(200, out[:5])
+        if path == "/api/resources/actuals":
+            me = self._user()
+            if not me: return self._send(401, {"error": "Not logged in"})
+            params = query_params(self.path)
+            def qp4(k, d=None): return query_value(params, k, d)
+            import datetime as _dt
+            today = _dt.date.today()
+            d_from = qp4("date_from") or f"{today.year}-{today.month:02d}-01"
+            d_to = qp4("date_to") or today.isoformat()
+            out = []
+            for r in rows(db.execute("SELECT * FROM resources WHERE status='active' ORDER BY full_name")):
+                c = _res_capacity(db, r, d_from, d_to)
+                actual = c["actual"]
+                planned = c["planned"]
+                var = round(actual - planned, 2)
+                flag = "on_plan" if abs(var) <= max(4, planned * 0.1) and planned > 0 else ("unlogged" if actual == 0 and planned > 0 else ("unplanned_burn" if actual > 0 and planned == 0 else "over_plan"))
+                out.append({"resource_id": r["id"], "name": r["full_name"], "net_capacity": c["net"], "planned": planned, "actual": actual, "variance": var, "attainment": round(actual / planned * 100) if planned else None, "status_flag": flag, "rate": r["hourly_bill_rate"], "currency": r["currency"]})
+            return self._send(200, out)
+        if path.startswith("/api/resources/") and path.count("/") == 3:
+            me = self._user()
+            if not me: return self._send(401, {"error": "Not logged in"})
+            rid = path.split("/api/resources/")[-1]
+            r = db.execute("SELECT * FROM resources WHERE id=?", (rid,)).fetchone()
+            if not r: return self._send(404, {"error": "not found"})
+            r = dict(r)
+            r["skills"] = rows(db.execute("SELECT * FROM resource_skills WHERE resource_id=?", (rid,)))
+            r["allocations"] = rows(db.execute("SELECT a.*, p.name AS program_name, pr.name AS project_name FROM resource_allocations a LEFT JOIN programs p ON p.id=a.program_id LEFT JOIN projects pr ON pr.id=a.project_id WHERE a.resource_id=?", (rid,)))
+            r["time_off"] = rows(db.execute("SELECT * FROM resource_time_off WHERE resource_id=?", (rid,)))
+            r["owned_deliverables"] = rows(db.execute("SELECT * FROM deliverables WHERE owner=? OR lower(owner)=lower(?)", (r["username"] or "", r["full_name"])))
+            return self._send(200, r)
+        if path == "/api/resources":
+            me = self._user()
+            if not me: return self._send(401, {"error": "Not logged in"})
+            params = query_params(self.path)
+            def qp5(k, d=None): return query_value(params, k, d)
+            import datetime as _dt
+            d_to = qp5("date_to") or (_dt.date.today() + _dt.timedelta(weeks=12)).isoformat()
+            d_from = qp5("date_from") or (_dt.date.today() - _dt.timedelta(weeks=4)).isoformat()
+            sql = "SELECT * FROM resources WHERE 1=1"; args = []
+            for k in ("resource_type","department","region","status"):
+                v = qp5(k)
+                if v: sql += f" AND {k}=?"; args.append(v)
+            qv = qp5("q")
+            if qv: sql += " AND (full_name LIKE ? OR role_title LIKE ? OR vendor_org LIKE ?)"; args += [f"%{qv}%"]*3
+            sk = qp5("skill")
+            if sk: sql += " AND id IN (SELECT resource_id FROM resource_skills WHERE lower(skill_name)=lower(?))"; args.append(sk)
+            sql += " ORDER BY full_name"
+            out = []
+            for r in rows(db.execute(sql, args)):
+                r["skills"] = rows(db.execute("SELECT skill_name, proficiency FROM resource_skills WHERE resource_id=?", (r["id"],)))
+                c = _res_capacity(db, r, d_from, d_to)
+                r["active_allocation_pct"] = c["utilization_pct"]
+                r["planned_hours"] = c["planned"]; r["available_hours"] = round(max(0, c["net"] - c["planned"]), 1); r["actual_hours"] = c["actual"]
+                r["over_allocated"] = bool(c["utilization_pct"] and c["utilization_pct"] > 100)
+                r["owned_deliverables_count"] = db.execute("SELECT COUNT(*) c FROM deliverables WHERE owner=? OR lower(owner)=lower(?)", (r["username"] or "", r["full_name"])).fetchone()["c"]
+                out.append(r)
+            fo = {"departments": [x[0] for x in db.execute("SELECT DISTINCT department FROM resources WHERE department<>''")],
+                  "regions": [x[0] for x in db.execute("SELECT DISTINCT region FROM resources WHERE region<>''")],
+                  "skills": [x[0] for x in db.execute("SELECT DISTINCT skill_name FROM resource_skills")],
+                  "vendor_orgs": [x[0] for x in db.execute("SELECT DISTINCT vendor_org FROM resources WHERE vendor_org<>''")]}
+            return self._send(200, {"resources": out, "filter_options": fo})
+        if path == "/api/programs":
+            out = []
+            for p in rows(db.execute("SELECT * FROM programs ORDER BY name")):
+                pcs = rows(db.execute("SELECT contract_id, is_primary FROM program_contracts WHERE program_id=?", (p["id"],)))
+                pps = [r["project_id"] for r in db.execute("SELECT project_id FROM program_projects WHERE program_id=?", (p["id"],))]
+                p["contract_ids"] = [c["contract_id"] for c in pcs]
+                p["primary_contract_id"] = next((c["contract_id"] for c in pcs if c["is_primary"]), None)
+                p["project_ids"] = pps
+                p["project_count"] = len(pps)
+                p["active_period_count"] = db.execute("SELECT COUNT(*) c FROM time_reports WHERE program_id=? AND status IN ('submitted','approved')", (p["id"],)).fetchone()["c"]
+                p["draft_period_count"] = db.execute("SELECT COUNT(*) c FROM time_reports WHERE program_id=? AND status='draft'", (p["id"],)).fetchone()["c"]
+                out.append(p)
+            return self._send(200, out)
+        if path == "/api/settings":
+            settings = []
+            for row in db.execute("SELECT key, value FROM app_settings ORDER BY key"):
+                secret = any(token in row["key"].lower() for token in ("password", "token", "api_key", "secret"))
+                settings.append({"key": row["key"], "value": "••••••••" if secret and row["value"] else row["value"]})
+            return self._send(200, {"program_settings": settings})
+        if path == "/api/program":
+            phases = rows(db.execute("SELECT * FROM program_phases ORDER BY position"))
+            projects = rows(db.execute("SELECT p.*, ph.name AS phase_name FROM projects p LEFT JOIN program_phases ph ON ph.id = p.program_phase_id ORDER BY p.start_date"))
+            repo = db.execute("SELECT * FROM doc_repo WHERE id=1").fetchone()
+            ps = db.execute("SELECT light FROM program_settings WHERE id=1").fetchone()
+            rps = db.execute("SELECT report_on FROM program_settings WHERE id=1").fetchone()
+            return self._send(200, {"phases": phases, "projects": projects, "doc_repo": dict(repo) if repo else None, "program_light": ps["light"] if ps else "green", "report_on": rps["report_on"] if rps else "deliverables"})
+        if path == "/api/users":
+            return self._send(200, rows(db.execute("SELECT u.username, u.name, u.email, u.phone, u.project_id, u.skills, u.role, u.labels, u.user_type, u.can_time_report, u.can_approve_time, u.can_expenses, u.can_manage_contracts, u.can_manage_customers, u.can_edit_work, p.name AS project_name FROM users u LEFT JOIN projects p ON p.id = u.project_id ORDER BY u.username")))
+        if path == "/api/readiness":
+            out = {}
+            for g in db.execute("SELECT id FROM gates"):
+                out[g["id"]] = mrf_compute(db, g["id"])
+            return self._send(200, out)
+        if path.startswith("/api/readiness/"):
+            gid = path.split("/")[-1]
+            if not db.execute("SELECT id FROM gates WHERE id=?", (gid,)).fetchone():
+                return self._send(404, {"error": "gate not found"})
+            return self._send(200, mrf_compute(db, gid))
+        if path == "/api/mistral":
+            cfg = db.execute("SELECT * FROM mistral_config WHERE id=1").fetchone()
+            out = dict(cfg) if cfg else {}
+            out["api_key"] = ("•••" + out["api_key"][-4:]) if out.get("api_key") else ""
+            return self._send(200, out)
+        if path == "/api/allocation":
+            users = rows(db.execute("SELECT u.username, u.name, u.email, u.phone, u.project_id, u.skills, u.role, u.labels, u.user_type, u.can_time_report, u.can_approve_time, u.can_expenses, u.can_manage_contracts, u.can_manage_customers, u.can_edit_work, p.name AS project_name FROM users u LEFT JOIN projects p ON p.id = u.project_id ORDER BY u.username"))
+            hours = {}
+            for e in db.execute("SELECT owner, project_id, SUM(hours) h FROM time_entries GROUP BY owner, project_id"):
+                hours[(e["owner"], e["project_id"])] = e["h"]
+            projects = rows(db.execute("SELECT * FROM projects ORDER BY id"))
+            return self._send(200, {"users": users, "projects": projects, "hours": {f"{k[0]}|{k[1]}": v for k, v in hours.items()}})
+        if path == "/api/org":
+            return self._send(200, rows(db.execute("SELECT * FROM project_org")))
+        if path == "/api/sapphases":
+            return self._send(200, rows(db.execute("SELECT * FROM project_sap_phases ORDER BY project_id, start_date")))
+        if path == "/api/expenses":
+            me = self._user()
+            if not _perms(me)["can_expenses"] and me["role"] != "admin":
+                return self._send(403, {"error": "Expenses are not enabled for your user type"})
+            if me["role"] == "admin":
                 return self._send(200, rows(db.execute("SELECT * FROM expenses ORDER BY date DESC")))
-            if path == "/api/wbs":
-                return self._send(200, rows(db.execute("SELECT * FROM wbs ORDER BY project_id, code")))
-            if path == "/api/reportmode":
-                ps = db.execute("SELECT report_on FROM program_settings WHERE id=1").fetchone()
-                return self._send(200, {"report_on": ps["report_on"] if ps else "deliverables"})
-            if path == "/api/errors/log":
-                me = self._user()
-                if not me: return self._send(401, {"error": "Not logged in"})
-                log_error(db, "error", "client", body.get("message", "")[:500], (body.get("stack", "") or "")[:1000] + " | " + (body.get("url", "") or ""), me["username"])
-                db.commit(); return self._send(200, {"ok": True})
-            if path == "/api/errors":
-                return self._send(200, rows(db.execute("SELECT * FROM error_log ORDER BY id DESC LIMIT 200")))
-            if path == "/api/agents/export":
-                agents = rows(db.execute("SELECT * FROM ai_agents WHERE enabled=1 ORDER BY position"))
-                payload = {"source": "The Hub ai_agents registry", "exported": date.today().isoformat(),
-                           "agents": [{"name": a["name"], "role": a["role"], "owner": a["owner"],
-                                       "system_prompt": f"You are '{a['name']}' in The Hub. Role: {a['role']}. Owner: {a['owner']}. Grounding — only use: {a['grounding']}. Accuracy gate >= {a['accuracy_gate']}%. If evidence is insufficient, say so instead of inventing.",
-                                       "accuracy_gate": a["accuracy_gate"]} for a in agents]}
-                return self._send(200, payload, "application/json")
-            if path == "/api/agents":
-                return self._send(200, rows(db.execute("SELECT * FROM ai_agents ORDER BY position")))
-            if path == "/api/taskapps":
-                return self._send(200, rows(db.execute("SELECT provider, enabled, list_id FROM task_integrations")))
-            if path.startswith("/api/share/"):
-                token = path.split("/")[-1]
-                sh = db.execute("SELECT * FROM shares WHERE token=?", (token,)).fetchone()
-                if not sh:
-                    return self._send(404, {"error": "share link not found"})
-                d = db.execute("SELECT * FROM deliverables WHERE id=?", (sh["deliverable_id"],)).fetchone()
-                db.execute("UPDATE shares SET views = views + 1 WHERE token=?", (token,))
-                db.commit()
-                return self._send(200, {"deliverable": dict(d), "views": sh["views"] + 1, "created": sh["created"]})
-            self._serve_static(path)
-        finally:
-            pass
+            return self._send(200, rows(db.execute("SELECT * FROM expenses WHERE owner=? ORDER BY date DESC", (me["username"],))))
+        if path == "/api/wbs":
+            return self._send(200, rows(db.execute("SELECT * FROM wbs ORDER BY project_id, code")))
+        if path == "/api/reportmode":
+            ps = db.execute("SELECT report_on FROM program_settings WHERE id=1").fetchone()
+            return self._send(200, {"report_on": ps["report_on"] if ps else "deliverables"})
+        if path == "/api/errors/log":
+            return self._send(405, {"error": "method not allowed"})
+        if path == "/api/errors":
+            return self._send(200, rows(db.execute("SELECT * FROM error_log ORDER BY id DESC LIMIT 200")))
+        if path == "/api/agents/export":
+            agents = rows(db.execute("SELECT * FROM ai_agents WHERE enabled=1 ORDER BY position"))
+            payload = {"source": "The Hub ai_agents registry", "exported": date.today().isoformat(),
+                       "agents": [{"name": a["name"], "role": a["role"], "owner": a["owner"],
+                                   "system_prompt": f"You are '{a['name']}' in The Hub. Role: {a['role']}. Owner: {a['owner']}. Grounding — only use: {a['grounding']}. Accuracy gate >= {a['accuracy_gate']}%. If evidence is insufficient, say so instead of inventing.",
+                                   "accuracy_gate": a["accuracy_gate"]} for a in agents]}
+            return self._send(200, payload, "application/json")
+        if path == "/api/agents":
+            return self._send(200, rows(db.execute("SELECT * FROM ai_agents ORDER BY position")))
+        if path == "/api/taskapps":
+            return self._send(200, rows(db.execute("SELECT provider, enabled, list_id FROM task_integrations")))
+        if path.startswith("/api/share/"):
+            token = path.split("/")[-1]
+            sh = db.execute("SELECT * FROM shares WHERE token=?", (token,)).fetchone()
+            if not sh:
+                return self._send(404, {"error": "share link not found"})
+            d = db.execute("SELECT * FROM deliverables WHERE id=?", (sh["deliverable_id"],)).fetchone()
+            db.execute("UPDATE shares SET views = views + 1 WHERE token=?", (token,))
+            db.commit()
+            return self._send(200, {"deliverable": dict(d), "views": sh["views"] + 1, "created": sh["created"]})
+        if path.startswith("/api/"):
+            return self._send(404, {"error": "not found"})
+        self._serve_static(path)
 
     def do_POST(self):
         path = urlparse(self.path).path
         db = get_db()
         try:
             body = self._json_body()
+            public = path in PUBLIC_POST_PATHS
+            me = self._user() if path.startswith("/api/") and not public else None
+            if path.startswith("/api/") and not public and not me:
+                return self._send(401, {"error": "Not logged in"})
+            if path.startswith("/api/timereport") and not _can_access_time(me):
+                return self._send(403, {"error": "Time reporting is not enabled for your user type"})
+            if path in ADMIN_POST_PATHS and me["role"] != "admin":
+                return self._send(403, {"error": "admin only"})
+            if me and path not in SELF_SERVICE_POST_PATHS and path not in ADMIN_POST_PATHS:
+                permissions = _perms(me)
+                if path.startswith("/api/timereport") or path in ("/api/settings/set", "/api/users/update"):
+                    pass
+                elif path.startswith("/api/expenses") and not permissions["can_expenses"] and me["role"] != "admin":
+                    return self._send(403, {"error": "Expenses are not enabled for your user type"})
+                elif not path.startswith("/api/timereports") and not permissions["can_edit_work"] and me["role"] != "admin":
+                    return self._send(403, {"error": "Read-only user type cannot modify records"})
             return self._do_post(path, body, db)
+        except PermissionError:
+            return self._send(403, {"error": "forbidden"})
+        except (ValueError, TypeError, json.JSONDecodeError) as e:
+            return self._send(400, {"error": str(e)})
+        except sqlite3.IntegrityError as e:
+            return self._send(409, {"error": str(e)})
         except Exception as e:
             log_error(db, "ERROR", "POST " + path, e, traceback.format_exc())
-            self._send(500, {"error": str(e)})
+            return self._send(500, {"error": "Internal server error"})
         finally:
             db.close()
 
     def _do_post(self, path, body, db):
-        try:
-            if path == "/api/gates/decision":
-                gid = body.get("gate_id")
-                outcome = body.get("outcome")
-                valid = {"passed", "passed_with_conditions", "failed", "held"}
-                if outcome not in valid:
-                    return self._send(400, {"error": "outcome must be one of passed, passed_with_conditions, failed, held"})
-                today = date.today().isoformat()
-                db.execute("UPDATE gates SET status=?, outcome=?, decided_date=? WHERE id=?", (outcome, body.get("note", outcome.replace("_", " ")), today, gid))
-                if outcome == "passed_with_conditions":
-                    for c in body.get("conditions", []):
-                        cid = f"COND-{db.execute('SELECT COUNT(*) c FROM conditions').fetchone()['c'] + 1:02d}"
-                        db.execute("INSERT INTO conditions VALUES (?,?,?,?,?,?,?,?)", (cid, gid, c["text"], c["owner"], c["due_date"], "open", today, None))
-                db.commit()
-                return self._send(200, {"ok": True, "gate_id": gid, "outcome": outcome})
-            if path == "/api/conditions/update":
-                db.execute("UPDATE conditions SET status=? WHERE id=?", (body.get("status", "open"), body.get("id")))
-                db.commit()
-                return self._send(200, {"ok": True})
-            if path == "/api/decisions/update":
-                db.execute("UPDATE decisions SET status=?, decision=?, decided_date=? WHERE id=?", (body.get("status", "open"), body.get("decision"), date.today().isoformat(), body.get("id")))
-                db.commit()
-                return self._send(200, {"ok": True})
-            if path == "/api/deliverables/assign":
-                db.execute("UPDATE deliverables SET responsible_user=?, project_id=? WHERE id=?",
-                           (body.get("responsible_user", ""), body.get("project_id", ""), body.get("id")))
-                db.commit()
-                return self._send(200, {"ok": True})
-            if path == "/api/deliverables/grade":
-                db.execute("UPDATE deliverables SET grade=? WHERE id=?", (body.get("grade", ""), body.get("id")))
-                db.commit()
-                return self._send(200, {"ok": True})
-            if path == "/api/gates/report/save":
-                gid = body.get("gate_id")
-                g = db.execute("SELECT id FROM gates WHERE id=?", (gid,)).fetchone()
-                if not g:
-                    return self._send(404, {"error": "gate not found"})
-                logo = body.get("logo", "")
-                if logo and not logo.startswith("data:image/"):
-                    return self._send(400, {"error": "logo must be a data:image/* URL"})
-                if len(logo) > 400000:
-                    return self._send(400, {"error": "logo too large (max ~300KB)"})
-                db.execute("INSERT INTO gate_reports (gate_id, logo, logo_name, front_title, front_description) VALUES (?,?,?,?,?) ON CONFLICT(gate_id) DO UPDATE SET logo=excluded.logo, logo_name=excluded.logo_name, front_title=excluded.front_title, front_description=excluded.front_description",
-                           (gid, logo, body.get("logo_name", ""), body.get("front_title", ""), body.get("front_description", "")))
-                db.commit()
-                return self._send(200, {"ok": True})
-            if path == "/api/sapphases/update":
-                db.execute("INSERT INTO project_sap_phases (project_id, phase, start_date, end_date) VALUES (?,?,?,?) ON CONFLICT(project_id, phase) DO UPDATE SET start_date=excluded.start_date, end_date=excluded.end_date",
-                           (body.get("project_id"), body.get("phase"), body.get("start_date"), body.get("end_date")))
-                db.commit()
-                return self._send(200, {"ok": True})
-            if path == "/api/org/move":
-                db.execute("INSERT INTO project_org (project_id, username, stream, role, x, y) VALUES (?,?,?,?,?,?) ON CONFLICT(project_id, username) DO UPDATE SET stream=excluded.stream, role=excluded.role, x=excluded.x, y=excluded.y",
-                           (body.get("project_id"), body.get("username"), body.get("stream", ""), body.get("role", "stream"), float(body.get("x", 0)), float(body.get("y", 0))))
-                db.commit()
-                return self._send(200, {"ok": True})
-            if path == "/api/org/pos":
-                db.execute("INSERT INTO project_org (project_id, username, stream, role, x, y) VALUES (?,?,?,?,?,?) ON CONFLICT(project_id, username) DO UPDATE SET x=excluded.x, y=excluded.y",
-                           (body.get("project_id"), body.get("username"), body.get("stream", ""), body.get("role", "stream"), float(body.get("x", 0)), float(body.get("y", 0))))
-                db.commit()
-                return self._send(200, {"ok": True})
-            if path == "/api/org/remove":
-                db.execute("DELETE FROM project_org WHERE project_id=? AND username=?", (body.get("project_id"), body.get("username")))
-                db.commit()
-                return self._send(200, {"ok": True})
-            if path == "/api/settings/set":
-                db.execute("INSERT INTO app_settings (key, value) VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", (body.get("key"), body.get("value", "")))
-                db.commit()
-                return self._send(200, {"ok": True})
-            if path == "/api/expenses/add":
-                eid = "EXP-" + uuid.uuid4().hex[:6].upper()
-                db.execute("INSERT INTO expenses VALUES (?,?,?,?,?,?,?,?)",
-                           (eid, body.get("owner"), body.get("date"), body.get("project_id", ""), body.get("category", "other"), float(body.get("amount", 0)), body.get("currency", "EUR"), body.get("description", "")))
-                db.commit()
-                return self._send(200, {"ok": True, "id": eid})
-            if path == "/api/expenses/delete":
-                db.execute("DELETE FROM expenses WHERE id=?", (body.get("id"),))
-                db.commit()
-                return self._send(200, {"ok": True})
-
-                return self._send(200, {"ok": True})
-            if path == "/api/programs/add":
-                pid = "PRG-" + uuid.uuid4().hex[:4].upper()
-                db.execute("INSERT INTO programs (id, name, status) VALUES (?,?,?)", (pid, body.get("name") or "New Program", "active"))
-                db.commit(); return self._send(200, {"ok": True, "id": pid})
-            if path == "/api/programs/update":
-                db.execute("UPDATE programs SET name=? WHERE id=?", (body.get("name"), body.get("id")))
-                db.commit(); return self._send(200, {"ok": True})
-            if path == "/api/programs/delete":
-                db.execute("UPDATE projects SET program_id='PRG-01' WHERE program_id=?", (body.get("id"),))
-                db.execute("DELETE FROM programs WHERE id=? AND id<>'PRG-01'", (body.get("id"),))
-                db.commit(); return self._send(200, {"ok": True})
-            if path == "/api/programs/assign":
-                db.execute("UPDATE projects SET program_id=? WHERE id=?", (body.get("program_id"), body.get("project_id")))
-                db.commit(); return self._send(200, {"ok": True})
-            if path == "/api/timereport/delete":
-                row = db.execute("SELECT owner, project_id, day, week, hours FROM time_entries WHERE id=?", (body.get("id"),)).fetchone()
-                if row:
-                    rep = db.execute("SELECT id FROM time_reports WHERE owner=? AND period_start<=? AND period_end>=? ORDER BY period_start DESC LIMIT 1", (row["owner"], row["day"] or row["week"], row["day"] or row["week"])).fetchone()
-                    if rep:
-                        log_history(db, rep["id"], "Hours updated", f"{row['project_id']} · {row['day'] or row['week']}", f"{row['hours']} h", "0 h", row["owner"])
-                        left = db.execute("SELECT COUNT(*) c FROM time_entries WHERE owner=? AND project_id=? AND id<>?", (row["owner"], row["project_id"], body.get("id"))).fetchone()["c"]
-                        if left == 0:
-                            log_history(db, rep["id"], "Project removed", "Project row", row["project_id"], "— none —", row["owner"])
-                db.execute("DELETE FROM time_entries WHERE id=?", (body.get("id"),))
-                db.commit()
-                return self._send(200, {"ok": True})
-            if path == "/api/timereport/weekstatus":
-                db.execute("INSERT INTO week_status (owner, week, status) VALUES (?,?,?) ON CONFLICT(owner, week) DO UPDATE SET status=excluded.status",
-                           (body.get("owner"), body.get("week"), body.get("status", "draft")))
-                db.commit()
-                return self._send(200, {"ok": True})
-            if path == "/api/wbs/add":
-                wid = f"WBS-{db.execute('SELECT COUNT(*) c FROM wbs').fetchone()['c'] + 1:03d}"
-                db.execute("INSERT INTO wbs VALUES (?,?,?,?,?,?,?)", (wid, body.get("project_id"), body.get("parent_id", ""), body.get("code", ""), body.get("name"), body.get("start_date", ""), body.get("end_date", "")))
-                db.commit()
-                return self._send(200, {"ok": True, "id": wid})
-            if path == "/api/wbs/update":
-                db.execute("UPDATE wbs SET project_id=?, parent_id=?, code=?, name=?, start_date=?, end_date=? WHERE id=?",
-                           (body.get("project_id"), body.get("parent_id", ""), body.get("code", ""), body.get("name"), body.get("start_date", ""), body.get("end_date", ""), body.get("id")))
-                db.commit()
-                return self._send(200, {"ok": True})
-            if path == "/api/reportmode":
-                mode = body.get("report_on", "deliverables")
-                if mode not in ("deliverables", "projects"):
-                    return self._send(400, {"error": "report_on must be deliverables or projects"})
-                db.execute("INSERT INTO program_settings (id, light, report_on) VALUES (1, 'green', ?) ON CONFLICT(id) DO UPDATE SET report_on=excluded.report_on", (mode,))
-                db.commit()
-                return self._send(200, {"ok": True, "report_on": mode})
-            if path == "/api/mistral/save":
-                db.execute("INSERT INTO mistral_config (id, api_key, model, base_url, enabled) VALUES (1,?,?,?,?) ON CONFLICT(id) DO UPDATE SET api_key=excluded.api_key, model=excluded.model, base_url=excluded.base_url, enabled=excluded.enabled",
-                           (body.get("api_key", ""), body.get("model", "mistral-large-latest"), body.get("base_url", "https://api.mistral.ai/v1"), 1 if body.get("enabled") else 0))
-                db.commit()
-                return self._send(200, {"ok": True})
-            if path == "/api/mistral/test":
-                cfg = db.execute("SELECT * FROM mistral_config WHERE id=1").fetchone()
-                cfg = db.execute("SELECT * FROM mistral_config WHERE id=1").fetchone()
-                dash = build_dashboard(db)
-                ctx = json.dumps({"dashboard": {k: dash[k] for k in ("today", "program_light", "counts", "attention") if k in dash}, "projects": len(dash.get("projects", []))}, ensure_ascii=False)
-                boundary = agent["boundary_not_do"] if "boundary_not_do" in agent.keys() else ""
-                pre = agent["preconditions"] if "preconditions" in agent.keys() else ""
-                system = (f"You are the '{agent['name']}' agent (Implex AI Fabric). Boundary (never do): {boundary}. Preconditions: {pre}. If evidence is insufficient, say so. Hub context: {ctx}")
-                if not cfg or not cfg["api_key"]:
-                    live = f"[hub-live-engine] {agent['name']} on live Hub data: {dash.get('counts', {})}. Boundary: {boundary or 'none'}. (Connect Mistral for full LLM answers.)"
-                    return self._send(200, {"agent": agent["name"], "engine": "hub-live-engine", "reply": live})
+        if path == "/api/gates/decision":
+            gid = body.get("gate_id")
+            outcome = body.get("outcome")
+            valid = {"passed", "passed_with_conditions", "failed", "held"}
+            if outcome not in valid:
+                return self._send(400, {"error": "outcome must be one of passed, passed_with_conditions, failed, held"})
+            today = date.today().isoformat()
+            db.execute("UPDATE gates SET status=?, outcome=?, decided_date=? WHERE id=?", (outcome, body.get("note", outcome.replace("_", " ")), today, gid))
+            if outcome == "passed_with_conditions":
+                for c in body.get("conditions", []):
+                    cid = f"COND-{db.execute('SELECT COUNT(*) c FROM conditions').fetchone()['c'] + 1:02d}"
+                    db.execute("INSERT INTO conditions VALUES (?,?,?,?,?,?,?,?)", (cid, gid, c["text"], c["owner"], c["due_date"], "open", today, None))
+            db.commit()
+            return self._send(200, {"ok": True, "gate_id": gid, "outcome": outcome})
+        if path == "/api/conditions/update":
+            db.execute("UPDATE conditions SET status=? WHERE id=?", (body.get("status", "open"), body.get("id")))
+            db.commit()
+            return self._send(200, {"ok": True})
+        if path == "/api/decisions/update":
+            db.execute("UPDATE decisions SET status=?, decision=?, decided_date=? WHERE id=?", (body.get("status", "open"), body.get("decision"), date.today().isoformat(), body.get("id")))
+            db.commit()
+            return self._send(200, {"ok": True})
+        if path == "/api/deliverables/assign":
+            db.execute("UPDATE deliverables SET responsible_user=?, project_id=? WHERE id=?",
+                       (body.get("responsible_user", ""), body.get("project_id", ""), body.get("id")))
+            db.commit()
+            return self._send(200, {"ok": True})
+        if path == "/api/deliverables/grade":
+            db.execute("UPDATE deliverables SET grade=? WHERE id=?", (body.get("grade", ""), body.get("id")))
+            db.commit()
+            return self._send(200, {"ok": True})
+        if path == "/api/gates/report/save":
+            gid = body.get("gate_id")
+            g = db.execute("SELECT id FROM gates WHERE id=?", (gid,)).fetchone()
+            if not g:
+                return self._send(404, {"error": "gate not found"})
+            logo = body.get("logo", "")
+            if logo and not logo.startswith("data:image/"):
+                return self._send(400, {"error": "logo must be a data:image/* URL"})
+            if len(logo) > 400000:
+                return self._send(400, {"error": "logo too large (max ~300KB)"})
+            db.execute("INSERT INTO gate_reports (gate_id, logo, logo_name, front_title, front_description) VALUES (?,?,?,?,?) ON CONFLICT(gate_id) DO UPDATE SET logo=excluded.logo, logo_name=excluded.logo_name, front_title=excluded.front_title, front_description=excluded.front_description",
+                       (gid, logo, body.get("logo_name", ""), body.get("front_title", ""), body.get("front_description", "")))
+            db.commit()
+            return self._send(200, {"ok": True})
+        if path == "/api/sapphases/update":
+            db.execute("INSERT INTO project_sap_phases (project_id, phase, start_date, end_date) VALUES (?,?,?,?) ON CONFLICT(project_id, phase) DO UPDATE SET start_date=excluded.start_date, end_date=excluded.end_date",
+                       (body.get("project_id"), body.get("phase"), body.get("start_date"), body.get("end_date")))
+            db.commit()
+            return self._send(200, {"ok": True})
+        if path == "/api/org/move":
+            db.execute("INSERT INTO project_org (project_id, username, stream, role, x, y) VALUES (?,?,?,?,?,?) ON CONFLICT(project_id, username) DO UPDATE SET stream=excluded.stream, role=excluded.role, x=excluded.x, y=excluded.y",
+                       (body.get("project_id"), body.get("username"), body.get("stream", ""), body.get("role", "stream"), float(body.get("x", 0)), float(body.get("y", 0))))
+            db.commit()
+            return self._send(200, {"ok": True})
+        if path == "/api/org/pos":
+            db.execute("INSERT INTO project_org (project_id, username, stream, role, x, y) VALUES (?,?,?,?,?,?) ON CONFLICT(project_id, username) DO UPDATE SET x=excluded.x, y=excluded.y",
+                       (body.get("project_id"), body.get("username"), body.get("stream", ""), body.get("role", "stream"), float(body.get("x", 0)), float(body.get("y", 0))))
+            db.commit()
+            return self._send(200, {"ok": True})
+        if path == "/api/org/remove":
+            db.execute("DELETE FROM project_org WHERE project_id=? AND username=?", (body.get("project_id"), body.get("username")))
+            db.commit()
+            return self._send(200, {"ok": True})
+        if path == "/api/settings/set":
+            me = self._user()
+            key = str(body.get("key") or "")
+            if not re.match(r"^[a-z][a-z0-9_]{0,79}$", key):
+                return self._send(400, {"error": "invalid setting key"})
+            sensitive = any(token in key for token in ("password", "token", "api_key", "secret")) or key.startswith("smtp_")
+            billing = key.startswith("billing_") or key == "allow_shared_projects"
+            allowed = me["role"] == "admin" or (billing and _perms(me)["can_manage_contracts"])
+            if not allowed or (sensitive and me["role"] != "admin"):
+                return self._send(403, {"error": "admin only"})
+            value = body.get("value", "")
+            if not isinstance(value, (str, int, float, bool)):
+                return self._send(400, {"error": "setting value must be scalar"})
+            if sensitive and str(value) in ("••••••••", "•••"):
+                return self._send(400, {"error": "masked secret placeholder cannot be saved"})
+            db.execute("INSERT INTO app_settings (key, value) VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", (key, str(value)))
+            db.commit()
+            return self._send(200, {"ok": True})
+        if path == "/api/expenses/add":
+            me = self._user()
+            owner = body.get("owner") or me["username"]
+            if owner != me["username"] and me["role"] != "admin":
+                return self._send(403, {"error": "forbidden"})
+            amount = float(body.get("amount", 0))
+            if amount < 0:
+                return self._send(400, {"error": "amount cannot be negative"})
+            day = date.fromisoformat(body.get("date"))
+            eid = "EXP-" + uuid.uuid4().hex[:6].upper()
+            db.execute("INSERT INTO expenses VALUES (?,?,?,?,?,?,?,?)",
+                       (eid, owner, day.isoformat(), body.get("project_id", ""), body.get("category", "other"), amount, body.get("currency", "EUR"), body.get("description", "")))
+            db.commit()
+            return self._send(200, {"ok": True, "id": eid})
+        if path == "/api/expenses/delete":
+            me = self._user()
+            expense = db.execute("SELECT owner FROM expenses WHERE id=?", (body.get("id"),)).fetchone()
+            if not expense:
+                return self._send(404, {"error": "expense not found"})
+            if expense["owner"] != me["username"] and me["role"] != "admin":
+                return self._send(403, {"error": "forbidden"})
+            db.execute("DELETE FROM expenses WHERE id=?", (body.get("id"),))
+            db.commit()
+            return self._send(200, {"ok": True})
+        if path == "/api/programs/add":
+            me = self._user()
+            if not _can_manage_programs(me):
+                return self._send(403, {"error": "Program management not enabled for your user type"})
+            name = (body.get("name") or "").strip()
+            if not name:
+                return self._send(400, {"error": "name required"})
+            pid = body.get("id") or "PRG-" + uuid.uuid4().hex[:6].upper()
+            if db.execute("SELECT 1 FROM programs WHERE id=?", (pid,)).fetchone():
+                return self._send(409, {"error": "program already exists"})
+            cols = [c for c in ("name","code","description","owner","status","customer","customer_id","program_type","color","sort_order") if c in [r[1] for r in db.execute("PRAGMA table_info(programs)")]]
+            vals = [body.get(c, "active" if c == "status" else "") for c in cols]
+            db.execute(f"INSERT INTO programs (id, {', '.join(cols)}) VALUES (?, {', '.join('?' * len(cols))})", [pid] + vals)
+            db.commit()
+            return self._send(200, {"ok": True, "id": pid})
+        if path == "/api/programs/update":
+            me = self._user()
+            if not _can_manage_programs(me):
+                return self._send(403, {"error": "Program management not enabled for your user type"})
+            pid = body.get("id")
+            if not db.execute("SELECT 1 FROM programs WHERE id=?", (pid,)).fetchone():
+                return self._send(404, {"error": "program not found"})
+            if body.get("name") is not None and not str(body["name"]).strip():
+                return self._send(400, {"error": "name required"})
+            cols = [c for c in ("name","code","description","owner","status","customer","customer_id","program_type","color","sort_order") if c in [r[1] for r in db.execute("PRAGMA table_info(programs)")] and body.get(c) is not None]
+            if cols:
+                db.execute(f"UPDATE programs SET {', '.join(c+'=?' for c in cols)} WHERE id=?", [body.get(c) for c in cols] + [pid])
+            db.commit()
+            return self._send(200, {"ok": True})
+        if path == "/api/programs/delete":
+            me = self._user()
+            if not _can_manage_programs(me):
+                return self._send(403, {"error": "Program management not enabled for your user type"})
+            db.execute("UPDATE projects SET program_id='PRG-01' WHERE program_id=?", (body.get("id"),))
+            db.execute("DELETE FROM programs WHERE id=? AND id<>'PRG-01'", (body.get("id"),))
+            db.commit(); return self._send(200, {"ok": True})
+        if path == "/api/programs/assign":
+            me = self._user()
+            if not _can_manage_programs(me):
+                return self._send(403, {"error": "Program management not enabled for your user type"})
+            db.execute("UPDATE projects SET program_id=? WHERE id=?", (body.get("program_id"), body.get("project_id")))
+            db.commit(); return self._send(200, {"ok": True})
+        if path == "/api/timereport/set-cell":
+            me = self._user()
+            if not _perms(me)["can_time_report"] and me["role"] != "admin":
+                return self._send(403, {"error": "Time reporting is not enabled for your user type"})
+            report = db.execute("SELECT * FROM time_reports WHERE id=?", (body.get("time_report_id"),)).fetchone()
+            if not report:
+                return self._send(404, {"error": "time report not found"})
+            owner = report["owner"]
+            if body.get("owner") and body.get("owner") != owner:
+                return self._send(400, {"error": "owner must match the time report owner"})
+            if owner != me["username"] and me["role"] != "admin":
+                return self._send(403, {"error": "forbidden"})
+            if report["status"] != "draft":
+                return self._send(409, {"error": "time report is locked"})
+            project_id = body.get("project_id") or ""
+            if project_id and not db.execute("SELECT 1 FROM projects WHERE id=?", (project_id,)).fetchone():
+                return self._send(400, {"error": "unknown project_id"})
+            try:
+                day = date.fromisoformat(body.get("day"))
+                hours = float(body.get("hours", 0))
+            except (TypeError, ValueError):
+                return self._send(400, {"error": "valid day and hours required"})
+            if not report["period_start"] <= day.isoformat() <= report["period_end"]:
+                return self._send(400, {"error": "day is outside the time report period"})
+            if not 0 <= hours <= 24:
+                return self._send(400, {"error": "hours must be between 0 and 24"})
+            previous = db.execute("SELECT rate_type, task_label FROM time_entries WHERE time_report_id=? AND project_id=? AND day=? ORDER BY id LIMIT 1", (report["id"], project_id, day.isoformat())).fetchone()
+            rate_type = body.get("rate_type") or (previous["rate_type"] if previous else "standard")
+            if rate_type not in ("standard", "overtime", "standby", "travel"):
+                return self._send(400, {"error": "invalid rate_type"})
+            db.execute("DELETE FROM time_entries WHERE time_report_id=? AND project_id=? AND day=?", (report["id"], project_id, day.isoformat()))
+            entry_id = None
+            if hours > 0:
+                entry_id = "TE-" + uuid.uuid4().hex[:8].upper()
+                week = (day - timedelta(days=day.weekday())).isoformat()
+                db.execute("INSERT INTO time_entries (id, deliverable_id, owner, hours, week, project_id, day, note, time_report_id, rate_type, task_label) VALUES (?,?,?,?,?,?,?,?,?,?,?)", (entry_id, None, owner, hours, week, project_id, day.isoformat(), body.get("note", ""), report["id"], rate_type, body.get("task_label", previous["task_label"] if previous else "")))
+            log_history(db, report["id"], "Hours updated", f"{project_id or '?'} · {day.isoformat()}", "previous cell", f"{hours} h", owner)
+            db.commit()
+            return self._send(200, {"ok": True, "id": entry_id, "hours": hours})
+        if path == "/api/timereport/delete":
+            me = self._user()
+            row = db.execute("SELECT owner, project_id, day, week, hours, time_report_id FROM time_entries WHERE id=?", (body.get("id"),)).fetchone()
+            if not row:
+                return self._send(404, {"error": "time entry not found"})
+            if row["owner"] != me["username"] and me["role"] != "admin":
+                return self._send(403, {"error": "forbidden"})
+            rep = None
+            if row["time_report_id"]:
+                rep = db.execute("SELECT id, status FROM time_reports WHERE id=?", (row["time_report_id"],)).fetchone()
+            else:
+                rep = db.execute("SELECT id, status FROM time_reports WHERE owner=? AND period_start<=? AND period_end>=? ORDER BY period_start DESC LIMIT 1", (row["owner"], row["day"] or row["week"], row["day"] or row["week"])).fetchone()
+            if rep and rep["status"] != "draft" and me["role"] != "admin":
+                return self._send(409, {"error": "time report is locked"})
+            if rep:
+                log_history(db, rep["id"], "Hours updated", f"{row['project_id']} · {row['day'] or row['week']}", f"{row['hours']} h", "0 h", row["owner"])
+                left = db.execute("SELECT COUNT(*) c FROM time_entries WHERE time_report_id=? AND project_id=? AND id<>?", (rep["id"], row["project_id"], body.get("id"))).fetchone()["c"]
+                if left == 0:
+                    log_history(db, rep["id"], "Project removed", "Project row", row["project_id"], "— none —", row["owner"])
+            db.execute("DELETE FROM time_entries WHERE id=?", (body.get("id"),))
+            db.commit()
+            return self._send(200, {"ok": True})
+        if path == "/api/timereport/weekstatus":
+            me = self._user()
+            owner = body.get("owner") or me["username"]
+            if owner != me["username"] and me["role"] != "admin":
+                return self._send(403, {"error": "forbidden"})
+            status = body.get("status", "draft")
+            if status not in ("draft", "submitted", "approved"):
+                return self._send(400, {"error": "invalid status"})
+            if status == "approved" and not _perms(me)["can_approve_time"] and me["role"] != "admin":
+                return self._send(403, {"error": "Time approval is not enabled for your user type"})
+            db.execute("INSERT INTO week_status (owner, week, status) VALUES (?,?,?) ON CONFLICT(owner, week) DO UPDATE SET status=excluded.status",
+                       (owner, body.get("week"), status))
+            db.commit()
+            return self._send(200, {"ok": True})
+        if path == "/api/wbs/add":
+            wid = f"WBS-{db.execute('SELECT COUNT(*) c FROM wbs').fetchone()['c'] + 1:03d}"
+            db.execute("INSERT INTO wbs VALUES (?,?,?,?,?,?,?)", (wid, body.get("project_id"), body.get("parent_id", ""), body.get("code", ""), body.get("name"), body.get("start_date", ""), body.get("end_date", "")))
+            db.commit()
+            return self._send(200, {"ok": True, "id": wid})
+        if path == "/api/wbs/update":
+            db.execute("UPDATE wbs SET project_id=?, parent_id=?, code=?, name=?, start_date=?, end_date=? WHERE id=?",
+                       (body.get("project_id"), body.get("parent_id", ""), body.get("code", ""), body.get("name"), body.get("start_date", ""), body.get("end_date", ""), body.get("id")))
+            db.commit()
+            return self._send(200, {"ok": True})
+        if path == "/api/reportmode":
+            mode = body.get("report_on", "deliverables")
+            if mode not in ("deliverables", "projects"):
+                return self._send(400, {"error": "report_on must be deliverables or projects"})
+            db.execute("INSERT INTO program_settings (id, light, report_on) VALUES (1, 'green', ?) ON CONFLICT(id) DO UPDATE SET report_on=excluded.report_on", (mode,))
+            db.commit()
+            return self._send(200, {"ok": True, "report_on": mode})
+        if path == "/api/mistral/save":
+            current = db.execute("SELECT api_key FROM mistral_config WHERE id=1").fetchone()
+            api_key = body.get("api_key", "")
+            if api_key.startswith("•••") and current:
+                api_key = current["api_key"]
+            base_url = body.get("base_url", "https://api.mistral.ai/v1")
+            if not base_url.startswith("https://"):
+                return self._send(400, {"error": "base_url must use https"})
+            db.execute("INSERT INTO mistral_config (id, api_key, model, base_url, enabled) VALUES (1,?,?,?,?) ON CONFLICT(id) DO UPDATE SET api_key=excluded.api_key, model=excluded.model, base_url=excluded.base_url, enabled=excluded.enabled",
+                       (api_key, body.get("model", "mistral-large-latest"), base_url, 1 if body.get("enabled") else 0))
+            db.commit()
+            return self._send(200, {"ok": True})
+        if path == "/api/mistral/test":
+            cfg = db.execute("SELECT * FROM mistral_config WHERE id=1").fetchone()
+            if not cfg or not cfg["api_key"]:
+                return self._send(400, {"error": "Mistral API key is not configured"})
+            try:
+                reply = _mistral_chat(cfg["api_key"], cfg["base_url"], cfg["model"], "You are a connectivity test. Reply exactly: OK", "ping")
+            except urllib.error.HTTPError as e:
+                return self._send(502, {"error": f"Mistral API returned HTTP {e.code}"})
+            except Exception as e:
+                log_error(db, "ERROR", "mistral/test", e, traceback.format_exc())
+                return self._send(502, {"error": "Mistral connectivity test failed"})
+            return self._send(200, {"ok": True, "model": cfg["model"], "reply": reply[:300]})
+        if path == "/api/agents/run":
+            name = body.get("name")
+            prompt = body.get("prompt", "Summarize the current program status from the Hub.")
+            agent = db.execute("SELECT * FROM ai_agents WHERE name=?", (name,)).fetchone()
+            if not agent:
+                return self._send(404, {"error": "unknown agent"})
+            if not agent["enabled"]:
+                return self._send(400, {"error": "agent is disabled in settings"})
+            cfg = db.execute("SELECT * FROM mistral_config WHERE id=1").fetchone()
+            dash = build_dashboard(db)
+            ctx = json.dumps({"dashboard": {k: dash[k] for k in ("today", "program_light", "counts", "attention") if k in dash}, "projects": len(dash.get("projects", []))}, ensure_ascii=False)
+            boundary = agent["boundary_not_do"] if "boundary_not_do" in agent.keys() else ""
+            pre = agent["preconditions"] if "preconditions" in agent.keys() else ""
+            system = (f"You are the '{agent['name']}' agent (Implex AI Fabric). Boundary (never do): {boundary}. Preconditions: {pre}. If evidence is insufficient, say so. Hub context: {ctx}")
+            if not cfg or not cfg["api_key"]:
+                n = agent["name"]
+                if n == "Register Hygiene Auditor":
+                    bad = rows(db.execute("SELECT id, title, owner, due_date, evidence_ref FROM deliverables WHERE owner IN ('','team','tbc','unassigned') OR due_date='' OR (state IN ('completed','accepted','approved','verified') AND (evidence_ref IS NULL OR evidence_ref='')) LIMIT 20"))
+                    live = f"[hub-live-engine] Register Hygiene Auditor: {len(bad)} finding(s): " + "; ".join(f"{b['id']} ({b['title']})" for b in bad[:8])
+                elif n == "Criteria & Evidence Checker":
+                    unv = rows(db.execute("SELECT id, title FROM deliverables WHERE state IN ('completed','accepted','approved','verified') AND (evidence_ref IS NULL OR evidence_ref='')"))
+                    live = f"[hub-live-engine] Criteria & Evidence Checker: {len(unv)} Unverified completions: " + ", ".join(u["id"] for u in unv[:10])
+                elif n == "Slippage Trend Analyst":
+                    today_s = date.today().isoformat()
+                    slipped = rows(db.execute("SELECT id, title, due_date FROM deliverables WHERE state NOT IN ('completed','accepted','approved','verified') AND due_date < ?", (today_s,)))
+                    crit = rows(db.execute("SELECT id, title FROM raid WHERE status NOT IN ('closed','mitigated','resolved') AND severity IN ('very_high','critical')"))
+                    live = f"[hub-live-engine] Slippage Trend Analyst: {len(slipped)} overdue (" + ", ".join(s['id'] for s in slipped[:8]) + f"), {len(crit)} critical open risks."
+                elif n in ("Structural Rating Engine", "Gate Pack Assembler"):
+                    g = db.execute("SELECT * FROM gates WHERE status IN ('upcoming','in_progress') ORDER BY scheduled_date LIMIT 1").fetchone()
+                    rd = gate_readiness(db, g["id"]) if g else None
+                    open_dec = db.execute("SELECT COUNT(*) c FROM decisions WHERE status IN ('open','escalated')").fetchone()["c"]
+                    open_raid = db.execute("SELECT COUNT(*) c FROM raid WHERE status NOT IN ('closed','mitigated','resolved')").fetchone()["c"]
+                    live = f"[hub-live-engine] {n}: gate {g['id'] if g else 'none'} readiness {rd['score'] if rd else 'n/a'}% ({rd['band'] if rd else ''}); open decisions {open_dec}, open RAID {open_raid}."
+                elif n == "Program Pulse":
+                    ragmap = {"green": "ON TRACK", "amber": "AT RISK", "red": "DELAYED"}
+                    live = f"[hub-live-engine] Program Pulse: program {dash.get('program_light','?')} -> {ragmap.get(dash.get('program_light','green'),'ON TRACK')}; {len(dash.get('projects', []))} projects; blockers: " + "; ".join(dash.get("attention", [])[:3])
+                else:
+                    live = f"[hub-live-engine] {n} on live Hub data: {dash.get('counts', {})}. Boundary: {boundary or 'none'}. (Connect Mistral for full LLM answers.)"
+                return self._send(200, {"ok": True, "agent": name, "engine": "hub-live-engine", "reply": live})
+            try:
+                reply = _mistral_chat(cfg["api_key"], cfg["base_url"], cfg["model"], system, prompt)
+            except Exception as e:
+                log_error(db, "ERROR", "agents/run", e, traceback.format_exc())
+                return self._send(502, {"error": str(e)})
+            return self._send(200, {"ok": True, "agent": name, "model": cfg["model"], "reply": reply})
+        if path == "/api/chat":
+            msg = (body.get("message") or "").strip()
+            user = (body.get("user") or "").strip()
+            if not msg:
+                return self._send(400, {"error": "empty message"})
+            dash = build_dashboard(db)
+            gates = rows(db.execute("SELECT id, name, status, scheduled_date FROM gates ORDER BY scheduled_date"))
+            mrf = {g["id"]: mrf_compute(db, g["id"]) for g in db.execute("SELECT id FROM gates")}
+            dels = rows(db.execute("SELECT id, title, owner, gate_id, state, due_date, dtype, priority, project_id FROM deliverables ORDER BY due_date"))
+            raid = rows(db.execute("SELECT id, type, title, severity, status, owner FROM raid ORDER BY raised_date DESC"))
+            decs = rows(db.execute("SELECT id, title, status, owner, needed_by FROM decisions WHERE status IN ('open','escalated')"))
+            projects = rows(db.execute("SELECT id, name, project_type, sap_phase, start_date, end_date, status, light FROM projects ORDER BY start_date"))
+            mine_dels = [d for d in dels if user and user.lower() in d["owner"].lower()]
+            mine_risks = [r for r in raid if user and user.lower() in r["owner"].lower()]
+            ctx = {"today": dash["today"], "program_light": dash["program_light"], "counts": dash["counts"],
+                   "attention": dash["attention"], "next_gate": dash["next_gate"],
+                   "gates": gates, "mrf_scores": {k: {"score": v["score"], "band": v["band"], "outcome": v["outcome"]} for k, v in mrf.items()},
+                   "projects": projects, "deliverables": dels, "raid": raid, "open_decisions": decs,
+                   "my_deliverables": mine_dels, "my_risks": mine_risks, "asked_by": user}
+            cfg = db.execute("SELECT * FROM mistral_config WHERE id=1").fetchone()
+            if cfg and cfg["api_key"]:
+                system = ("You are the assistant inside The Hub, a program control center. Answer questions about milestones/gates, "
+                          "deliverables, risks, decisions, projects and time reporting using ONLY the Hub context JSON provided. "
+                          "Be concise, cite ids (DEL-, M-, RAID-, DEC-). If asked 'my' items, use my_deliverables/my_risks. If data is missing, say so. Hub context: " + json.dumps(ctx, ensure_ascii=False)[:6000])
                 try:
-                    reply = _mistral_chat(cfg["api_key"], cfg["base_url"], cfg["model"], "You are a connectivity test. Reply exactly: OK", "ping")
-                except urllib.error.HTTPError as e:
-                    return self._send(502, {"error": f"Mistral API {e.code}: {e.read().decode()[:200]}"})
+                    reply = _mistral_chat(cfg["api_key"], cfg["base_url"], cfg["model"], system, msg)
+                    return self._send(200, {"ok": True, "reply": reply, "via": cfg["model"]})
                 except Exception as e:
-                    log_error(db, "ERROR", "mistral/test", e, traceback.format_exc())
-                    return self._send(502, {"error": str(e)})
-                return self._send(200, {"ok": True, "model": cfg["model"], "reply": reply[:300]})
-            if path == "/api/agents/run":
-                name = body.get("name")
-                prompt = body.get("prompt", "Summarize the current program status from the Hub.")
-                agent = db.execute("SELECT * FROM ai_agents WHERE name=?", (name,)).fetchone()
-                if not agent:
-                    return self._send(404, {"error": "unknown agent"})
-                if not agent["enabled"]:
-                    return self._send(400, {"error": "agent is disabled in settings"})
-                cfg = db.execute("SELECT * FROM mistral_config WHERE id=1").fetchone()
-                dash = build_dashboard(db)
-                ctx = json.dumps({"dashboard": {k: dash[k] for k in ("today", "program_light", "counts", "attention") if k in dash}, "projects": len(dash.get("projects", []))}, ensure_ascii=False)
-                boundary = agent["boundary_not_do"] if "boundary_not_do" in agent.keys() else ""
-                pre = agent["preconditions"] if "preconditions" in agent.keys() else ""
-                system = (f"You are the '{agent['name']}' agent (Implex AI Fabric). Boundary (never do): {boundary}. Preconditions: {pre}. If evidence is insufficient, say so. Hub context: {ctx}")
-                if not cfg or not cfg["api_key"]:
-                    n = agent["name"]
-                    if n == "Register Hygiene Auditor":
-                        bad = rows(db.execute("SELECT id, title, owner, due_date, evidence_ref FROM deliverables WHERE owner IN ('','team','tbc','unassigned') OR due_date='' OR (state IN ('completed','accepted','approved','verified') AND (evidence_ref IS NULL OR evidence_ref='')) LIMIT 20"))
-                        live = f"[hub-live-engine] Register Hygiene Auditor: {len(bad)} finding(s): " + "; ".join(f"{b['id']} ({b['title']})" for b in bad[:8])
-                    elif n == "Criteria & Evidence Checker":
-                        unv = rows(db.execute("SELECT id, title FROM deliverables WHERE state IN ('completed','accepted','approved','verified') AND (evidence_ref IS NULL OR evidence_ref='')"))
-                        live = f"[hub-live-engine] Criteria & Evidence Checker: {len(unv)} Unverified completions: " + ", ".join(u["id"] for u in unv[:10])
-                    elif n == "Slippage Trend Analyst":
-                        today_s = date.today().isoformat()
-                        slipped = rows(db.execute("SELECT id, title, due_date FROM deliverables WHERE state NOT IN ('completed','accepted','approved','verified') AND due_date < ?", (today_s,)))
-                        crit = rows(db.execute("SELECT id, title FROM raid WHERE status NOT IN ('closed','mitigated','resolved') AND severity IN ('very_high','critical')"))
-                        live = f"[hub-live-engine] Slippage Trend Analyst: {len(slipped)} overdue (" + ", ".join(s['id'] for s in slipped[:8]) + f"), {len(crit)} critical open risks."
-                    elif n in ("Structural Rating Engine", "Gate Pack Assembler"):
-                        g = db.execute("SELECT * FROM gates WHERE status IN ('upcoming','in_progress') ORDER BY scheduled_date LIMIT 1").fetchone()
-                        rd = gate_readiness(db, g["id"]) if g else None
-                        open_dec = db.execute("SELECT COUNT(*) c FROM decisions WHERE status IN ('open','escalated')").fetchone()["c"]
-                        open_raid = db.execute("SELECT COUNT(*) c FROM raid WHERE status NOT IN ('closed','mitigated','resolved')").fetchone()["c"]
-                        live = f"[hub-live-engine] {n}: gate {g['id'] if g else 'none'} readiness {rd['score'] if rd else 'n/a'}% ({rd['band'] if rd else ''}); open decisions {open_dec}, open RAID {open_raid}."
-                    elif n == "Program Pulse":
-                        ragmap = {"green": "ON TRACK", "amber": "AT RISK", "red": "DELAYED"}
-                        live = f"[hub-live-engine] Program Pulse: program {dash.get('program_light','?')} -> {ragmap.get(dash.get('program_light','green'),'ON TRACK')}; {len(dash.get('projects', []))} projects; blockers: " + "; ".join(dash.get("attention", [])[:3])
-                    else:
-                        live = f"[hub-live-engine] {n} on live Hub data: {dash.get('counts', {})}. Boundary: {boundary or 'none'}. (Connect Mistral for full LLM answers.)"
-                    return self._send(200, {"ok": True, "agent": name, "engine": "hub-live-engine", "reply": live})
-                try:
-                    reply = _mistral_chat(cfg["api_key"], cfg["base_url"], cfg["model"], system, prompt)
-                except Exception as e:
-                    log_error(db, "ERROR", "agents/run", e, traceback.format_exc())
-                    return self._send(502, {"error": str(e)})
-                return self._send(200, {"ok": True, "agent": name, "model": cfg["model"], "reply": reply})
-            if path == "/api/chat":
-                msg = (body.get("message") or "").strip()
-                user = (body.get("user") or "").strip()
-                if not msg:
-                    return self._send(400, {"error": "empty message"})
-                dash = build_dashboard(db)
-                gates = rows(db.execute("SELECT id, name, status, scheduled_date FROM gates ORDER BY scheduled_date"))
-                mrf = {g["id"]: mrf_compute(db, g["id"]) for g in db.execute("SELECT id FROM gates")}
-                dels = rows(db.execute("SELECT id, title, owner, gate_id, state, due_date, dtype, priority, project_id FROM deliverables ORDER BY due_date"))
-                raid = rows(db.execute("SELECT id, type, title, severity, status, owner FROM raid ORDER BY raised_date DESC"))
-                decs = rows(db.execute("SELECT id, title, status, owner, needed_by FROM decisions WHERE status IN ('open','escalated')"))
-                projects = rows(db.execute("SELECT id, name, project_type, sap_phase, start_date, end_date, status, light FROM projects ORDER BY start_date"))
-                mine_dels = [d for d in dels if user and user.lower() in d["owner"].lower()]
-                mine_risks = [r for r in raid if user and user.lower() in r["owner"].lower()]
-                ctx = {"today": dash["today"], "program_light": dash["program_light"], "counts": dash["counts"],
-                       "attention": dash["attention"], "next_gate": dash["next_gate"],
-                       "gates": gates, "mrf_scores": {k: {"score": v["score"], "band": v["band"], "outcome": v["outcome"]} for k, v in mrf.items()},
-                       "projects": projects, "deliverables": dels, "raid": raid, "open_decisions": decs,
-                       "my_deliverables": mine_dels, "my_risks": mine_risks, "asked_by": user}
-                cfg = db.execute("SELECT * FROM mistral_config WHERE id=1").fetchone()
-                if cfg and cfg["api_key"]:
-                    system = ("You are the assistant inside The Hub, a program control center. Answer questions about milestones/gates, "
-                              "deliverables, risks, decisions, projects and time reporting using ONLY the Hub context JSON provided. "
-                              "Be concise, cite ids (DEL-, M-, RAID-, DEC-). If asked 'my' items, use my_deliverables/my_risks. If data is missing, say so. Hub context: " + json.dumps(ctx, ensure_ascii=False)[:6000])
-                    try:
-                        reply = _mistral_chat(cfg["api_key"], cfg["base_url"], cfg["model"], system, msg)
-                        return self._send(200, {"ok": True, "reply": reply, "via": cfg["model"]})
-                    except Exception as e:
-                        log_error(db, "ERROR", "chat", e, traceback.format_exc())
-                        return self._send(200, {"ok": True, "reply": local_chat_answer(ctx, msg), "via": "local-fallback (Mistral error: %s)" % str(e)[:80]})
-                return self._send(200, {"ok": True, "reply": local_chat_answer(ctx, msg), "via": "local (connect Mistral in ☰ → Mistral for AI answers)"})
-            if path == "/api/gates/delete":
-                gid = body.get("id")
-                g = db.execute("SELECT id FROM gates WHERE id=?", (gid,)).fetchone()
-                if not g:
-                    return self._send(404, {"error": "gate not found"})
-                db.execute("DELETE FROM conditions WHERE gate_id=?", (gid,))
-                db.execute("DELETE FROM mrf_evidence WHERE gate_id=?", (gid,))
-                db.execute("DELETE FROM gate_reports WHERE gate_id=?", (gid,))
-                dels = rows(db.execute("SELECT id FROM deliverables WHERE gate_id=?", (gid,)))
-                for d in dels:
-                    db.execute("DELETE FROM evidence WHERE deliverable_id=?", (d["id"],))
-                    db.execute("DELETE FROM shares WHERE deliverable_id=?", (d["id"],))
-                    db.execute("DELETE FROM time_entries WHERE deliverable_id=?", (d["id"],))
-                db.execute("DELETE FROM deliverables WHERE gate_id=?", (gid,))
-                db.execute("DELETE FROM gates WHERE id=?", (gid,))
-                db.commit()
-                return self._send(200, {"ok": True, "id": gid, "deliverables_deleted": len(dels)})
-            if path == "/api/deliverables/delete":
-                did = body.get("id")
-                d = db.execute("SELECT id FROM deliverables WHERE id=?", (did,)).fetchone()
-                if not d:
-                    return self._send(404, {"error": "deliverable not found"})
-                db.execute("DELETE FROM evidence WHERE deliverable_id=?", (did,))
-                db.execute("DELETE FROM shares WHERE deliverable_id=?", (did,))
-                db.execute("DELETE FROM time_entries WHERE deliverable_id=?", (did,))
-                db.execute("DELETE FROM deliverables WHERE id=?", (did,))
-                db.commit()
-                return self._send(200, {"ok": True, "id": did})
-            if path == "/api/errors/log":
-                log_error(db, body.get("level", "ERROR"), body.get("source", "client"), body.get("message", ""), body.get("detail", ""), body.get("device") or (self.headers.get("User-Agent") or "")[:200])
-                return self._send(200, {"ok": True})
-            if path == "/api/errors/sync":
-                token = body.get("token", "")
-                if not token:
-                    return self._send(400, {"error": "google drive token required (settings)"})
-                pend = rows(db.execute("SELECT * FROM error_log WHERE synced=0 ORDER BY id"))
-                if not pend:
-                    return self._send(200, {"ok": True, "synced": 0, "note": "nothing pending"})
-                text = "\n".join(f"[{r['ts']}] {r['level']} {r['source']}: {r['message']} | {r['detail'][:200]}" for r in pend)
-                fname = f"thehub-error-log-{date.today().isoformat()}.txt"
-                res = _gdrive_upload(token, fname, text)
-                db.execute("UPDATE error_log SET synced=1 WHERE synced=0")
-                db.commit()
-                return self._send(200, {"ok": True, "synced": len(pend), "file": res})
-            if path == "/api/readiness/evidence":
-                db.execute("INSERT INTO mrf_evidence (gate_id, criterion_id, value, as_at, source, override) VALUES (?,?,?,?,?,?) ON CONFLICT(gate_id, criterion_id) DO UPDATE SET value=excluded.value, as_at=excluded.as_at, source=excluded.source, override=excluded.override",
-                           (body.get("gate_id"), body.get("criterion_id"), str(body.get("value", "")), body.get("as_at", date.today().isoformat()), body.get("source", ""), body.get("override", "")))
-                db.commit()
-                return self._send(200, {"ok": True})
-            if path == "/api/light/project":
-                db.execute("UPDATE projects SET light=? WHERE id=?", (body.get("light", "green"), body.get("id")))
-                db.commit()
-                return self._send(200, {"ok": True})
-            if path == "/api/light/program":
-                db.execute("INSERT INTO program_settings (id, light) VALUES (1, ?) ON CONFLICT(id) DO UPDATE SET light=excluded.light", (body.get("light", "green"),))
-                db.commit()
-                return self._send(200, {"ok": True})
-            if path == "/api/users/add":
-                un = (body.get("username") or "").strip().lower()
-                if not un:
-                    return self._send(400, {"error": "username required"})
-                if db.execute("SELECT username FROM users WHERE username=?", (un,)).fetchone():
-                    return self._send(400, {"error": "username taken"})
-                ut = body.get("user_type", "consultant")
-                d = USER_TYPE_DEFAULTS.get(ut, USER_TYPE_DEFAULTS["consultant"])
-                db.execute("INSERT INTO users (username, name, email, phone, project_id, skills, password, role, user_type, labels, can_time_report, can_approve_time, can_expenses, can_manage_contracts, can_manage_customers, can_edit_work) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-                           (un, body.get("name"), body.get("email", ""), body.get("phone", ""), body.get("project_id", ""), body.get("skills", ""), hash_pw(body.get("password", "hub123")), "admin" if ut == "admin" else "user", ut, body.get("labels", ""), body.get("can_time_report", d["can_time_report"]), body.get("can_approve_time", d["can_approve_time"]), body.get("can_expenses", d["can_expenses"]), body.get("can_manage_contracts", d["can_manage_contracts"]), body.get("can_manage_customers", d["can_manage_customers"]), body.get("can_edit_work", d["can_edit_work"])))
-                db.commit()
-                return self._send(200, {"ok": True, "username": un})
-            if path == "/api/users/update":
-                me0 = self._user()
-                if not me0: return self._send(401, {"error": "Not logged in"})
-                if (body.get("role") or body.get("user_type") or any(k in body for k in PERM_KEYS)) and me0["role"] != "admin": return self._send(403, {"error": "only admin can change roles/types/permissions"})
-                if body.get("role") and body.get("role") not in ("admin", "user"): return self._send(400, {"error": "invalid role"})
-                un = body.get("username")
-                if not db.execute("SELECT username FROM users WHERE username=?", (un,)).fetchone():
-                    return self._send(404, {"error": "user not found"})
-                cols = [c for c in ("name","email","phone","project_id","skills","role","labels","user_type","can_time_report","can_approve_time","can_expenses","can_manage_contracts","can_manage_customers","can_edit_work") if c in [r[1] for r in db.execute("PRAGMA table_info(users)")] and body.get(c) is not None]
-                if cols:
-                    db.execute(f"UPDATE users SET {', '.join(c+'=?' for c in cols)} WHERE username=?", [body.get(c) for c in cols] + [un])
-                db.commit()
-                return self._send(200, {"ok": True})
-            if path == "/api/kanban/columns/add":
-                label = (body.get("label") or "").strip()
-                if not label:
-                    return self._send(400, {"error": "label required"})
-                cid = "col-" + label.lower().replace(" ", "_")[:24] + "-" + str(db.execute("SELECT COUNT(*) c FROM kanban_columns").fetchone()["c"])
-                pos = db.execute("SELECT COALESCE(MAX(position), -1) + 1 m FROM kanban_columns").fetchone()["m"]
-                db.execute("INSERT INTO kanban_columns VALUES (?,?,?,0)", (cid, label, pos))
-                db.commit()
-                return self._send(200, {"ok": True, "id": cid, "label": label, "position": pos})
-            if path == "/api/kanban/columns/delete":
-                cid = body.get("id")
-                col = db.execute("SELECT * FROM kanban_columns WHERE id=?", (cid,)).fetchone()
-                if not col or col["is_default"]:
-                    return self._send(400, {"error": "cannot delete a default column"})
-                fallback = "not_started"
-                db.execute("UPDATE deliverables SET state=? WHERE state=?", (fallback, cid))
-                db.execute("DELETE FROM kanban_columns WHERE id=?", (cid,))
-                db.commit()
-                return self._send(200, {"ok": True, "moved_to": fallback})
-            if path == "/api/import":
-                kind = body.get("kind")
-                if kind not in ("deliverables", "decisions"):
-                    return self._send(400, {"error": "kind must be deliverables or decisions"})
-                b64 = (body.get("file") or "").split(",")[-1]
-                try:
-                    sheets = parse_xlsx(base64.b64decode(b64))
-                except Exception as e:
-                    return self._send(400, {"error": f"could not parse xlsx: {e}"})
-                sheet_name = body.get("sheet") or list(sheets.keys())[0]
-                if sheet_name not in sheets:
-                    return self._send(400, {"error": f"sheet '{sheet_name}' not found; sheets: {list(sheets.keys())}"})
-                result = import_rows(db, kind, sheets[sheet_name])
-                result["sheet"] = sheet_name
-                return self._send(200, result)
-            if path == "/api/agents/toggle":
-                me = self._user()
-                if not me: return self._send(401, {"error": "Not logged in"})
-                if me["role"] != "admin": return self._send(403, {"error": "admin only"})
-                a = db.execute("SELECT * FROM ai_agents WHERE name=? OR slug=?", (body.get("name") or body.get("slug"), body.get("slug") or body.get("name"))).fetchone()
-                if not a: return self._send(404, {"error": "agent not found"})
-                db.execute("UPDATE ai_agents SET enabled=? WHERE name=?", (1 if body.get("enabled") else 0, a["name"]))
-                db.commit(); return self._send(200, {"ok": True, "name": a["name"], "enabled": bool(body.get("enabled"))})
-            if path == "/api/modules/toggle":
-                me = self._user()
-                if not me: return self._send(401, {"error": "Not logged in"})
-                if me["role"] != "admin": return self._send(403, {"error": "admin only"})
-                m = db.execute("SELECT * FROM app_modules WHERE name=? OR id=?", (body.get("id"), body.get("id"))).fetchone()
-                if not m: return self._send(404, {"error": "module not found"})
-                if (m["availability"] if "availability" in m.keys() else "core") == "preview" and body.get("enabled"): return self._send(400, {"error": "preview modules cannot be enabled yet"})
-                db.execute("UPDATE app_modules SET enabled=? WHERE name=?", (1 if body.get("enabled") else 0, m["name"]))
-                db.commit()
-                window = None
-                return self._send(200, {"ok": True, "name": m["name"], "enabled": bool(body.get("enabled"))})
-            if path == "/api/modules/toggle-OLD":
-                name = body.get("name")
-                enabled = 1 if body.get("enabled") else 0
-                mod = db.execute("SELECT name FROM app_modules WHERE name=?", (name,)).fetchone()
-                if not mod:
-                    return self._send(404, {"error": "unknown module"})
-                db.execute("UPDATE app_modules SET enabled=? WHERE name=?", (enabled, name))
-                db.commit()
-                return self._send(200, {"ok": True, "name": name, "enabled": enabled})
-            if path == "/api/login":
-                u = db.execute("SELECT * FROM users WHERE username=?", (body.get("username"),)).fetchone()
-                if not u or not verify_pw(body.get("password") or "", u["password"] if "password" in u.keys() else ""):
-                    return self._send(401, {"error": "Invalid username or password"})
-                if not (u["password"] if "password" in u.keys() else "").startswith("pbkdf2$"):
-                    db.execute("UPDATE users SET password=? WHERE username=?", (hash_pw(body.get("password")), u["username"])); db.commit()
-                tok = _sec.token_hex(24)
-                db.execute("INSERT INTO sessions (token, username, created) VALUES (?,?,datetime('now'))", (tok, u["username"]))
-                db.commit()
-                return self._send(200, {"token": tok, "username": u["username"], "role": u["role"], "name": u["name"]})
-            if path == "/api/register":
-                un = (body.get("username") or "").strip()
-                pw = body.get("password") or ""
-                name = body.get("name") or un
-                if not un or not pw or len(pw) < 4:
-                    return self._send(400, {"error": "Username and password (min 4 chars) required"})
-                if db.execute("SELECT 1 FROM users WHERE username=?", (un,)).fetchone():
-                    return self._send(409, {"error": "Username already taken"})
-                db.execute("INSERT INTO users (username, name, email, phone, project_id, skills, password, role) VALUES (?,?,?,?,?,?,?,?)",
-                           (un, name, body.get("email", ""), "", "", "", pw, "user"))
-                db.commit()
-                tok = uuid.uuid4().hex
-                db.execute("INSERT INTO sessions VALUES (?,?,?)", (tok, un, datetime.now(timezone.utc).isoformat()))
-                db.commit()
-                return self._send(200, {"token": tok, "username": un, "name": name, "role": "user"})
-            if path == "/api/forgot":
-                un = (body.get("username") or "").strip()
-                u = db.execute("SELECT username, email, name FROM users WHERE username=?", (un,)).fetchone()
-                if not u:
-                    return self._send(404, {"error": "Unknown username"})
-                tok = uuid.uuid4().hex
-                exp = (datetime.utcnow() + timedelta(hours=1)).isoformat()
+                    log_error(db, "ERROR", "chat", e, traceback.format_exc())
+                    return self._send(200, {"ok": True, "reply": local_chat_answer(ctx, msg), "via": "local-fallback (Mistral error: %s)" % str(e)[:80]})
+            return self._send(200, {"ok": True, "reply": local_chat_answer(ctx, msg), "via": "local (connect Mistral in ☰ → Mistral for AI answers)"})
+        if path == "/api/gates/delete":
+            gid = body.get("id")
+            g = db.execute("SELECT id FROM gates WHERE id=?", (gid,)).fetchone()
+            if not g:
+                return self._send(404, {"error": "gate not found"})
+            db.execute("DELETE FROM conditions WHERE gate_id=?", (gid,))
+            db.execute("DELETE FROM mrf_evidence WHERE gate_id=?", (gid,))
+            db.execute("DELETE FROM gate_reports WHERE gate_id=?", (gid,))
+            dels = rows(db.execute("SELECT id FROM deliverables WHERE gate_id=?", (gid,)))
+            for d in dels:
+                db.execute("DELETE FROM evidence WHERE deliverable_id=?", (d["id"],))
+                db.execute("DELETE FROM shares WHERE deliverable_id=?", (d["id"],))
+                db.execute("DELETE FROM time_entries WHERE deliverable_id=?", (d["id"],))
+            db.execute("DELETE FROM deliverables WHERE gate_id=?", (gid,))
+            db.execute("DELETE FROM gates WHERE id=?", (gid,))
+            db.commit()
+            return self._send(200, {"ok": True, "id": gid, "deliverables_deleted": len(dels)})
+        if path == "/api/deliverables/delete":
+            did = body.get("id")
+            d = db.execute("SELECT id FROM deliverables WHERE id=?", (did,)).fetchone()
+            if not d:
+                return self._send(404, {"error": "deliverable not found"})
+            db.execute("DELETE FROM evidence WHERE deliverable_id=?", (did,))
+            db.execute("DELETE FROM shares WHERE deliverable_id=?", (did,))
+            db.execute("DELETE FROM time_entries WHERE deliverable_id=?", (did,))
+            db.execute("DELETE FROM deliverables WHERE id=?", (did,))
+            db.commit()
+            return self._send(200, {"ok": True, "id": did})
+        if path == "/api/errors/log":
+            log_error(db, body.get("level", "ERROR"), body.get("source", "client"), body.get("message", ""), body.get("detail", ""), body.get("device") or (self.headers.get("User-Agent") or "")[:200])
+            return self._send(200, {"ok": True})
+        if path == "/api/errors/sync":
+            token = body.get("token", "")
+            if not token:
+                return self._send(400, {"error": "google drive token required (settings)"})
+            pend = rows(db.execute("SELECT * FROM error_log WHERE synced=0 ORDER BY id"))
+            if not pend:
+                return self._send(200, {"ok": True, "synced": 0, "note": "nothing pending"})
+            text = "\n".join(f"[{r['ts']}] {r['level']} {r['source']}: {r['message']} | {r['detail'][:200]}" for r in pend)
+            fname = f"thehub-error-log-{date.today().isoformat()}.txt"
+            res = _gdrive_upload(token, fname, text)
+            db.execute("UPDATE error_log SET synced=1 WHERE synced=0")
+            db.commit()
+            return self._send(200, {"ok": True, "synced": len(pend), "file": res})
+        if path == "/api/readiness/evidence":
+            db.execute("INSERT INTO mrf_evidence (gate_id, criterion_id, value, as_at, source, override) VALUES (?,?,?,?,?,?) ON CONFLICT(gate_id, criterion_id) DO UPDATE SET value=excluded.value, as_at=excluded.as_at, source=excluded.source, override=excluded.override",
+                       (body.get("gate_id"), body.get("criterion_id"), str(body.get("value", "")), body.get("as_at", date.today().isoformat()), body.get("source", ""), body.get("override", "")))
+            db.commit()
+            return self._send(200, {"ok": True})
+        if path == "/api/light/project":
+            db.execute("UPDATE projects SET light=? WHERE id=?", (body.get("light", "green"), body.get("id")))
+            db.commit()
+            return self._send(200, {"ok": True})
+        if path == "/api/light/program":
+            db.execute("INSERT INTO program_settings (id, light) VALUES (1, ?) ON CONFLICT(id) DO UPDATE SET light=excluded.light", (body.get("light", "green"),))
+            db.commit()
+            return self._send(200, {"ok": True})
+        if path == "/api/users/add":
+            un = (body.get("username") or "").strip().lower()
+            name = (body.get("name") or "").strip()
+            pw = body.get("password") or ""
+            ut = body.get("user_type", "consultant")
+            if not re.match(r"^[a-z0-9][a-z0-9_.-]{2,63}$", un) or not name or len(pw) < 4:
+                return self._send(400, {"error": "Valid username, name, and password (min 4 chars) required"})
+            if ut not in USER_TYPE_DEFAULTS:
+                return self._send(400, {"error": "invalid user_type"})
+            if db.execute("SELECT username FROM users WHERE username=?", (un,)).fetchone():
+                return self._send(409, {"error": "username taken"})
+            d = USER_TYPE_DEFAULTS[ut]
+            db.execute("INSERT INTO users (username, name, email, phone, project_id, skills, password, role, user_type, labels, can_time_report, can_approve_time, can_expenses, can_manage_contracts, can_manage_customers, can_edit_work) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                       (un, name, body.get("email", ""), body.get("phone", ""), body.get("project_id", ""), body.get("skills", ""), hash_pw(pw), "admin" if ut == "admin" else "user", ut, body.get("labels", ""), body.get("can_time_report", d["can_time_report"]), body.get("can_approve_time", d["can_approve_time"]), body.get("can_expenses", d["can_expenses"]), body.get("can_manage_contracts", d["can_manage_contracts"]), body.get("can_manage_customers", d["can_manage_customers"]), body.get("can_edit_work", d["can_edit_work"])))
+            db.commit()
+            return self._send(200, {"ok": True, "username": un})
+        if path == "/api/users/update":
+            me0 = self._user()
+            if not me0: return self._send(401, {"error": "Not logged in"})
+            un = body.get("username")
+            privileged = body.get("role") or body.get("user_type") or any(k in body for k in PERM_KEYS)
+            if privileged and me0["role"] != "admin":
+                return self._send(403, {"error": "only admin can change roles/types/permissions"})
+            if un != me0["username"] and me0["role"] != "admin":
+                return self._send(403, {"error": "you can only update your own profile"})
+            if body.get("role") and body.get("role") not in ("admin", "user"):
+                return self._send(400, {"error": "invalid role"})
+            if body.get("user_type") and body["user_type"] not in USER_TYPE_DEFAULTS:
+                return self._send(400, {"error": "invalid user_type"})
+            target = db.execute("SELECT username, role FROM users WHERE username=?", (un,)).fetchone()
+            if not target:
+                return self._send(404, {"error": "user not found"})
+            if un == me0["username"] and target["role"] == "admin" and ((body.get("role") and body["role"] != "admin") or (body.get("user_type") and body["user_type"] != "admin")):
+                return self._send(400, {"error": "you cannot remove your own admin access"})
+            cols = [c for c in ("name","email","phone","project_id","skills","role","labels","user_type","can_time_report","can_approve_time","can_expenses","can_manage_contracts","can_manage_customers","can_edit_work") if c in [r[1] for r in db.execute("PRAGMA table_info(users)")] and body.get(c) is not None]
+            if cols:
+                db.execute(f"UPDATE users SET {', '.join(c+'=?' for c in cols)} WHERE username=?", [body.get(c) for c in cols] + [un])
+            db.commit()
+            return self._send(200, {"ok": True})
+        if path == "/api/kanban/columns/add":
+            label = (body.get("label") or "").strip()
+            if not label:
+                return self._send(400, {"error": "label required"})
+            cid = "col-" + label.lower().replace(" ", "_")[:24] + "-" + str(db.execute("SELECT COUNT(*) c FROM kanban_columns").fetchone()["c"])
+            pos = db.execute("SELECT COALESCE(MAX(position), -1) + 1 m FROM kanban_columns").fetchone()["m"]
+            db.execute("INSERT INTO kanban_columns VALUES (?,?,?,0)", (cid, label, pos))
+            db.commit()
+            return self._send(200, {"ok": True, "id": cid, "label": label, "position": pos})
+        if path == "/api/kanban/columns/delete":
+            cid = body.get("id")
+            col = db.execute("SELECT * FROM kanban_columns WHERE id=?", (cid,)).fetchone()
+            if not col or col["is_default"]:
+                return self._send(400, {"error": "cannot delete a default column"})
+            fallback = "not_started"
+            db.execute("UPDATE deliverables SET state=? WHERE state=?", (fallback, cid))
+            db.execute("DELETE FROM kanban_columns WHERE id=?", (cid,))
+            db.commit()
+            return self._send(200, {"ok": True, "moved_to": fallback})
+        if path == "/api/import":
+            kind = body.get("kind")
+            if kind not in ("deliverables", "decisions"):
+                return self._send(400, {"error": "kind must be deliverables or decisions"})
+            b64 = (body.get("file") or "").split(",")[-1]
+            try:
+                sheets = parse_xlsx(base64.b64decode(b64))
+            except Exception as e:
+                return self._send(400, {"error": f"could not parse xlsx: {e}"})
+            sheet_name = body.get("sheet") or list(sheets.keys())[0]
+            if sheet_name not in sheets:
+                return self._send(400, {"error": f"sheet '{sheet_name}' not found; sheets: {list(sheets.keys())}"})
+            result = import_rows(db, kind, sheets[sheet_name])
+            result["sheet"] = sheet_name
+            return self._send(200, result)
+        if path == "/api/agents/toggle":
+            me = self._user()
+            if not me: return self._send(401, {"error": "Not logged in"})
+            if me["role"] != "admin": return self._send(403, {"error": "admin only"})
+            a = db.execute("SELECT * FROM ai_agents WHERE name=? OR slug=?", (body.get("name") or body.get("slug"), body.get("slug") or body.get("name"))).fetchone()
+            if not a: return self._send(404, {"error": "agent not found"})
+            db.execute("UPDATE ai_agents SET enabled=? WHERE name=?", (1 if body.get("enabled") else 0, a["name"]))
+            db.commit(); return self._send(200, {"ok": True, "name": a["name"], "enabled": bool(body.get("enabled"))})
+        if path == "/api/modules/toggle":
+            me = self._user()
+            if not me: return self._send(401, {"error": "Not logged in"})
+            if me["role"] != "admin": return self._send(403, {"error": "admin only"})
+            m = db.execute("SELECT * FROM app_modules WHERE name=? OR id=?", (body.get("id"), body.get("id"))).fetchone()
+            if not m: return self._send(404, {"error": "module not found"})
+            if (m["availability"] if "availability" in m.keys() else "core") == "preview" and body.get("enabled"): return self._send(400, {"error": "preview modules cannot be enabled yet"})
+            db.execute("UPDATE app_modules SET enabled=? WHERE name=?", (1 if body.get("enabled") else 0, m["name"]))
+            db.commit()
+            return self._send(200, {"ok": True, "name": m["name"], "enabled": bool(body.get("enabled"))})
+        if path == "/api/login":
+            u = db.execute("SELECT * FROM users WHERE username=?", (body.get("username"),)).fetchone()
+            if not u or not verify_pw(body.get("password") or "", u["password"] if "password" in u.keys() else ""):
+                return self._send(401, {"error": "Invalid username or password"})
+            if not (u["password"] if "password" in u.keys() else "").startswith("pbkdf2$"):
+                db.execute("UPDATE users SET password=? WHERE username=?", (hash_pw(body.get("password")), u["username"])); db.commit()
+            tok = _sec.token_hex(24)
+            db.execute("INSERT INTO sessions (token, username, created) VALUES (?,?,datetime('now'))", (tok, u["username"]))
+            db.commit()
+            return self._send(200, {"token": tok, "username": u["username"], "role": u["role"], "name": u["name"]})
+        if path == "/api/register":
+            un = (body.get("username") or "").strip().lower()
+            pw = body.get("password") or ""
+            name = (body.get("name") or un).strip()
+            if not re.match(r"^[a-z0-9][a-z0-9_.-]{2,63}$", un) or len(pw) < 4 or not name:
+                return self._send(400, {"error": "Valid username, name, and password (min 4 chars) required"})
+            if db.execute("SELECT 1 FROM users WHERE username=?", (un,)).fetchone():
+                return self._send(409, {"error": "Username already taken"})
+            db.execute("INSERT INTO users (username, name, email, phone, project_id, skills, password, role) VALUES (?,?,?,?,?,?,?,?)",
+                       (un, name, body.get("email", ""), "", "", "", hash_pw(pw), "user"))
+            db.commit()
+            tok = uuid.uuid4().hex
+            db.execute("INSERT INTO sessions VALUES (?,?,?)", (tok, un, datetime.now(timezone.utc).isoformat()))
+            db.commit()
+            return self._send(200, {"token": tok, "username": un, "name": name, "role": "user"})
+        if path == "/api/forgot":
+            un = (body.get("username") or "").strip().lower()
+            u = db.execute("SELECT username, email, name FROM users WHERE username=?", (un,)).fetchone()
+            if u:
+                tok = _sec.token_hex(32)
+                exp = (datetime.now(timezone.utc) + timedelta(hours=1)).isoformat()
                 db.execute("INSERT INTO password_resets VALUES (?,?,?,?)", (tok, un, exp, "0"))
                 db.commit()
-                host = self.headers.get("Host", "127.0.0.1:8080")
-                link = f"http://{host}/reset?token={tok}"
+                base_url = os.environ.get("HUB_PUBLIC_BASE_URL", "http://127.0.0.1:8080").rstrip("/")
+                if not base_url.startswith(("https://", "http://")):
+                    raise ValueError("HUB_PUBLIC_BASE_URL must use http or https")
+                link = f"{base_url}/reset?token={tok}"
                 to = u["email"] or f"{un}@example.com"
                 body_txt = (f"Hello {u['name'] or un},\n\nReset your The Hub password:\n{link}\n\n"
                             "The link is valid for 1 hour. If you did not request this, ignore this email.\n\n— The Hub")
                 via = send_mail(db, to, "The Hub — password reset", body_txt)
-                log_error(db, "INFO", "mail", None, f"password reset mail to {to} via {via}: {link}")
-                return self._send(200, {"ok": True, "message": f"Reset link sent to {to}" + (" (SMTP)" if via == "smtp" else " (outbox: no SMTP configured)")})
-            if path == "/api/reset/validate":
-                tok = body.get("token", "")
-                r = db.execute("SELECT username, expires, used FROM password_resets WHERE token=?", (tok,)).fetchone()
-                if not r or r["used"] == "1" or r["expires"] < datetime.now(timezone.utc).isoformat():
-                    return self._send(400, {"error": "Invalid or expired link"})
-                return self._send(200, {"ok": True, "username": r["username"]})
-            if path == "/api/reset":
-                tok = body.get("token", "")
-                pw = body.get("password") or ""
-                if len(pw) < 4:
-                    return self._send(400, {"error": "Password must be at least 4 characters"})
-                r = db.execute("SELECT username, expires, used FROM password_resets WHERE token=?", (tok,)).fetchone()
-                if not r or r["used"] == "1" or r["expires"] < datetime.now(timezone.utc).isoformat():
-                    return self._send(400, {"error": "Invalid or expired link"})
-                db.execute("UPDATE users SET password=? WHERE username=?", (pw, r["username"]))
-                db.execute("UPDATE password_resets SET used='1' WHERE token=?", (tok,))
-                db.commit()
-                return self._send(200, {"ok": True, "message": "Password updated. You can sign in now."})
-            if path == "/api/mail/test":
-                me = self._user()
-                if not me: return self._send(401, {"error": "Not logged in"})
-                to = body.get("to") or "test@localhost"
-                via = send_mail(db, to, "The Hub — SMTP test", "SMTP works. — The Hub")
-                return self._send(200, {"ok": True, "via": via})
-            if path == "/api/logout":
-                db.execute("DELETE FROM sessions WHERE token=?", (self.headers.get("X-Auth-Token",""),))
-                db.commit(); return self._send(200, {"ok": True})
-            if path == "/api/contracts":
-                me = self._user()
-                if not me: return self._send(401, {"error": "Not logged in"})
-                if not (me["can_manage_contracts"] if "can_manage_contracts" in me.keys() else 0) and me["role"] != "admin": return self._send(403, {"error": "Contract management not enabled for your user type"})
-                cid = body.get("id") or ("CTR-" + uuid.uuid4().hex[:6].upper())
-                exists = db.execute("SELECT id FROM contracts WHERE id=?", (cid,)).fetchone()
-                cols = "name, supplier_contract_id, client_name, supplier_entity, start_date, end_date, currency, total_budget, opening_remaining_budget, default_hourly_rate, default_task_label, default_period_hours, overtime_rate, standby_rate, travel_rate, worker_name, worker_email, worker_phone, worker_color, client_contact_name, client_contact_email, client_contact_phone, client_contact_color, supplier_contact_name, supplier_contact_email, supplier_contact_phone, supplier_contact_color, time_reporter_name, time_reporter_email, time_reporter_phone, time_reporter_color, time_reporter_same_as_worker, notice_text, allow_pdf_attachment, status, is_default"
-                clist = cols.replace(", ",",").split(",")
-                vals = []
-                for c in clist:
-                    v = body.get(c)
-                    if v is None or v == "":
-                        if c.endswith(("budget","rate","hours")): v = 0 if c != "opening_remaining_budget" else None
-                        elif c in ("status",): v = "active"
-                        elif c in ("allow_pdf_attachment","is_default","time_reporter_same_as_worker"): v = 1 if c != "is_default" else 0
-                        elif c == "currency": v = "SEK"
-                        else: v = ""
-                    elif c.endswith(("budget","rate","hours")):
-                        v = float(v)
-                    vals.append(v)
-                if body.get("is_default"): db.execute("UPDATE contracts SET is_default=0")
-                if exists:
-                    db.execute(f"UPDATE contracts SET {', '.join(c+'=?' for c in cols.replace(', ',',').split(','))}, updated_at=datetime('now') WHERE id=?", vals + [cid])
-                else:
-                    db.execute(f"INSERT INTO contracts (id, {cols}, created_at, updated_at) VALUES (?, {', '.join('?'*len(cols.split(', ')))}, datetime('now'), datetime('now'))", [cid] + vals)
-                db.commit(); return self._send(200, {"ok": True, "id": cid})
-            if path.endswith("/status") and path.startswith("/api/contracts/"):
-                me = self._user()
-                if not me: return self._send(401, {"error": "Not logged in"})
-                cid = path.split("/api/contracts/")[-1].split("/")[0]
-                if body.get("status") == "archived" and db.execute("SELECT 1 FROM time_reports WHERE contract_id=?", (cid,)).fetchone():
-                    return self._send(409, {"error": "Contract is referenced by time reports — unlink first"})
-                db.execute("UPDATE contracts SET status=?, updated_at=datetime('now') WHERE id=?", (body.get("status"), cid))
-                db.commit(); return self._send(200, {"ok": True})
-            if path == "/api/programs/contracts":
-                me = self._user()
-                if not me: return self._send(401, {"error": "Not logged in"})
-                db.execute("DELETE FROM program_contracts WHERE program_id=?", (body.get("program_id"),))
-                for cid, prim in body.get("contracts", []):
-                    db.execute("INSERT OR IGNORE INTO program_contracts (program_id, contract_id, is_primary) VALUES (?,?,?)", (body.get("program_id"), cid, 1 if prim else 0))
-                db.commit(); return self._send(200, {"ok": True})
-            if path == "/api/programs/projects":
-                me = self._user()
-                if not me: return self._send(401, {"error": "Not logged in"})
-                shared = db.execute("SELECT value FROM app_settings WHERE key='allow_shared_projects'").fetchone()["value"] == "1"
-                moved = []
-                for pid in body.get("project_ids", []):
-                    cur = db.execute("SELECT program_id FROM program_projects WHERE project_id=? LIMIT 1", (pid,)).fetchone()
-                    if cur and cur["program_id"] != body.get("program_id"):
-                        if not shared and not body.get("confirm_move"):
-                            return self._send(409, {"error": "move", "from": cur["program_id"], "to": body.get("program_id"), "project_id": pid})
-                        db.execute("DELETE FROM program_projects WHERE project_id=?", (pid,))
-                        moved.append(pid)
-                    db.execute("INSERT OR IGNORE INTO program_projects (id, program_id, project_id, created_at) VALUES (?,?,?,datetime('now'))", ("PP-" + body.get("program_id") + "-" + pid, body.get("program_id"), pid))
-                    db.execute("UPDATE projects SET program_id=? WHERE id=?", (body.get("program_id"), pid))
-                db.commit(); return self._send(200, {"ok": True, "moved": moved})
-            if path.startswith("/api/timereport/") and path.endswith("/link"):
-                me = self._user()
-                if not me: return self._send(401, {"error": "Not logged in"})
-                rid = path.split("/api/timereport/")[-1].split("/")[0]
-                db.execute("UPDATE time_reports SET program_id=?, contract_id=?, needs_link=0, updated_at=datetime('now') WHERE id=?", (body.get("program_id"), body.get("contract_id"), rid))
-                log_history(db, rid, "link_changed", "Program/Contract link", None, f"{body.get('program_id')} / {body.get('contract_id')}", me["username"])
-                db.commit(); return self._send(200, {"ok": True})
-            if path == "/api/customers":
-                me = self._user()
-                if not me: return self._send(401, {"error": "Not logged in"})
-                if not (me["can_manage_customers"] if "can_manage_customers" in me.keys() else 0) and me["role"] != "admin": return self._send(403, {"error": "Customer management not enabled for your user type"})
-                cid = body.get("id") or ("CUST-" + uuid.uuid4().hex[:6].upper())
-                if not body.get("id") and body.get("auto_enrich") and body.get("name"):
-                    r = enrich_customer_from_web(body.get("name", ""), body.get("country", ""), body.get("country_code", ""))
-                    e = r["enriched"]
-                    for k, v in e.items():
-                        if v and not body.get(k): body[k] = v
-                    body["enrichment_sources"] = json.dumps(r["sources"])
-                    body["enriched_at"] = datetime.now(timezone.utc).isoformat()
-                cols = "name, legal_name, code, country, country_code, city, postal_code, address, org_number, lei, industry, website, logo_url, summary, primary_contact_name, primary_contact_email, enrichment_sources, enriched_at, status, notes"
-                vals = [body.get(c) if body.get(c) not in (None, "") else ("active" if c == "status" else "") for c in cols.split(", ")]
-                if db.execute("SELECT 1 FROM customers WHERE id=?", (cid,)).fetchone():
-                    old = db.execute("SELECT name FROM customers WHERE id=?", (cid,)).fetchone()["name"]
-                    db.execute(f"UPDATE customers SET {', '.join(c+'=?' for c in cols.split(', '))}, updated_at=datetime('now') WHERE id=?", vals + [cid])
-                    if body.get("name") and body.get("name") != old:
-                        db.execute("UPDATE contracts SET client_name=? WHERE customer_id=?", (body.get("name"), cid))
-                        db.execute("UPDATE programs SET customer=? WHERE customer_id=?", (body.get("name"), cid))
-                else:
-                    db.execute(f"INSERT INTO customers (id, {cols}, created_at, updated_at) VALUES (?, {', '.join('?'*len(cols.split(', ')))}, datetime('now'), datetime('now'))", [cid] + vals)
-                db.commit(); return self._send(200, {"ok": True, "id": cid})
-            if path.endswith("/status") and path.startswith("/api/customers/"):
-                me = self._user()
-                if not me: return self._send(401, {"error": "Not logged in"})
-                cid = path.split("/api/customers/")[-1].split("/")[0]
-                if body.get("status") not in ("active", "archived"): return self._send(400, {"error": "invalid status"})
-                db.execute("UPDATE customers SET status=?, updated_at=datetime('now') WHERE id=?", (body.get("status"), cid))
-                db.commit(); return self._send(200, {"ok": True})
-            if path.startswith("/api/roadmap/"):
-                me = self._user()
-                if not me: return self._send(401, {"error": "Not logged in"})
-                if not (me["can_edit_work"] if "can_edit_work" in me.keys() else 1) and me["role"] != "admin": return self._send(403, {"error": "Read-only user type cannot modify records"})
-                sub = path[len("/api/roadmap/"):]
-                if sub == "waves/save":
-                    wid = body.get("id") or ("WAVE-" + uuid.uuid4().hex[:6].upper())
-                    cols = "program_id, track_id, release_id, name, date_mode, start_date_override, go_live_date_override, milestone_type, show_project_callout, color_override, notes"
-                    vals = []
-                    for c in cols.split(", "):
-                        v = body.get(c)
-                        if v in (None, ""): v = {"date_mode": "auto", "milestone_type": "go_live"}.get(c, None if c == "release_id" else "")
-                        vals.append(v)
-                    if db.execute("SELECT 1 FROM roadmap_waves WHERE id=?", (wid,)).fetchone():
-                        db.execute(f"UPDATE roadmap_waves SET {', '.join(c+'=?' for c in cols.split(', '))}, updated_at=datetime('now') WHERE id=?", vals + [wid])
-                    else:
-                        db.execute(f"INSERT INTO roadmap_waves (id, {cols}, created_at, updated_at) VALUES (?, {', '.join('?'*len(cols.split(', ')))}, datetime('now'), datetime('now'))", [wid] + vals)
-                    db.execute("DELETE FROM roadmap_wave_projects WHERE wave_id=?", (wid,))
-                    for i, pid in enumerate(body.get("project_ids", [])):
-                        if db.execute("SELECT 1 FROM projects WHERE id=? AND program_id=?", (pid, body.get("program_id"))).fetchone():
-                            db.execute("INSERT OR IGNORE INTO roadmap_wave_projects (wave_id, program_id, project_id, sort_order) VALUES (?,?,?,?)", (wid, body.get("program_id"), pid, i))
-                            db.execute("UPDATE projects SET roadmap_track_id=? WHERE id=?", (body.get("track_id"), pid))
-                    db.commit(); return self._send(200, {"ok": True, "id": wid})
-                if sub == "waves/delete":
-                    wid = body.get("id")
-                    db.execute("DELETE FROM roadmap_waves WHERE id=?", (wid,)); db.commit()
-                    return self._send(200, {"ok": True})
-                if sub == "project/place":
-                    db.execute("UPDATE projects SET roadmap_track_id=COALESCE(?, roadmap_track_id), go_live_date=COALESCE(NULLIF(?,''), go_live_date), milestone_type=COALESCE(?, milestone_type), show_on_roadmap=COALESCE(?, show_on_roadmap) WHERE id=?",
-                               (body.get("track_id"), body.get("go_live_date", ""), body.get("milestone_type"), body.get("show_on_roadmap"), body.get("project_id")))
-                    if body.get("unbundle"):
-                        db.execute("DELETE FROM roadmap_wave_projects WHERE project_id=? AND program_id=(SELECT program_id FROM projects WHERE id=?)", (body.get("project_id"), body.get("project_id")))
-                    db.commit(); return self._send(200, {"ok": True})
-                if sub == "tracks/save":
-                    tid = body.get("id") or ("TRK-" + uuid.uuid4().hex[:6].upper())
-                    if db.execute("SELECT 1 FROM roadmap_tracks WHERE id=?", (tid,)).fetchone():
-                        db.execute("UPDATE roadmap_tracks SET name=?, color=?, position=? WHERE id=?", (body.get("name"), body.get("color", "#1D63ED"), body.get("position", 0), tid))
-                    else:
-                        db.execute("INSERT INTO roadmap_tracks (id, program_id, name, color, position) VALUES (?,?,?,?,?)", (tid, body.get("program_id"), body.get("name"), body.get("color", "#1D63ED"), body.get("position", 0)))
-                    db.commit(); return self._send(200, {"ok": True, "id": tid})
-                if sub == "tracks/delete":
-                    db.execute("DELETE FROM roadmap_tracks WHERE id=?", (body.get("id"),)); db.commit(); return self._send(200, {"ok": True})
-                if sub == "releases/save":
-                    rid = body.get("id") or ("REL-" + uuid.uuid4().hex[:6].upper())
-                    if db.execute("SELECT 1 FROM roadmap_releases WHERE id=?", (rid,)).fetchone():
-                        db.execute("UPDATE roadmap_releases SET code=?, release_date=?, label=? WHERE id=?", (body.get("code"), body.get("release_date"), body.get("label", ""), rid))
-                    else:
-                        db.execute("INSERT INTO roadmap_releases (id, program_id, code, release_date, label) VALUES (?,?,?,?,?)", (rid, body.get("program_id"), body.get("code"), body.get("release_date"), body.get("label", "")))
-                    db.commit(); return self._send(200, {"ok": True, "id": rid})
-                if sub == "releases/delete":
-                    db.execute("DELETE FROM roadmap_releases WHERE id=?", (body.get("id"),)); db.commit(); return self._send(200, {"ok": True})
-                if sub == "settings":
-                    db.execute("INSERT OR REPLACE INTO roadmap_settings (program_id, start_year, length_years, snap_unit, updated_at) VALUES (?,?,?,?,datetime('now'))",
-                               (body.get("program_id"), int(body.get("start_year", 2025)), int(body.get("length_years", 5)), body.get("snap_unit", "month")))
-                    db.commit(); return self._send(200, {"ok": True})
-                if sub == "items/save":
-                    iid = body.get("id") or ("RMI-" + uuid.uuid4().hex[:6].upper())
-                    if body.get("start_date") and body.get("end_date") and body["start_date"] > body["end_date"]:
-                        return self._send(400, {"error": "start_date after end_date"})
-                    cols = "program_id, track_id, item_type, title, project_id, gate_id, start_date, end_date, lane_row, color_override, notes"
-                    vals = []
-                    for c in cols.split(", "):
-                        v = body.get(c)
-                        if v in (None, ""): v = {"lane_row": 0, "color_override": "", "notes": ""}.get(c, None)
-                        vals.append(v)
-                    if db.execute("SELECT 1 FROM roadmap_items WHERE id=?", (iid,)).fetchone():
-                        db.execute(f"UPDATE roadmap_items SET {', '.join(c+'=?' for c in cols.split(', '))}, updated_at=datetime('now') WHERE id=?", vals + [iid])
-                    else:
-                        db.execute(f"INSERT INTO roadmap_items (id, {cols}, created_at, updated_at) VALUES (?, {', '.join('?'*len(cols.split(', ')))}, datetime('now'), datetime('now'))", [iid] + vals)
-                    if body.get("item_type") == "wave":
-                        db.execute("INSERT OR IGNORE INTO roadmap_waves (id, program_id, track_id, name, date_mode, milestone_type, created_at, updated_at) VALUES (?,?,?,?, 'auto', 'go_live', datetime('now'), datetime('now'))",
-                                   (iid, body.get("program_id"), body.get("track_id") or "", body.get("title", "Wave")))
-                    if body.get("item_type") == "project" and body.get("project_id"):
-                        db.execute("DELETE FROM roadmap_wave_projects WHERE project_id=? AND program_id=?", (body.get("project_id"), body.get("program_id")))
-                        db.execute("DELETE FROM roadmap_items WHERE item_type='project' AND project_id=? AND program_id=? AND id<>?", (body.get("project_id"), body.get("program_id"), iid))
-                    db.commit(); return self._send(200, {"ok": True, "id": iid})
-                if sub == "items/delete":
-                    db.execute("DELETE FROM roadmap_items WHERE id=?", (body.get("id"),)); db.commit(); return self._send(200, {"ok": True})
-                if sub == "waves/assign-project":
-                    db.execute("DELETE FROM roadmap_wave_projects WHERE project_id=? AND program_id=?", (body.get("project_id"), body.get("program_id")))
-                    db.execute("DELETE FROM roadmap_items WHERE item_type='project' AND project_id=? AND program_id=?", (body.get("project_id"), body.get("program_id")))
-                    db.execute("INSERT OR IGNORE INTO roadmap_wave_projects (wave_id, program_id, project_id, sort_order) VALUES (?,?,?,0)", (body.get("wave_item_id"), body.get("program_id"), body.get("project_id")))
-                    db.commit(); return self._send(200, {"ok": True})
-                if sub == "waves/remove-project":
-                    if not body.get("program_id"):
-                        wrow = db.execute("SELECT program_id FROM roadmap_items WHERE id=?", (body.get("wave_item_id"),)).fetchone()
-                        body["program_id"] = wrow["program_id"] if wrow else "PRG-01"
-                    db.execute("DELETE FROM roadmap_wave_projects WHERE wave_id=? AND project_id=?", (body.get("wave_item_id"), body.get("project_id")))
-                    if body.get("place_standalone"):
-                        iid = "RMI-" + uuid.uuid4().hex[:6].upper()
-                        pr = db.execute("SELECT * FROM projects WHERE id=?", (body.get("project_id"),)).fetchone()
-                        db.execute("INSERT INTO roadmap_items (id, program_id, track_id, item_type, title, project_id, start_date, end_date, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,datetime('now'),datetime('now'))",
-                                   (iid, body.get("program_id"), body.get("track_id") or "", "project", pr["name"] if pr else body.get("project_id"), body.get("project_id"), body.get("start_date") or date.today().isoformat(), body.get("end_date") or body.get("start_date") or date.today().isoformat()))
-                    db.commit(); return self._send(200, {"ok": True})
-                if sub == "dependencies/save":
-                    if body.get("source_item_id") == body.get("target_item_id"): return self._send(400, {"error": "self-dependency"})
-                    did = body.get("id") or ("RDEP-" + uuid.uuid4().hex[:6].upper())
-                    if db.execute("SELECT 1 FROM roadmap_dependencies WHERE id=?", (did,)).fetchone():
-                        db.execute("UPDATE roadmap_dependencies SET dependency_type=?, label=? WHERE id=?", (body.get("dependency_type", "FS"), body.get("label", ""), did))
-                    else:
-                        db.execute("INSERT OR IGNORE INTO roadmap_dependencies (id, program_id, source_item_id, target_item_id, dependency_type, label, created_at) VALUES (?,?,?,?,?,?,datetime('now'))",
-                                   (did, body.get("program_id"), body.get("source_item_id"), body.get("target_item_id"), body.get("dependency_type", "FS"), body.get("label", "")))
-                    db.commit(); return self._send(200, {"ok": True, "id": did})
-                if sub == "dependencies/delete":
-                    db.execute("DELETE FROM roadmap_dependencies WHERE id=?", (body.get("id"),)); db.commit(); return self._send(200, {"ok": True})
-                if sub == "prepopulate":
-                    r = prepopulate_program_roadmap(db, body.get("program_id") or "PRG-01", body.get("mode", "from_existing"))
-                    db.commit(); return self._send(200, {"ok": True, **r})
-                return self._send(404, {"error": "not found"})
-            if path == "/api/admin/role-menus":
-                me = self._user()
-                if not me: return self._send(401, {"error": "Not logged in"})
-                if me["role"] != "admin": return self._send(403, {"error": "admin only"})
-                ut = body.get("user_type", "consultant")
-                if ut not in ROLE_MENU_DEFAULTS: return self._send(400, {"error": "invalid user_type"})
-                if body.get("reset"):
-                    db.execute("DELETE FROM role_menu_configs WHERE user_type=?", (ut,))
-                else:
-                    sb = body.get("sidebar_items") or []
-                    sub = body.get("settings_submenus") or []
-                    if not any(x.get("id") == "home" and x.get("visible") for x in sb): sb.insert(0, {"id": "home", "label": "Program Overview", "visible": True, "pinned": True, "position": 0})
-                    if ut == "admin":
-                        sub = [t for t in sub if t["id"] not in ("users", "role_menus")] + [t for t in SETTINGS_TILES if t["id"] in ("users", "role_menus")]
-                        for t in sub: t["visible"] = True
-                    db.execute("INSERT OR REPLACE INTO role_menu_configs (user_type, sidebar_items_json, settings_submenus_json, updated_at, updated_by) VALUES (?,?,?,?,?)",
-                               (ut, json.dumps(sb), json.dumps([{**t} for t in sub]), datetime.now(timezone.utc).isoformat(), me["username"]))
-                db.commit()
-                return self._send(200, {"ok": True})
-            if path == "/api/preferences":
-                me = self._user()
-                if not me: return self._send(401, {"error": "Not logged in"})
-                cols = [c for c in ("theme_mode", "background_preset", "glass_intensity", "accent_color") if body.get(c) is not None]
-                vals = [body.get(c) for c in cols]
-                if body.get("dashboard_config") is not None:
-                    cols.append("dashboard_config_json"); vals.append(json.dumps(body["dashboard_config"]))
-                if db.execute("SELECT 1 FROM user_preferences WHERE username=?", (me["username"],)).fetchone():
-                    if cols: db.execute(f"UPDATE user_preferences SET {', '.join(c+'=?' for c in cols)}, updated_at=datetime('now') WHERE username=?", vals + [me["username"]])
-                else:
-                    db.execute("INSERT INTO user_preferences (username, " + ", ".join(cols or ["theme_mode"]) + ", dashboard_config_json, updated_at) VALUES (?, " + ", ".join("?" * len(cols or ["theme_mode"])) + ", ?, datetime('now'))", [me["username"]] + (vals or ["light"]) + [json.dumps(body.get("dashboard_config") or {})])
-                db.commit()
-                return self._send(200, {"ok": True})
-            if path == "/api/menu-config":
-                me = self._user()
-                if not me: return self._send(401, {"error": "Not logged in"})
-                if me["role"] != "admin": return self._send(403, {"error": "admin only"})
-                if body.get("reset"):
-                    db.execute("DELETE FROM app_settings WHERE key='sidebar_menu_config'")
-                    db.commit()
-                    return self._send(200, {"ok": True, "reset": True})
-                items = body.get("items") or []
-                valid = {"home","program","projects","work","gates","ledger","raid","time","expenses","resources","readiness","settings","list","risks","status_reports","dashboard"}
-                items = [it for it in items if it.get("id") in valid]
-                for i, it in enumerate(items):
-                    it["position"] = i
-                    it.setdefault("visible", True); it.setdefault("pinned", False); it.setdefault("admin_only", False); it.setdefault("label", it["id"])
-                if not any(it["id"] == "home" and it.get("visible") for it in items):
-                    items.insert(0, {"id": "home", "label": "Program Overview", "visible": True, "pinned": True, "position": 0, "admin_only": False})
-                db.execute("INSERT OR REPLACE INTO app_settings (key, value) VALUES ('sidebar_menu_config', ?)", (json.dumps(items),))
-                db.commit(); return self._send(200, {"ok": True, "items": items})
-            if path == "/api/status-reports/create":
-                me = self._user()
-                if not me: return self._send(401, {"error": "Not logged in"})
-                pid = body.get("project_id")
-                if not pid or not db.execute("SELECT 1 FROM projects WHERE id=?", (pid,)).fetchone(): return self._send(400, {"error": "project_id required"})
-                iso = date.today().isocalendar()
-                y, w = body.get("iso_year") or iso[0], body.get("iso_week") or iso[1]
-                dup = db.execute("SELECT id FROM weekly_status_reports WHERE project_id=? AND iso_year=? AND iso_week=?", (pid, y, w)).fetchone()
-                if dup: return self._send(409, {"exists": True, "existing_id": dup["id"]})
-                prj = db.execute("SELECT * FROM projects WHERE id=?", (pid,)).fetchone()
-                copy = body.get("copy_from_last_week", True)  # ALWAYS default ON
-                prev = db.execute("SELECT * FROM weekly_status_reports WHERE project_id=? AND (iso_year < ? OR (iso_year = ? AND iso_week < ?)) ORDER BY iso_year DESC, iso_week DESC LIMIT 1", (pid, y, y, w)).fetchone() if copy else None
-                lead = body.get("lead_username") or (prev["lead_username"] if prev else None) or prj["pm"] or me["username"]
-                u = db.execute("SELECT name FROM users WHERE username=?", (lead,)).fetchone()
-                ws = date.fromisocalendar(y, w, 1); we = date.fromisocalendar(y, w, 7)
-                rid = f"WSR-{pid}-{y}-W{w:02d}"
-                summary = prev["summary"] if prev else ""
-                overview = prev["overview_bullets_json"] if prev else "[]"
-                prev_acts = json.loads(prev["previewed_activities_json"] or "[]") if prev else []
-                prev_res = json.loads(prev["results_achieved_json"] or "[]") if prev else []
-                results = prev_acts or prev_res
-                db.execute("INSERT INTO weekly_status_reports (id, project_id, program_id, iso_year, iso_week, week_label, week_start, week_end, lead_username, lead_name, summary, overview_bullets_json, results_achieved_json, previewed_activities_json, status, created_by, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,datetime('now'),datetime('now'))",
-                           (rid, pid, prj["program_id"], y, w, f"W{w:02d} · {y}", ws.isoformat(), we.isoformat(), lead, (u["name"] if u else lead), summary, overview, json.dumps(results), json.dumps(prev_acts), "draft", me["username"]))
-                db.commit(); return self._send(200, {"ok": True, "id": rid, "copied_from": prev["id"] if prev else None})
-            if path == "/api/status-reports/copy-last-week":
-                me = self._user()
-                if not me: return self._send(401, {"error": "Not logged in"})
-                r = db.execute("SELECT * FROM weekly_status_reports WHERE id=?", (body.get("id"),)).fetchone()
-                if not r: return self._send(404, {"error": "not found"})
-                if r["status"] == "saved": return self._send(409, {"error": "saved report is locked"})
-                prev = db.execute("SELECT * FROM weekly_status_reports WHERE project_id=? AND (iso_year < ? OR (iso_year = ? AND iso_week < ?)) ORDER BY iso_year DESC, iso_week DESC LIMIT 1", (r["project_id"], r["iso_year"], r["iso_year"], r["iso_week"])).fetchone()
-                if not prev: return self._send(404, {"error": "no prior week"})
-                acts = json.loads(prev["previewed_activities_json"] or "[]")
-                res = json.loads(prev["results_achieved_json"] or "[]")
-                db.execute("UPDATE weekly_status_reports SET summary=?, overview_bullets_json=?, results_achieved_json=?, previewed_activities_json=?, lead_username=?, updated_at=datetime('now') WHERE id=?",
-                           (prev["summary"], prev["overview_bullets_json"], json.dumps(acts or res), json.dumps(acts), prev["lead_username"], r["id"]))
-                db.commit(); return self._send(200, {"ok": True, "copied_from": prev["id"]})
-            if path == "/api/status-reports/update":
-                me = self._user()
-                if not me: return self._send(401, {"error": "Not logged in"})
-                r = db.execute("SELECT * FROM weekly_status_reports WHERE id=?", (body.get("id"),)).fetchone()
-                if not r: return self._send(404, {"error": "not found"})
-                if r["status"] == "saved": return self._send(409, {"error": "saved report is locked — reopen first"})
-                db.execute("UPDATE weekly_status_reports SET summary=?, overview_bullets_json=?, results_achieved_json=?, previewed_activities_json=?, lead_username=?, updated_at=datetime('now') WHERE id=?",
-                           (body.get("summary", r["summary"]), json.dumps(body.get("overview_bullets", json.loads(r["overview_bullets_json"] or "[]"))), json.dumps(body.get("results_achieved", json.loads(r["results_achieved_json"] or "[]"))), json.dumps(body.get("previewed_activities", json.loads(r["previewed_activities_json"] or "[]"))), body.get("lead_username", r["lead_username"]), body.get("id")))
-                db.commit(); return self._send(200, {"ok": True})
-            if path == "/api/status-reports/save":
-                me = self._user()
-                if not me: return self._send(401, {"error": "Not logged in"})
-                r = db.execute("SELECT * FROM weekly_status_reports WHERE id=?", (body.get("id"),)).fetchone()
-                if not r: return self._send(404, {"error": "not found"})
-                rag = _compute_project_hub_rag(db, r["project_id"])
-                db.execute("UPDATE weekly_status_reports SET hub_rag=?, hub_rag_reason=?, deliverables_snapshot_json=?, raid_snapshot_json=?, status='saved', saved_at=?, saved_by=?, updated_at=datetime('now') WHERE id=?",
-                           (rag["rag"], rag["reason"], json.dumps(rag["deliverables"]), json.dumps(rag["raid"]), datetime.now(timezone.utc).isoformat(), me["username"], body.get("id")))
-                db.commit(); return self._send(200, {"ok": True, "hub_rag": rag["rag"]})
-            if path == "/api/status-reports/reopen":
-                me = self._user()
-                if not me: return self._send(401, {"error": "Not logged in"})
-                db.execute("UPDATE weekly_status_reports SET status='draft', saved_at=NULL, saved_by=NULL, updated_at=datetime('now') WHERE id=?", (body.get("id"),))
-                db.commit(); return self._send(200, {"ok": True})
-            if path == "/api/status-reports/delete":
-                me = self._user()
-                if not me: return self._send(401, {"error": "Not logged in"})
-                r = db.execute("SELECT * FROM weekly_status_reports WHERE id=?", (body.get("id"),)).fetchone()
-                if not r: return self._send(404, {"error": "not found"})
-                if r["status"] == "saved" and me["role"] != "admin": return self._send(403, {"error": "only admin can delete saved reports"})
-                db.execute("DELETE FROM weekly_status_reports WHERE id=?", (body.get("id"),))
-                db.commit(); return self._send(200, {"ok": True})
-            if path == "/api/customers/enrich":
-                me = self._user()
-                if not me: return self._send(401, {"error": "Not logged in"})
-                if not ((me["can_manage_customers"] if "can_manage_customers" in me.keys() else 0) or me["role"] == "admin"): return self._send(403, {"error": "Customer management not enabled"})
-                return self._send(200, enrich_customer_from_web(body.get("name", ""), body.get("country", ""), body.get("country_code", "")))
-            if path.endswith("/refresh") and path.startswith("/api/customers/"):
-                me = self._user()
-                if not me: return self._send(401, {"error": "Not logged in"})
-                if not ((me["can_manage_customers"] if "can_manage_customers" in me.keys() else 0) or me["role"] == "admin"): return self._send(403, {"error": "Customer management not enabled"})
-                cid = path.split("/api/customers/")[-1].split("/")[0]
-                cu = db.execute("SELECT * FROM customers WHERE id=?", (cid,)).fetchone()
-                if not cu: return self._send(404, {"error": "not found"})
-                r = enrich_customer_from_web(cu["name"], cu["country"], cu["country_code"])
+                log_error(db, "INFO", "mail", "password reset", f"mail accepted for {to} via {via}")
+            return self._send(200, {"ok": True, "message": "If the account exists, a reset link has been sent"})
+        if path == "/api/reset/validate":
+            tok = body.get("token", "")
+            r = db.execute("SELECT username, expires, used FROM password_resets WHERE token=?", (tok,)).fetchone()
+            if not r or r["used"] == "1" or r["expires"] < datetime.now(timezone.utc).isoformat():
+                return self._send(400, {"error": "Invalid or expired link"})
+            return self._send(200, {"ok": True, "username": r["username"]})
+        if path == "/api/reset":
+            tok = body.get("token", "")
+            pw = body.get("password") or ""
+            if len(pw) < 4:
+                return self._send(400, {"error": "Password must be at least 4 characters"})
+            r = db.execute("SELECT username, expires, used FROM password_resets WHERE token=?", (tok,)).fetchone()
+            if not r or r["used"] == "1" or r["expires"] < datetime.now(timezone.utc).isoformat():
+                return self._send(400, {"error": "Invalid or expired link"})
+            claimed = db.execute("UPDATE password_resets SET used='1' WHERE token=? AND used='0'", (tok,))
+            if claimed.rowcount != 1:
+                db.rollback()
+                return self._send(400, {"error": "Invalid or expired link"})
+            db.execute("UPDATE users SET password=? WHERE username=?", (hash_pw(pw), r["username"]))
+            db.execute("DELETE FROM sessions WHERE username=?", (r["username"],))
+            db.commit()
+            return self._send(200, {"ok": True, "message": "Password updated. You can sign in now."})
+        if path == "/api/mail/test":
+            me = self._user()
+            if not me: return self._send(401, {"error": "Not logged in"})
+            to = body.get("to") or "test@localhost"
+            via = send_mail(db, to, "The Hub — SMTP test", "SMTP works. — The Hub")
+            return self._send(200, {"ok": True, "via": via})
+        if path == "/api/logout":
+            db.execute("DELETE FROM sessions WHERE token=?", (self.headers.get("X-Auth-Token",""),))
+            db.commit(); return self._send(200, {"ok": True})
+        if path == "/api/contracts":
+            me = self._user()
+            if not me: return self._send(401, {"error": "Not logged in"})
+            if not (me["can_manage_contracts"] if "can_manage_contracts" in me.keys() else 0) and me["role"] != "admin": return self._send(403, {"error": "Contract management not enabled for your user type"})
+            cid = body.get("id") or ("CTR-" + uuid.uuid4().hex[:6].upper())
+            exists = db.execute("SELECT id FROM contracts WHERE id=?", (cid,)).fetchone()
+            cols = "name, supplier_contract_id, client_name, supplier_entity, start_date, end_date, currency, total_budget, opening_remaining_budget, default_hourly_rate, default_task_label, default_period_hours, overtime_rate, standby_rate, travel_rate, worker_name, worker_email, worker_phone, worker_color, client_contact_name, client_contact_email, client_contact_phone, client_contact_color, supplier_contact_name, supplier_contact_email, supplier_contact_phone, supplier_contact_color, time_reporter_name, time_reporter_email, time_reporter_phone, time_reporter_color, time_reporter_same_as_worker, notice_text, allow_pdf_attachment, status, is_default"
+            clist = cols.replace(", ",",").split(",")
+            vals = []
+            for c in clist:
+                v = body.get(c)
+                if v is None or v == "":
+                    if c.endswith(("budget","rate","hours")): v = 0 if c != "opening_remaining_budget" else None
+                    elif c in ("status",): v = "active"
+                    elif c in ("allow_pdf_attachment","is_default","time_reporter_same_as_worker"): v = 1 if c != "is_default" else 0
+                    elif c == "currency": v = "SEK"
+                    else: v = ""
+                elif c.endswith(("budget","rate","hours")):
+                    v = float(v)
+                vals.append(v)
+            if body.get("is_default"): db.execute("UPDATE contracts SET is_default=0")
+            if exists:
+                db.execute(f"UPDATE contracts SET {', '.join(c+'=?' for c in cols.replace(', ',',').split(','))}, updated_at=datetime('now') WHERE id=?", vals + [cid])
+            else:
+                db.execute(f"INSERT INTO contracts (id, {cols}, created_at, updated_at) VALUES (?, {', '.join('?'*len(cols.split(', ')))}, datetime('now'), datetime('now'))", [cid] + vals)
+            db.commit(); return self._send(200, {"ok": True, "id": cid})
+        if path.endswith("/status") and path.startswith("/api/contracts/"):
+            me = self._user()
+            if not me: return self._send(401, {"error": "Not logged in"})
+            if not _perms(me)["can_manage_contracts"] and me["role"] != "admin":
+                return self._send(403, {"error": "Contract management not enabled for your user type"})
+            cid = path.split("/api/contracts/")[-1].split("/")[0]
+            if body.get("status") not in ("active", "archived"):
+                return self._send(400, {"error": "invalid status"})
+            if not db.execute("SELECT 1 FROM contracts WHERE id=?", (cid,)).fetchone():
+                return self._send(404, {"error": "contract not found"})
+            if body.get("status") == "archived" and db.execute("SELECT 1 FROM time_reports WHERE contract_id=?", (cid,)).fetchone():
+                return self._send(409, {"error": "Contract is referenced by time reports — unlink first"})
+            db.execute("UPDATE contracts SET status=?, updated_at=datetime('now') WHERE id=?", (body.get("status"), cid))
+            db.commit(); return self._send(200, {"ok": True})
+        if path == "/api/programs/contracts":
+            me = self._user()
+            if not me: return self._send(401, {"error": "Not logged in"})
+            if not _perms(me)["can_manage_contracts"] and me["role"] != "admin":
+                return self._send(403, {"error": "Contract management not enabled for your user type"})
+            if not db.execute("SELECT 1 FROM programs WHERE id=?", (body.get("program_id"),)).fetchone():
+                return self._send(404, {"error": "program not found"})
+            contract_ids = [c[0] for c in body.get("contracts", [])]
+            if len(contract_ids) != len(set(contract_ids)) or sum(1 for c in body.get("contracts", []) if c[1]) > 1:
+                return self._send(400, {"error": "duplicate contracts or multiple primary contracts"})
+            db.execute("DELETE FROM program_contracts WHERE program_id=?", (body.get("program_id"),))
+            for cid, prim in body.get("contracts", []):
+                db.execute("INSERT OR IGNORE INTO program_contracts (program_id, contract_id, is_primary) VALUES (?,?,?)", (body.get("program_id"), cid, 1 if prim else 0))
+            db.commit(); return self._send(200, {"ok": True})
+        if path == "/api/programs/projects":
+            me = self._user()
+            if not me: return self._send(401, {"error": "Not logged in"})
+            if not _can_manage_programs(me):
+                return self._send(403, {"error": "Program management not enabled for your user type"})
+            shared = db.execute("SELECT value FROM app_settings WHERE key='allow_shared_projects'").fetchone()["value"] == "1"
+            moved = []
+            for pid in body.get("project_ids", []):
+                cur = db.execute("SELECT program_id FROM program_projects WHERE project_id=? LIMIT 1", (pid,)).fetchone()
+                if cur and cur["program_id"] != body.get("program_id"):
+                    if not shared and not body.get("confirm_move"):
+                        return self._send(409, {"error": "move", "from": cur["program_id"], "to": body.get("program_id"), "project_id": pid})
+                    db.execute("DELETE FROM program_projects WHERE project_id=?", (pid,))
+                    moved.append(pid)
+                db.execute("INSERT OR IGNORE INTO program_projects (id, program_id, project_id, created_at) VALUES (?,?,?,datetime('now'))", ("PP-" + body.get("program_id") + "-" + pid, body.get("program_id"), pid))
+                db.execute("UPDATE projects SET program_id=? WHERE id=?", (body.get("program_id"), pid))
+            db.commit(); return self._send(200, {"ok": True, "moved": moved})
+        if path.startswith("/api/timereport/") and path.endswith("/link"):
+            me = self._user()
+            if not me: return self._send(401, {"error": "Not logged in"})
+            rid = path.split("/api/timereport/")[-1].split("/")[0]
+            report = db.execute("SELECT owner, status FROM time_reports WHERE id=?", (rid,)).fetchone()
+            if not report:
+                return self._send(404, {"error": "time report not found"})
+            if report["owner"] != me["username"] and me["role"] != "admin":
+                return self._send(403, {"error": "forbidden"})
+            if report["status"] != "draft" and me["role"] != "admin":
+                return self._send(409, {"error": "time report is locked"})
+            if not db.execute("SELECT 1 FROM program_contracts WHERE program_id=? AND contract_id=?", (body.get("program_id"), body.get("contract_id"))).fetchone():
+                return self._send(400, {"error": "Contract is not linked to this Program"})
+            db.execute("UPDATE time_reports SET program_id=?, contract_id=?, needs_link=0, updated_at=datetime('now') WHERE id=?", (body.get("program_id"), body.get("contract_id"), rid))
+            log_history(db, rid, "link_changed", "Program/Contract link", None, f"{body.get('program_id')} / {body.get('contract_id')}", me["username"])
+            db.commit(); return self._send(200, {"ok": True})
+        if path == "/api/customers":
+            me = self._user()
+            if not me: return self._send(401, {"error": "Not logged in"})
+            if not (me["can_manage_customers"] if "can_manage_customers" in me.keys() else 0) and me["role"] != "admin": return self._send(403, {"error": "Customer management not enabled for your user type"})
+            if not (body.get("name") or "").strip():
+                return self._send(400, {"error": "name required"})
+            if body.get("status") and body["status"] not in ("active", "archived"):
+                return self._send(400, {"error": "invalid status"})
+            cid = body.get("id") or ("CUST-" + uuid.uuid4().hex[:6].upper())
+            if not body.get("id") and body.get("auto_enrich") and body.get("name"):
+                r = enrich_customer_from_web(body.get("name", ""), body.get("country", ""), body.get("country_code", ""))
                 e = r["enriched"]
-                if e:
-                    db.execute("UPDATE customers SET legal_name=COALESCE(NULLIF(?, ''), legal_name), lei=COALESCE(NULLIF(?, ''), lei), org_number=COALESCE(NULLIF(?, ''), org_number), address=COALESCE(NULLIF(?, ''), address), city=COALESCE(NULLIF(?, ''), city), postal_code=COALESCE(NULLIF(?, ''), postal_code), industry=COALESCE(NULLIF(?, ''), industry), website=COALESCE(NULLIF(?, ''), website), logo_url=COALESCE(NULLIF(?, ''), logo_url), summary=COALESCE(NULLIF(?, ''), summary), enrichment_sources=?, enriched_at=datetime('now'), updated_at=datetime('now') WHERE id=?",
-                               (e.get("legal_name", ""), e.get("lei", ""), e.get("org_number", ""), e.get("address", ""), e.get("city", ""), e.get("postal_code", ""), e.get("industry", ""), e.get("website", ""), e.get("logo_url", ""), e.get("summary", ""), json.dumps(r["sources"]), cid))
-                    db.commit()
-                return self._send(200, r)
-            if path == "/api/resources/import-existing":
-                me = self._user()
-                if not me: return self._send(401, {"error": "Not logged in"})
-                cands = set()
-                for u in db.execute("SELECT username, name FROM users"): cands.add((u["username"], u["name"]))
-                for p in db.execute("SELECT pm FROM projects WHERE pm<>''"): cands.add((p["pm"], p["pm"]))
-                for d in db.execute("SELECT DISTINCT owner FROM deliverables WHERE owner<>''"): cands.add((d["owner"], d["owner"]))
-                for t in db.execute("SELECT DISTINCT owner FROM time_entries WHERE owner<>''"): cands.add((t["owner"], t["owner"]))
-                imported, skipped = [], 0
-                for handle, name in sorted(cands):
-                    if handle.lower() in GENERIC_OWNERS: skipped += 1; continue
-                    if db.execute("SELECT 1 FROM resources WHERE username=? OR lower(full_name)=lower(?)", (handle, name)).fetchone(): continue
-                    rid = "RES-" + uuid.uuid4().hex[:6].upper()
-                    u = db.execute("SELECT email, phone FROM users WHERE username=?", (handle,)).fetchone()
-                    db.execute("INSERT INTO resources (id, full_name, username, email, phone, weekly_capacity_hours, status, created_at, updated_at) VALUES (?,?,?,?,?,40,'active',datetime('now'),datetime('now'))",
-                               (rid, name or handle, handle if db.execute("SELECT 1 FROM users WHERE username=?", (handle,)).fetchone() else None, u["email"] if u else "", u["phone"] if u else ""))
-                    imported.append({"id": rid, "name": name or handle})
-                db.commit()
-                return self._send(200, {"imported_count": len(imported), "skipped_generic": skipped, "resources": imported})
-            if path == "/api/resources/reassign-owner":
-                me = self._user()
-                if not me: return self._send(401, {"error": "Not logged in"})
-                r = db.execute("SELECT * FROM resources WHERE id=?", (body.get("resource_id"),)).fetchone()
-                if not r: return self._send(404, {"error": "resource not found"})
-                name = r["full_name"]
-                if body.get("entity_type") == "deliverable":
-                    db.execute("UPDATE deliverables SET owner=? WHERE id=?", (name, body.get("id")))
-                else:
-                    db.execute("UPDATE projects SET pm=? WHERE id=?", (name, body.get("id")))
-                db.commit(); return self._send(200, {"ok": True})
-            if path == "/api/resources/allocations":
-                me = self._user()
-                if not me: return self._send(401, {"error": "Not logged in"})
-                if body.get("end_date") < body.get("start_date"): return self._send(400, {"error": "end_date before start_date"})
-                aid = body.get("id") or ("ALC-" + uuid.uuid4().hex[:6].upper())
-                if not db.execute("SELECT 1 FROM resources WHERE id=?", (body.get("resource_id"),)).fetchone():
-                    return self._send(400, {"error": "unknown resource_id"})
-                warn = None
-                for t in db.execute("SELECT * FROM resource_time_off WHERE resource_id=? AND start_date<=? AND end_date>=?", (body.get("resource_id"), body.get("end_date"), body.get("start_date"))):
-                    warn = "overlaps time off " + t["start_date"]
-                cols = "resource_id, program_id, project_id, role_on_project, allocation_type, input_mode, allocation_pct, hours_per_week, start_date, end_date, status, notes"
-                vals = [body.get(c) if body.get(c) not in (None, "") else ("active" if c == "status" else ("hard" if c == "allocation_type" else ("pct" if c == "input_mode" else ""))) for c in cols.split(", ")]
-                if db.execute("SELECT 1 FROM resource_allocations WHERE id=?", (aid,)).fetchone():
-                    db.execute(f"UPDATE resource_allocations SET {', '.join(c+'=?' for c in cols.split(', '))}, updated_at=datetime('now') WHERE id=?", vals + [aid])
-                else:
-                    db.execute(f"INSERT INTO resource_allocations (id, {cols}, created_at, updated_at) VALUES (?, {', '.join('?'*len(cols.split(', ')))}, datetime('now'), datetime('now'))", [aid] + vals)
-                db.commit(); return self._send(200, {"ok": True, "id": aid, "warning": warn})
-            if path.startswith("/api/resources/allocations/") and path.endswith("/delete"):
-                db.execute("DELETE FROM resource_allocations WHERE id=?", (path.split("/")[-2],)); db.commit()
-                return self._send(200, {"ok": True})
-            if path == "/api/resources/time-off":
-                me = self._user()
-                if not me: return self._send(401, {"error": "Not logged in"})
-                if body.get("end_date") < body.get("start_date"): return self._send(400, {"error": "end_date before start_date"})
-                tid = body.get("id") or ("OFF-" + uuid.uuid4().hex[:6].upper())
-                cols = "resource_id, start_date, end_date, hours_per_day, reason_type, note"
-                vals = [body.get(c) if body.get(c) not in (None, "") else (8.0 if c == "hours_per_day" else ("vacation" if c == "reason_type" else "")) for c in cols.split(", ")]
-                if db.execute("SELECT 1 FROM resource_time_off WHERE id=?", (tid,)).fetchone():
-                    db.execute(f"UPDATE resource_time_off SET {', '.join(c+'=?' for c in cols.split(', '))} WHERE id=?", vals + [tid])
-                else:
-                    db.execute(f"INSERT INTO resource_time_off (id, {cols}, created_at) VALUES (?, {', '.join('?'*len(cols.split(', ')))}, datetime('now'))", [tid] + vals)
-                db.commit(); return self._send(200, {"ok": True, "id": tid})
-            if path.startswith("/api/resources/time-off/") and path.endswith("/delete"):
-                db.execute("DELETE FROM resource_time_off WHERE id=?", (path.split("/")[-2],)); db.commit()
-                return self._send(200, {"ok": True})
-            if path.endswith("/status") and path.startswith("/api/resources/"):
-                me = self._user()
-                if not me: return self._send(401, {"error": "Not logged in"})
-                rid = path.split("/api/resources/")[-1].split("/")[0]
-                db.execute("UPDATE resources SET status=?, updated_at=datetime('now') WHERE id=?", (body.get("status"), rid))
-                db.commit(); return self._send(200, {"ok": True})
-            if path == "/api/resources":
-                me = self._user()
-                if not me: return self._send(401, {"error": "Not logged in"})
-                rid = body.get("id") or ("RES-" + uuid.uuid4().hex[:6].upper())
-                cols = "full_name, username, email, phone, role_title, resource_type, vendor_org, department, region, site_name, weekly_capacity_hours, hourly_cost_rate, hourly_bill_rate, currency, avatar_color, status, notes"
+                for k, v in e.items():
+                    if v and not body.get(k): body[k] = v
+                body["enrichment_sources"] = json.dumps(r["sources"])
+                body["enriched_at"] = datetime.now(timezone.utc).isoformat()
+            cols = "name, legal_name, code, country, country_code, city, postal_code, address, org_number, lei, industry, website, logo_url, summary, primary_contact_name, primary_contact_email, enrichment_sources, enriched_at, status, notes"
+            vals = [body.get(c) if body.get(c) not in (None, "") else ("active" if c == "status" else "") for c in cols.split(", ")]
+            if db.execute("SELECT 1 FROM customers WHERE id=?", (cid,)).fetchone():
+                old = db.execute("SELECT name FROM customers WHERE id=?", (cid,)).fetchone()["name"]
+                db.execute(f"UPDATE customers SET {', '.join(c+'=?' for c in cols.split(', '))}, updated_at=datetime('now') WHERE id=?", vals + [cid])
+                if body.get("name") and body.get("name") != old:
+                    db.execute("UPDATE contracts SET client_name=? WHERE customer_id=?", (body.get("name"), cid))
+                    db.execute("UPDATE programs SET customer=? WHERE customer_id=?", (body.get("name"), cid))
+            else:
+                db.execute(f"INSERT INTO customers (id, {cols}, created_at, updated_at) VALUES (?, {', '.join('?'*len(cols.split(', ')))}, datetime('now'), datetime('now'))", [cid] + vals)
+            db.commit(); return self._send(200, {"ok": True, "id": cid})
+        if path.endswith("/status") and path.startswith("/api/customers/"):
+            me = self._user()
+            if not me: return self._send(401, {"error": "Not logged in"})
+            if not _perms(me)["can_manage_customers"] and me["role"] != "admin":
+                return self._send(403, {"error": "Customer management not enabled for your user type"})
+            cid = path.split("/api/customers/")[-1].split("/")[0]
+            if not db.execute("SELECT 1 FROM customers WHERE id=?", (cid,)).fetchone():
+                return self._send(404, {"error": "customer not found"})
+            if body.get("status") not in ("active", "archived"): return self._send(400, {"error": "invalid status"})
+            db.execute("UPDATE customers SET status=?, updated_at=datetime('now') WHERE id=?", (body.get("status"), cid))
+            db.commit(); return self._send(200, {"ok": True})
+        if path == "/api/customers/delete":
+            me = self._user()
+            if not _perms(me)["can_manage_customers"] and me["role"] != "admin":
+                return self._send(403, {"error": "Customer management not enabled for your user type"})
+            cid = body.get("id")
+            if not db.execute("SELECT 1 FROM customers WHERE id=?", (cid,)).fetchone():
+                return self._send(404, {"error": "customer not found"})
+            linked = db.execute("SELECT (SELECT COUNT(*) FROM contracts WHERE customer_id=?) + (SELECT COUNT(*) FROM programs WHERE customer_id=?) AS n", (cid, cid)).fetchone()["n"]
+            if linked:
+                return self._send(409, {"error": "customer is linked to contracts or programs"})
+            db.execute("DELETE FROM customers WHERE id=?", (cid,))
+            db.commit()
+            return self._send(200, {"ok": True})
+        if path == "/api/entities":
+            me = self._user()
+            if not _perms(me)["can_manage_customers"] and me["role"] != "admin":
+                return self._send(403, {"error": "Entity management not enabled for your user type"})
+            name = (body.get("name") or "").strip()
+            if not name:
+                return self._send(400, {"error": "name required"})
+            eid = body.get("id") or "ENT-" + uuid.uuid4().hex[:6].upper()
+            parent_id = body.get("parent_id") or None
+            if parent_id == eid:
+                return self._send(409, {"error": "entity cannot be its own parent"})
+            if parent_id and not db.execute("SELECT 1 FROM entities WHERE id=?", (parent_id,)).fetchone():
+                return self._send(400, {"error": "parent entity not found"})
+            if parent_id:
+                cursor = parent_id
+                visited = set()
+                while cursor and cursor not in visited:
+                    visited.add(cursor)
+                    if cursor == eid:
+                        return self._send(409, {"error": "parent move would create a cycle"})
+                    row = db.execute("SELECT parent_id FROM entities WHERE id=?", (cursor,)).fetchone()
+                    cursor = row["parent_id"] if row else None
+                if cursor:
+                    return self._send(409, {"error": "existing entity hierarchy contains a cycle"})
+            cols = ["name","code","legal_name","country","city","parent_id","lead_username","status","notes"]
+            vals = [body.get(c) if body.get(c) not in (None, "") else ("active" if c == "status" else None if c == "parent_id" else "") for c in cols]
+            if db.execute("SELECT 1 FROM entities WHERE id=?", (eid,)).fetchone():
+                db.execute(f"UPDATE entities SET {', '.join(c+'=?' for c in cols)}, updated_at=datetime('now') WHERE id=?", vals + [eid])
+            else:
+                db.execute(f"INSERT INTO entities (id, {', '.join(cols)}, created_at, updated_at) VALUES (?, {', '.join('?' * len(cols))}, datetime('now'), datetime('now'))", [eid] + vals)
+            db.commit()
+            return self._send(200, {"ok": True, "id": eid})
+        if path == "/api/entities/delete":
+            me = self._user()
+            if not _perms(me)["can_manage_customers"] and me["role"] != "admin":
+                return self._send(403, {"error": "Entity management not enabled for your user type"})
+            eid = body.get("id")
+            if not db.execute("SELECT 1 FROM entities WHERE id=?", (eid,)).fetchone():
+                return self._send(404, {"error": "entity not found"})
+            linked = db.execute("SELECT (SELECT COUNT(*) FROM projects WHERE entity_id=?) + (SELECT COUNT(*) FROM entities WHERE parent_id=?) AS n", (eid, eid)).fetchone()["n"]
+            if linked:
+                return self._send(409, {"error": "entity has linked projects or child entities"})
+            db.execute("DELETE FROM entities WHERE id=?", (eid,))
+            db.commit()
+            return self._send(200, {"ok": True})
+        if path == "/api/entities/move":
+            me = self._user()
+            if not _perms(me)["can_manage_customers"] and me["role"] != "admin":
+                return self._send(403, {"error": "Entity management not enabled for your user type"})
+            eid, parent_id = body.get("id"), body.get("parent_id") or None
+            current = db.execute("SELECT parent_id FROM entities WHERE id=?", (eid,)).fetchone()
+            if not current:
+                return self._send(404, {"error": "entity not found"})
+            if parent_id == eid:
+                return self._send(409, {"error": "entity cannot be its own parent"})
+            cursor = parent_id
+            visited = set()
+            while cursor and cursor not in visited:
+                visited.add(cursor)
+                if cursor == eid:
+                    return self._send(409, {"error": "parent move would create a cycle"})
+                row = db.execute("SELECT parent_id FROM entities WHERE id=?", (cursor,)).fetchone()
+                if parent_id and not row:
+                    return self._send(400, {"error": "parent entity not found"})
+                cursor = row["parent_id"] if row else None
+            if cursor:
+                return self._send(409, {"error": "existing entity hierarchy contains a cycle"})
+            linked = db.execute("SELECT (SELECT COUNT(*) FROM projects WHERE entity_id=?) + (SELECT COUNT(*) FROM entities WHERE parent_id=?) AS n", (eid, eid)).fetchone()["n"]
+            if current["parent_id"] != parent_id and linked and not body.get("confirm_move"):
+                return self._send(409, {"conflict": True, "id": eid, "from": current["parent_id"], "to": parent_id, "linked": linked})
+            db.execute("UPDATE entities SET parent_id=?, updated_at=datetime('now') WHERE id=?", (parent_id, eid))
+            db.commit()
+            return self._send(200, {"ok": True})
+        if path == "/api/entities/project-move":
+            me = self._user()
+            if not _perms(me)["can_manage_customers"] and me["role"] != "admin":
+                return self._send(403, {"error": "Entity management not enabled for your user type"})
+            pid, eid = body.get("project_id"), body.get("entity_id") or None
+            project = db.execute("SELECT entity_id FROM projects WHERE id=?", (pid,)).fetchone()
+            if not project:
+                return self._send(404, {"error": "project not found"})
+            if eid and not db.execute("SELECT 1 FROM entities WHERE id=? AND status='active'", (eid,)).fetchone():
+                return self._send(400, {"error": "target entity not found or archived"})
+            if project["entity_id"] != eid and project["entity_id"] and not body.get("confirm_move"):
+                return self._send(409, {"conflict": True, "project_id": pid, "from": project["entity_id"], "to": eid})
+            db.execute("UPDATE projects SET entity_id=? WHERE id=?", (eid, pid))
+            db.commit()
+            return self._send(200, {"ok": True})
+        if path.startswith("/api/roadmap/"):
+            me = self._user()
+            if not me: return self._send(401, {"error": "Not logged in"})
+            if not (me["can_edit_work"] if "can_edit_work" in me.keys() else 1) and me["role"] != "admin": return self._send(403, {"error": "Read-only user type cannot modify records"})
+            sub = path[len("/api/roadmap/"):]
+            if sub == "waves/save":
+                wid = body.get("id") or ("WAVE-" + uuid.uuid4().hex[:6].upper())
+                cols = "program_id, track_id, release_id, name, date_mode, start_date_override, go_live_date_override, milestone_type, show_project_callout, color_override, notes"
                 vals = []
                 for c in cols.split(", "):
                     v = body.get(c)
-                    if v in (None, "") and c.endswith(("rate",)): v = None
-                    elif v in (None, "") and c not in ("username", "hourly_cost_rate", "hourly_bill_rate"): v = {"resource_type": "internal", "currency": "SEK", "status": "active", "weekly_capacity_hours": 40.0}.get(c, "")
-                    elif c == "weekly_capacity_hours" and v not in (None, ""): v = float(v)
+                    if v in (None, ""): v = {"date_mode": "auto", "milestone_type": "go_live"}.get(c, None if c == "release_id" else "")
                     vals.append(v)
-                if db.execute("SELECT 1 FROM resources WHERE id=?", (rid,)).fetchone():
-                    db.execute(f"UPDATE resources SET {', '.join(c+'=?' for c in cols.split(', '))}, updated_at=datetime('now') WHERE id=?", vals + [rid])
+                if db.execute("SELECT 1 FROM roadmap_waves WHERE id=?", (wid,)).fetchone():
+                    db.execute(f"UPDATE roadmap_waves SET {', '.join(c+'=?' for c in cols.split(', '))}, updated_at=datetime('now') WHERE id=?", vals + [wid])
                 else:
-                    db.execute(f"INSERT INTO resources (id, {cols}, created_at, updated_at) VALUES (?, {', '.join('?'*len(cols.split(', ')))}, datetime('now'), datetime('now'))", [rid] + vals)
-                db.execute("DELETE FROM resource_skills WHERE resource_id=?", (rid,))
-                for sk in body.get("skills") or []:
-                    db.execute("INSERT OR IGNORE INTO resource_skills (id, resource_id, skill_name, proficiency) VALUES (?,?,?,?)", ("SK-" + uuid.uuid4().hex[:8], rid, sk["name"], int(sk.get("proficiency", 2))))
+                    db.execute(f"INSERT INTO roadmap_waves (id, {cols}, created_at, updated_at) VALUES (?, {', '.join('?'*len(cols.split(', ')))}, datetime('now'), datetime('now'))", [wid] + vals)
+                db.execute("DELETE FROM roadmap_wave_projects WHERE wave_id=?", (wid,))
+                for i, pid in enumerate(body.get("project_ids", [])):
+                    if db.execute("SELECT 1 FROM projects WHERE id=? AND program_id=?", (pid, body.get("program_id"))).fetchone():
+                        db.execute("INSERT OR IGNORE INTO roadmap_wave_projects (wave_id, program_id, project_id, sort_order) VALUES (?,?,?,?)", (wid, body.get("program_id"), pid, i))
+                        db.execute("UPDATE projects SET roadmap_track_id=? WHERE id=?", (body.get("track_id"), pid))
+                db.commit(); return self._send(200, {"ok": True, "id": wid})
+            if sub == "waves/delete":
+                wid = body.get("id")
+                if not db.execute("SELECT 1 FROM roadmap_waves WHERE id=?", (wid,)).fetchone() and not db.execute("SELECT 1 FROM roadmap_items WHERE id=? AND item_type='wave'", (wid,)).fetchone():
+                    return self._send(404, {"error": "wave not found"})
+                db.execute("DELETE FROM roadmap_dependencies WHERE source_item_id=? OR target_item_id=?", (wid, wid))
+                db.execute("DELETE FROM roadmap_waves WHERE id=?", (wid,))
+                db.execute("DELETE FROM roadmap_items WHERE id=? AND item_type='wave'", (wid,))
+                db.commit()
+                return self._send(200, {"ok": True})
+            if sub == "project/place":
+                db.execute("UPDATE projects SET roadmap_track_id=COALESCE(?, roadmap_track_id), go_live_date=COALESCE(NULLIF(?,''), go_live_date), milestone_type=COALESCE(?, milestone_type), show_on_roadmap=COALESCE(?, show_on_roadmap) WHERE id=?",
+                           (body.get("track_id"), body.get("go_live_date", ""), body.get("milestone_type"), body.get("show_on_roadmap"), body.get("project_id")))
+                if body.get("unbundle"):
+                    db.execute("DELETE FROM roadmap_wave_projects WHERE project_id=? AND program_id=(SELECT program_id FROM projects WHERE id=?)", (body.get("project_id"), body.get("project_id")))
+                db.commit(); return self._send(200, {"ok": True})
+            if sub == "tracks/save":
+                tid = body.get("id") or ("TRK-" + uuid.uuid4().hex[:6].upper())
+                if db.execute("SELECT 1 FROM roadmap_tracks WHERE id=?", (tid,)).fetchone():
+                    db.execute("UPDATE roadmap_tracks SET name=?, color=?, position=? WHERE id=?", (body.get("name"), body.get("color", "#1D63ED"), body.get("position", 0), tid))
+                else:
+                    db.execute("INSERT INTO roadmap_tracks (id, program_id, name, color, position) VALUES (?,?,?,?,?)", (tid, body.get("program_id"), body.get("name"), body.get("color", "#1D63ED"), body.get("position", 0)))
+                db.commit(); return self._send(200, {"ok": True, "id": tid})
+            if sub == "tracks/delete":
+                tid = body.get("id")
+                if not db.execute("SELECT 1 FROM roadmap_tracks WHERE id=?", (tid,)).fetchone():
+                    return self._send(404, {"error": "track not found"})
+                linked = db.execute("SELECT (SELECT COUNT(*) FROM roadmap_items WHERE track_id=?) + (SELECT COUNT(*) FROM roadmap_waves WHERE track_id=?) + (SELECT COUNT(*) FROM projects WHERE roadmap_track_id=?) AS n", (tid, tid, tid)).fetchone()["n"]
+                if linked:
+                    return self._send(409, {"error": "move projects, waves, and items off this track before deleting it"})
+                db.execute("DELETE FROM roadmap_tracks WHERE id=?", (tid,))
+                db.commit()
+                return self._send(200, {"ok": True})
+            if sub == "releases/save":
+                rid = body.get("id") or ("REL-" + uuid.uuid4().hex[:6].upper())
+                if db.execute("SELECT 1 FROM roadmap_releases WHERE id=?", (rid,)).fetchone():
+                    db.execute("UPDATE roadmap_releases SET code=?, release_date=?, label=? WHERE id=?", (body.get("code"), body.get("release_date"), body.get("label", ""), rid))
+                else:
+                    db.execute("INSERT INTO roadmap_releases (id, program_id, code, release_date, label) VALUES (?,?,?,?,?)", (rid, body.get("program_id"), body.get("code"), body.get("release_date"), body.get("label", "")))
                 db.commit(); return self._send(200, {"ok": True, "id": rid})
-            if path == "/api/kanban/move-project-program":
-                me = self._user()
-                if not me: return self._send(401, {"error": "Not logged in"})
-                pid, tgt = body.get("project_id"), body.get("target_program_id")
-                tables = {r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
-                shared = db.execute("SELECT value FROM app_settings WHERE key='allow_shared_projects'").fetchone()["value"] == "1"
-                if "program_projects" in tables:
-                    cur = db.execute("SELECT program_id FROM program_projects WHERE project_id=? LIMIT 1", (pid,)).fetchone()
-                    if tgt and cur and cur["program_id"] != tgt and not shared and not body.get("confirm_move"):
-                        cp = db.execute("SELECT name FROM programs WHERE id=?", (cur["program_id"],)).fetchone()
-                        return self._send(409, {"conflict": True, "project_id": pid, "current_program_id": cur["program_id"], "current_program_name": cp["name"] if cp else cur["program_id"], "target_program_id": tgt})
-                    if cur and cur["program_id"] != tgt:
-                        db.execute("DELETE FROM program_projects WHERE project_id=?", (pid,))
-                    if tgt:
-                        db.execute("INSERT OR IGNORE INTO program_projects (id, program_id, project_id, created_at) VALUES (?,?,?,datetime('now'))", ("PP-" + tgt + "-" + pid, tgt, pid))
-                    else:
-                        db.execute("DELETE FROM program_projects WHERE project_id=?", (pid,))
-                    db.execute("UPDATE projects SET program_id=? WHERE id=?", (tgt or "PRG-01", pid))
-                else:
-                    db.execute("UPDATE projects SET program_id=? WHERE id=?", (tgt or "PRG-01", pid))
-                db.commit(); return self._send(200, {"ok": True})
-            if path == "/api/kanban/link-contract-program":
-                me = self._user()
-                if not me: return self._send(401, {"error": "Not logged in"})
-                tables = {r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
-                if "program_contracts" not in tables:
-                    return self._send(400, {"error": "multi-contract tables not initialized yet"})
-                cid, pg, act = body.get("contract_id"), body.get("program_id"), body.get("action", "attach")
-                if act == "detach":
-                    db.execute("DELETE FROM program_contracts WHERE program_id=? AND contract_id=?", (pg, cid))
-                elif act == "set_primary":
-                    db.execute("UPDATE program_contracts SET is_primary=0 WHERE program_id=?", (pg,))
-                    db.execute("UPDATE program_contracts SET is_primary=1 WHERE program_id=? AND contract_id=?", (pg, cid))
-                else:
-                    db.execute("INSERT OR IGNORE INTO program_contracts (program_id, contract_id, is_primary) VALUES (?,?,0)", (pg, cid))
-                db.commit(); return self._send(200, {"ok": True})
-            if path == "/api/kanban/move-card":
-                me = self._user()
-                if not me: return self._send(401, {"error": "Not logged in"})
-                et, cid, tcol = body.get("entity_type"), body.get("id"), body.get("target_column")
-                if et == "project":
-                    db.execute("UPDATE projects SET program_phase_id=?, kanban_order=? WHERE id=?", (tcol, body.get("target_order", 0), cid))
-                    db.commit(); return self._send(200, {"ok": True})
-                STATUSES = {"not_started", "in_progress", "in_review", "blocked", "completed", "accepted", "approved", "verified"}
-                if tcol not in STATUSES: return self._send(400, {"error": "invalid status " + str(tcol)})
-                d = db.execute("SELECT * FROM deliverables WHERE id=?", (cid,)).fetchone()
-                if d: d = dict(d)
-                if not d: return self._send(404, {"error": "not found"})
-                done = tcol in ("completed", "accepted", "approved", "verified")
-                if done and not (body.get("evidence_link") or d["evidence_ref"]) and not body.get("confirm_unverified"):
-                    return self._send(409, {"needs_evidence": True, "missing_evidence": True, "missing_criterion": not (d["description"] if "description" in d.keys() else "")})
-                db.execute("UPDATE deliverables SET state=?, kanban_order=?, status_updated_at=datetime('now'), completed_at=?, evidence_ref=COALESCE(?, evidence_ref), status_change_reason=? WHERE id=?",
-                           (tcol, body.get("target_order", 0), datetime.now(timezone.utc).isoformat() if done else None, body.get("evidence_link"), body.get("reason", ""), cid))
-                tables = {r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
-                if "deliverable_snapshots" in tables:
-                    tot = db.execute("SELECT COUNT(*) c FROM deliverables").fetchone()["c"]
-                    comp = db.execute("SELECT COUNT(*) c FROM deliverables WHERE state IN ('completed','accepted','approved','verified')").fetchone()["c"]
-                    db.execute("INSERT OR REPLACE INTO deliverable_snapshots (id, snapshot_date, program_id, total_count, completed_count, remaining_count, unverified_count) VALUES (?,?,NULL,?,?,?,?)",
-                               ("SNAP-" + date.today().isoformat(), date.today().isoformat(), tot, comp, tot - comp, 0))
-                db.commit(); return self._send(200, {"ok": True})
-            if path == "/api/deliverables/add":
-                me = self._user()
-                if not me: return self._send(401, {"error": "Not logged in"})
-                did = "DEL-" + uuid.uuid4().hex[:6].upper()
-                cols = [c for c in ("title","description","workstream_id","owner","gate_id","state","due_date","forecast_date","evidence_ref","acceptance_criterion","project_id","priority","dtype","planned_hours","kanban_order") if c in [r[1] for r in db.execute("PRAGMA table_info(deliverables)")]]
-                vals = [body.get(c, {"state": "not_started", "priority": "medium", "dtype": "task"}.get(c, "")) for c in cols]
-                vals = [float(v) if c == "planned_hours" and v not in (None, "") else v for c, v in zip(cols, vals)]
-                if "due_date" not in cols: db.execute("INSERT INTO deliverables (id, title, description, workstream_id, owner, gate_id, state, due_date, project_id) VALUES (?,?,?,?,?,?,?,?,?)", (did, body.get("title",""), body.get("description",""), body.get("workstream_id",""), body.get("owner",""), body.get("gate_id","GATE-01"), body.get("state","not_started"), body.get("due_date",""), body.get("project_id","")))
-                else: db.execute(f"INSERT INTO deliverables (id, {', '.join(cols)}) VALUES (?, {', '.join('?'*len(cols))})", [did] + vals)
-                db.commit(); return self._send(200, {"ok": True, "id": did})
-            if path == "/api/raid/add":
-                me = self._user()
-                if not me: return self._send(401, {"error": "Not logged in"})
-                rid = "RAID-" + uuid.uuid4().hex[:4].upper()
-                db.execute("INSERT INTO raid (id, type, title, description, severity, status, owner, raised_date) VALUES (?,?,?,?,?,?,?,date('now'))", (rid, body.get("type","risk"), body.get("title",""), body.get("description",""), body.get("severity","medium"), body.get("status","open"), body.get("owner","")))
-                db.commit(); return self._send(200, {"ok": True, "id": rid})
-            if path == "/api/raid/update":
-                me = self._user()
-                if not me: return self._send(401, {"error": "Not logged in"})
-                cols = [c for c in ("type","title","description","severity","status","owner") if body.get(c) is not None]
-                if cols: db.execute(f"UPDATE raid SET {', '.join(c+'=?' for c in cols)} WHERE id=?", [body.get(c) for c in cols] + [body.get("id")])
-                db.commit(); return self._send(200, {"ok": True})
-            if path == "/api/raid/delete":
-                me = self._user()
-                if not me: return self._send(401, {"error": "Not logged in"})
-                db.execute("UPDATE raid SET status='closed' WHERE id=?", (body.get("id"),))
-                db.commit(); return self._send(200, {"ok": True})
-            if path == "/api/deliverables/update":
-                me = self._user()
-                if not me: return self._send(401, {"error": "Not logged in"})
-                cols = [c for c in ("title","description","acceptance_criterion","evidence_ref","owner","due_date","forecast_date","state","status_change_reason","priority","kanban_order") if c in [r[1] for r in db.execute("PRAGMA table_info(deliverables)")] and body.get(c) is not None]
-                if body.get("state"):
-                    done = body["state"] in ("completed","accepted","approved","verified")
-                    if done and not (body.get("evidence_ref") or db.execute("SELECT evidence_ref FROM deliverables WHERE id=?", (body.get("id"),)).fetchone()[0]) and not body.get("confirm_unverified"):
-                        return self._send(409, {"needs_evidence": True, "missing_evidence": True})
-                    db.execute("UPDATE deliverables SET status_updated_at=datetime('now'), completed_at=COALESCE(completed_at, ?) WHERE id=?", (datetime.now(timezone.utc).isoformat() if done else None, body.get("id")))
-                if cols:
-                    db.execute(f"UPDATE deliverables SET {', '.join(c+'=?' for c in cols)} WHERE id=?", [body.get(c) for c in cols] + [body.get("id")])
-                db.commit(); return self._send(200, {"ok": True})
-            if path == "/api/kanban/reorder":
-                me = self._user()
-                if not me: return self._send(401, {"error": "Not logged in"})
-                for i, cid in enumerate(body.get("ids", [])):
-                    t = body.get("entity_type", "deliverable")
-                    tbl = {"deliverable": "deliverables", "deliverables": "deliverables", "project": "projects", "projects": "projects"}.get(t, "deliverables")
-                    db.execute(f"UPDATE {tbl} SET kanban_order=? WHERE id=?", (i, cid))
-                db.commit(); return self._send(200, {"ok": True})
-            if path == "/api/timereports/invoice-basis/send":
-                me = self._user()
-                if not me: return self._send(401, {"error": "Not logged in"})
-                ids = body.get("report_ids") or []
-                to = (body.get("to") or "").strip()
-                if not ids: return self._send(400, {"error": "report_ids required"})
-                if not re.match(r"^[^@\s]+@[^@\s]+\.[^@\s]+$", to): return self._send(400, {"error": "invalid recipient email"})
-                sent = []
-                for rid in ids:
-                    r = db.execute("SELECT * FROM time_reports WHERE id=?", (rid,)).fetchone()
-                    if not r: return self._send(404, {"error": "report not found " + rid})
-                    r = dict(r)
-                    if r["owner"] != me["username"] and me["role"] != "admin": return self._send(403, {"error": "forbidden"})
-                    d = self._report_detail(db, rid, me)
-                    c = d["contract"] or {}
-                    ref = f"IB-{rid}"
-                    payload = {"ref": ref, "report_id": rid, "period": r.get("period"), "contract": c.get("name"), "customer": c.get("client_name"), "hours": d["budget"]["reported_hours"], "amount": d["budget"]["reported_amount"], "daily_entries": len(d["entries"])}
-                    bodytxt = f"Invoice Basis {ref}\nPeriod {r.get('period')} ({r['period_start']} - {r['period_end']})\nCustomer: {c.get('client_name','')}\nContract: {c.get('name','')} ({c.get('supplier_contract_id','')})\nHours: {d['budget']['reported_hours']}  Amount: {d['budget']['reported_amount']} {c.get('currency','SEK')}\n\n{body.get('cover_note') or ''}"
-                    via = send_mail(db, to, body.get("subject") or f"Invoice Basis {ref} — {r.get('period')}", bodytxt)
-                    ibid = "IB-" + date.today().isoformat() + "-" + uuid.uuid4().hex[:6].upper()
-                    db.execute("INSERT INTO invoice_basis_log (id, report_id, recipient, subject, cover_note, payload_json, via, sent_by, sent_at) VALUES (?,?,?,?,?,?,?,?,datetime('now'))",
-                               (ibid, rid, to, body.get("subject") or "", body.get("cover_note") or "", json.dumps(payload), via, me["username"]))
-                    db.execute("UPDATE time_reports SET invoice_basis_ref=?, invoice_basis_sent_at=datetime('now'), invoice_basis_sent_to=? WHERE id=?", (ref, to, rid))
-                    log_history(db, rid, "Invoice basis sent", "Invoice", ref, to, me["username"])
-                    if body.get("mark_as_invoiced") and r["status"] == "approved":
-                        db.execute("UPDATE time_reports SET status='invoiced', invoiced_at=datetime('now'), updated_at=datetime('now') WHERE id=?", (rid,))
-                        log_history(db, rid, "Status changed", "Status", "approved", "invoiced", me["username"])
-                    sent.append({"report_id": rid, "invoice_basis_ref": ref, "status": "invoiced" if (body.get("mark_as_invoiced") and r["status"] == "approved") else r["status"]})
-                db.commit()
-                return self._send(200, {"ok": True, "via": via, "sent": sent})
-            if path == "/api/timereports/add":
-                me = self._user()
-                if not me: return self._send(401, {"error": "Not logged in"})
-                if not (me["can_time_report"] if "can_time_report" in me.keys() else 1) and me["role"] != "admin": return self._send(403, {"error": "Time reporting is not enabled for your user type"})
-                pg, cid = body.get("program_id"), body.get("contract_id")
-                if not pg or not cid: return self._send(400, {"error": "program_id and contract_id are required"})
-                if not db.execute("SELECT 1 FROM program_contracts WHERE program_id=? AND contract_id=?", (pg, cid)).fetchone():
-                    return self._send(400, {"error": "Contract is not linked to this Program"})
-                ps, pe = body.get("period_start"), body.get("period_end")
-                period = body.get("period") or (ps or "")[:7]
-                if ps and pe and (ps[:7] != pe[:7]): return self._send(400, {"error": "Period must be one calendar month"})
-                worker = body.get("worker_name") or me["username"]
-                dup = db.execute("SELECT id, version FROM time_reports WHERE program_id=? AND contract_id=? AND period=? AND COALESCE(worker_name,owner)=?", (pg, cid, period, worker)).fetchone()
-                if dup and not body.get("create_new_version"):
-                    return self._send(409, {"error": "A time report already exists for this program, contract, period and worker", "id": dup["id"], "next_version": dup["version"] + 1})
-                ver = (dup["version"] + 1) if (dup and body.get("create_new_version")) else 1
-                rid = "TR-" + uuid.uuid4().hex[:6].upper()
-                db.execute("INSERT INTO time_reports (id, owner, project_id, period, period_start, period_end, status, program_id, contract_id, worker_name, version, allocated_hours, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,datetime('now'),datetime('now'))",
-                           (rid, me["username"], "", period, ps, pe, "draft", pg, cid, worker, ver, body.get("allocated_hours")))
-                log_history(db, rid, "Created", "Report", "New report", "draft", me["username"])
-                db.commit(); return self._send(200, {"ok": True, "id": rid, "version": ver})
-            if path == "/api/timereports/status":
-                me = self._user()
-                if not me: return self._send(401, {"error": "Not logged in"})
-                old = db.execute("SELECT status FROM time_reports WHERE id=?", (body.get("id"),)).fetchone()
-                if not old: return self._send(404, {"error": "not found"})
-                log_history(db, body.get("id"), "Status changed", "Status", old["status"], body.get("status"), me["username"])
-                db.execute("UPDATE time_reports SET status=? WHERE id=?", (body.get("status"), body.get("id")))
-                db.commit(); return self._send(200, {"ok": True})
-            if path == "/api/timereports/attachment":
-                me = self._user()
-                if not me: return self._send(401, {"error": "Not logged in"})
-                r = db.execute("SELECT status FROM time_reports WHERE id=?", (body.get("id"),)).fetchone()
-                if r and r["status"] != "draft":
-                    return self._send(409, {"error": "Report is locked (submitted/approved)"})
-                if body.get("remove"):
-                    db.execute("UPDATE time_reports SET attachment_name=NULL, attachment_size=NULL, attachment_data=NULL WHERE id=?", (body.get("id"),))
-                else:
-                    db.execute("UPDATE time_reports SET attachment_name=?, attachment_size=?, attachment_data=? WHERE id=?", (body.get("name"), body.get("size"), body.get("data"), body.get("id")))
-                db.commit(); return self._send(200, {"ok": True})
-            if path == "/api/timereports/delete":
-                db.execute("DELETE FROM time_reports WHERE id=?", (body.get("id"),))
-                db.commit(); return self._send(200, {"ok": True})
-            if path == "/api/ledger/add":
-                me = self._user()
-                if not me: return self._send(401, {"error": "Not logged in"})
-                did = "DEC-" + uuid.uuid4().hex[:6].upper()
-                db.execute("INSERT INTO decisions (id, title, description, owner, raised_date, needed_by, status, blocks, decision, decided_date) VALUES (?,?,?,?,?,?,?,?,?,?)",
-                           (did, body.get("title", "New decision"), body.get("description", ""), body.get("owner") or me["username"],
-                            body.get("raised_date") or datetime.utcnow().date().isoformat(), body.get("needed_by", ""), body.get("status", "open"),
-                            body.get("blocks", ""), body.get("decision"), body.get("decided_date")))
-                db.commit(); return self._send(200, {"ok": True, "id": did})
-            if path == "/api/ledger/update":
-                me = self._user()
-                if not me: return self._send(401, {"error": "Not logged in"})
-                db.execute("UPDATE decisions SET title=?, description=?, owner=?, needed_by=?, status=?, blocks=?, decision=?, decided_date=? WHERE id=?",
-                           (body.get("title",""), body.get("description",""), body.get("owner",""), body.get("needed_by",""), body.get("status","open"),
-                            body.get("blocks",""), body.get("decision"), body.get("decided_date"), body.get("id")))
-                db.commit(); return self._send(200, {"ok": True})
-            if path == "/api/ledger/delete":
-                me = self._user()
-                if not me: return self._send(401, {"error": "Not logged in"})
-                db.execute("DELETE FROM decisions WHERE id=?", (body.get("id"),))
-                db.commit(); return self._send(200, {"ok": True})
-            if path == "/api/timereport/add":
-                me = self._user()
-                if not me: return self._send(401, {"error": "Not logged in"})
-                if not (me["can_time_report"] if "can_time_report" in me.keys() else 1) and me["role"] != "admin": return self._send(403, {"error": "Time reporting is not enabled for your user type"})
-                tid = 'TE-' + uuid.uuid4().hex[:8].upper()
-                day = body.get("day") or ""
-                week = body.get("week") or ""
-                if day and not week:
-                    d0 = datetime.strptime(day, "%Y-%m-%d")
-                    d0 = d0 - timedelta(days=(d0.weekday()))
-                    week = d0.strftime("%Y-%m-%d")
-                db.execute("INSERT INTO time_entries (id, deliverable_id, owner, hours, week, project_id, day, note, time_report_id, rate_type, task_label) VALUES (?,?,?,?,?,?,?,?,?,?,?)", (tid, body.get("deliverable_id") or None, body.get("owner"), float(body.get("hours", 0)), week, body.get("project_id", ""), day, body.get("note", ""), body.get("time_report_id"), body.get("rate_type", "standard"), body.get("task_label", "")))
-                rep = db.execute("SELECT id FROM time_reports WHERE owner=? AND period_start<=? AND period_end>=? ORDER BY period_start DESC LIMIT 1", (body.get("owner"), day or week, day or week)).fetchone()
-                if rep:
-                    log_history(db, rep["id"], "Hours updated", f"{body.get('project_id','?')} · {day or week}", "0 h", f"{float(body.get('hours',0))} h", body.get("owner"))
-                    had = db.execute("SELECT COUNT(*) c FROM time_entries WHERE owner=? AND project_id=? AND day BETWEEN (SELECT period_start FROM time_reports WHERE id=?) AND (SELECT period_end FROM time_reports WHERE id=?) AND id<>?", (body.get("owner"), body.get("project_id",""), rep["id"], rep["id"], tid)).fetchone()["c"]
-                    if had == 0:
-                        log_history(db, rep["id"], "Project added", "Project row", "— none —", body.get("project_id",""), body.get("owner"))
-                db.commit()
-                return self._send(200, {"ok": True, "id": tid})
-            if path == "/api/program/phases/add":
-                pid = f"PH-{str(body.get('name','phase')).upper().replace(' ','-')[:12]}-{db.execute('SELECT COUNT(*) c FROM program_phases').fetchone()['c'] + 1}"
-                pos = db.execute("SELECT COALESCE(MAX(position), -1) + 1 m FROM program_phases").fetchone()["m"]
-                db.execute("INSERT INTO program_phases VALUES (?,?,?,?,?)", (pid, body.get("name"), body.get("start_date"), body.get("end_date"), pos))
-                db.commit()
-                return self._send(200, {"ok": True, "id": pid})
-            if path == "/api/program/phases/update":
-                db.execute("UPDATE program_phases SET name=?, start_date=?, end_date=? WHERE id=?",
-                           (body.get("name"), body.get("start_date"), body.get("end_date"), body.get("id")))
+            if sub == "releases/delete":
+                db.execute("DELETE FROM roadmap_releases WHERE id=?", (body.get("id"),)); db.commit(); return self._send(200, {"ok": True})
+            if sub == "settings":
+                program_id = body.get("program_id")
+                start_year = int(body.get("start_year", date.today().year))
+                length_years = int(body.get("length_years", 5))
+                snap_unit = body.get("snap_unit", "month")
+                if not db.execute("SELECT 1 FROM programs WHERE id=?", (program_id,)).fetchone():
+                    return self._send(404, {"error": "program not found"})
+                if not 2000 <= start_year <= 2100 or not 1 <= length_years <= 12 or snap_unit not in ("month", "quarter"):
+                    return self._send(400, {"error": "invalid roadmap settings"})
+                db.execute("INSERT OR REPLACE INTO roadmap_settings (program_id, start_year, length_years, snap_unit, updated_at) VALUES (?,?,?,?,datetime('now'))",
+                           (program_id, start_year, length_years, snap_unit))
                 db.commit()
                 return self._send(200, {"ok": True})
-            if path == "/api/program/projects/add":
-                pid = f"PRJ-{db.execute('SELECT COUNT(*) c FROM projects').fetchone()['c'] + 1:02d}"
-                db.execute("INSERT INTO projects VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-                           (pid, body.get("name"), body.get("program_phase_id"), body.get("sap_phase") or "Discover",
-                            body.get("start_date"), body.get("end_date"), body.get("status") or "planned", body.get("light") or "green", body.get("project_type") or "template", body.get("charter_scope", ""), body.get("description", ""), body.get("quality", "green"), body.get("cost", "green"), body.get("time_kpi", "green"), body.get("pm", ""), body.get("trend", "stable")))
-                db.commit()
-                return self._send(200, {"ok": True, "id": pid})
-            if path == "/api/program/projects/update":
-                db.execute("UPDATE projects SET name=?, program_phase_id=?, sap_phase=?, start_date=?, end_date=?, status=?, light=?, project_type=?, charter_scope=?, description=?, quality=?, cost=?, time_kpi=?, pm=?, trend=? WHERE id=?",
-                           (body.get("name"), body.get("program_phase_id"), body.get("sap_phase"), body.get("start_date"), body.get("end_date"), body.get("status"), body.get("light", "green"), body.get("project_type", "template"), body.get("charter_scope", ""), body.get("description", ""), body.get("quality", "green"), body.get("cost", "green"), body.get("time_kpi", "green"), body.get("pm", ""), body.get("trend", "stable"), body.get("id")))
-                db.commit()
-                return self._send(200, {"ok": True})
-            if path == "/api/program/docrepo":
-                db.execute("INSERT INTO doc_repo (id, provider, webhook_url, enabled) VALUES (1,?,?,?) ON CONFLICT(id) DO UPDATE SET provider=excluded.provider, webhook_url=excluded.webhook_url, enabled=excluded.enabled",
-                           (body.get("provider", "teams"), body.get("webhook_url", ""), 1 if body.get("enabled") else 0))
-                db.commit()
-                return self._send(200, {"ok": True})
-            if path == "/api/agents/update":
-                name = body.get("name")
-                agent = db.execute("SELECT name FROM ai_agents WHERE name=?", (name,)).fetchone()
-                if not agent:
-                    return self._send(404, {"error": "unknown agent"})
-                db.execute("UPDATE ai_agents SET role=?, owner=?, grounding=?, accuracy_gate=?, enabled=? WHERE name=?",
-                           (body.get("role"), body.get("owner"), body.get("grounding"),
-                            float(body.get("accuracy_gate", 90)), 1 if body.get("enabled") else 0, name))
-                db.commit()
-                return self._send(200, {"ok": True})
-            if path == "/api/agents/add":
-                name = (body.get("name") or "").strip()
-                if not name:
-                    return self._send(400, {"error": "name required"})
-                if db.execute("SELECT name FROM ai_agents WHERE name=?", (name,)).fetchone():
-                    return self._send(400, {"error": "agent already exists"})
-                pos = db.execute("SELECT COALESCE(MAX(position), -1) + 1 m FROM ai_agents").fetchone()["m"]
-                db.execute("INSERT INTO ai_agents VALUES (?,?,?,?,?,?,?)",
-                           (name, body.get("role") or "custom", body.get("owner") or "unassigned",
-                            body.get("grounding") or "", float(body.get("accuracy_gate", 90)),
-                            1 if body.get("enabled", True) else 0, pos))
-                db.commit()
-                return self._send(200, {"ok": True, "name": name})
-            if path == "/api/taskapps/save":
-                provider = body.get("provider")
-                row = db.execute("SELECT provider FROM task_integrations WHERE provider=?", (provider,)).fetchone()
-                if not row:
-                    return self._send(404, {"error": "unknown provider"})
-                db.execute("UPDATE task_integrations SET enabled=?, token=?, list_id=? WHERE provider=?",
-                           (1 if body.get("enabled") else 0, body.get("token", ""), body.get("list_id", ""), provider))
-                db.commit()
-                return self._send(200, {"ok": True})
-            if path == "/api/taskapps/send":
-                provider = body.get("provider")
-                did = body.get("deliverable_id")
-                d = db.execute("SELECT * FROM deliverables WHERE id=?", (did,)).fetchone()
-                if not d:
-                    return self._send(404, {"error": "deliverable not found"})
-                integ = db.execute("SELECT * FROM task_integrations WHERE provider=?", (provider,)).fetchone()
-                if not integ or not integ["enabled"] or not integ["token"]:
-                    return self._send(400, {"error": f"{provider} not configured (enable + token required in settings)"})
-                title = f"[{d['id']}] {d['title']} (gate {d['gate_id']}, due {d['due_date']})"
-                notes = f"Owner: {d['owner']}. {d['description']}"
+            if sub == "items/save":
+                iid = body.get("id") or ("RMI-" + uuid.uuid4().hex[:6].upper())
+                if body.get("item_type") not in ("wave", "project", "milestone", "go_live"):
+                    return self._send(400, {"error": "invalid item_type"})
+                if not (body.get("title") or "").strip():
+                    return self._send(400, {"error": "title required"})
+                if not db.execute("SELECT 1 FROM roadmap_tracks WHERE id=? AND program_id=?", (body.get("track_id"), body.get("program_id"))).fetchone():
+                    return self._send(400, {"error": "track does not belong to program"})
                 try:
-                    if provider == "todoist":
-                        result = _todoist_create(integ["token"], integ["list_id"], title, notes, d["due_date"])
-                    elif provider == "google_tasks":
-                        result = _google_tasks_create(integ["token"], integ["list_id"], title, notes, d["due_date"])
-                    elif provider == "ms_todo":
-                        result = _ms_todo_create(integ["token"], integ["list_id"], title, notes, d["due_date"])
-                    else:
-                        return self._send(400, {"error": "unknown provider"})
-                except urllib.error.HTTPError as e:
-                    return self._send(502, {"error": f"{provider} API error {e.code}: {e.read().decode()[:200]}"})
-                except Exception as e:
-                    return self._send(502, {"error": f"{provider} call failed: {e}"})
-                return self._send(200, {"ok": True, "provider": provider, "deliverable_id": did, "remote": result})
-            if path == "/api/share/create":
-                did = body.get("deliverable_id")
-                d = db.execute("SELECT id FROM deliverables WHERE id=?", (did,)).fetchone()
-                if not d:
-                    return self._send(404, {"error": "deliverable not found"})
-                token = base64.urlsafe_b64encode(os.urandom(9)).decode().rstrip("=")
-                db.execute("INSERT INTO shares VALUES (?,?,?,0)", (token, did, date.today().isoformat()))
+                    start = date.fromisoformat(body.get("start_date"))
+                    end = date.fromisoformat(body.get("end_date"))
+                except (TypeError, ValueError):
+                    return self._send(400, {"error": "valid start_date and end_date required"})
+                if start > end:
+                    return self._send(400, {"error": "start_date after end_date"})
+                if body.get("item_type") == "project" and body.get("project_id") and not db.execute("SELECT 1 FROM projects WHERE id=?", (body.get("project_id"),)).fetchone():
+                    return self._send(400, {"error": "project not found"})
+                cols = "program_id, track_id, item_type, title, project_id, gate_id, start_date, end_date, lane_row, color_override, notes"
+                vals = []
+                for c in cols.split(", "):
+                    v = body.get(c)
+                    if v in (None, ""): v = {"lane_row": 0, "color_override": "", "notes": ""}.get(c, None)
+                    vals.append(v)
+                if db.execute("SELECT 1 FROM roadmap_items WHERE id=?", (iid,)).fetchone():
+                    db.execute(f"UPDATE roadmap_items SET {', '.join(c+'=?' for c in cols.split(', '))}, updated_at=datetime('now') WHERE id=?", vals + [iid])
+                else:
+                    db.execute(f"INSERT INTO roadmap_items (id, {cols}, created_at, updated_at) VALUES (?, {', '.join('?'*len(cols.split(', ')))}, datetime('now'), datetime('now'))", [iid] + vals)
+                if body.get("item_type") == "wave":
+                    db.execute("INSERT OR IGNORE INTO roadmap_waves (id, program_id, track_id, name, date_mode, milestone_type, created_at, updated_at) VALUES (?,?,?,?, 'auto', 'go_live', datetime('now'), datetime('now'))",
+                               (iid, body.get("program_id"), body.get("track_id") or "", body.get("title", "Wave")))
+                if body.get("item_type") == "project" and body.get("project_id"):
+                    db.execute("DELETE FROM roadmap_wave_projects WHERE project_id=? AND program_id=?", (body.get("project_id"), body.get("program_id")))
+                    db.execute("DELETE FROM roadmap_items WHERE item_type='project' AND project_id=? AND program_id=? AND id<>?", (body.get("project_id"), body.get("program_id"), iid))
+                db.commit(); return self._send(200, {"ok": True, "id": iid})
+            if sub == "items/delete":
+                iid = body.get("id")
+                item = db.execute("SELECT item_type FROM roadmap_items WHERE id=?", (iid,)).fetchone()
+                if not item:
+                    return self._send(404, {"error": "item not found"})
+                if item["item_type"] == "wave":
+                    db.execute("DELETE FROM roadmap_waves WHERE id=?", (iid,))
+                db.execute("DELETE FROM roadmap_dependencies WHERE source_item_id=? OR target_item_id=?", (iid, iid))
+                db.execute("DELETE FROM roadmap_items WHERE id=?", (iid,))
                 db.commit()
-                return self._send(200, {"ok": True, "token": token, "url": f"/share/{token}"})
+                return self._send(200, {"ok": True})
+            if sub == "waves/assign-project":
+                db.execute("DELETE FROM roadmap_wave_projects WHERE project_id=? AND program_id=?", (body.get("project_id"), body.get("program_id")))
+                db.execute("DELETE FROM roadmap_items WHERE item_type='project' AND project_id=? AND program_id=?", (body.get("project_id"), body.get("program_id")))
+                db.execute("INSERT OR IGNORE INTO roadmap_wave_projects (wave_id, program_id, project_id, sort_order) VALUES (?,?,?,0)", (body.get("wave_item_id"), body.get("program_id"), body.get("project_id")))
+                db.commit(); return self._send(200, {"ok": True})
+            if sub == "waves/remove-project":
+                if not body.get("program_id"):
+                    wrow = db.execute("SELECT program_id FROM roadmap_items WHERE id=?", (body.get("wave_item_id"),)).fetchone()
+                    body["program_id"] = wrow["program_id"] if wrow else "PRG-01"
+                db.execute("DELETE FROM roadmap_wave_projects WHERE wave_id=? AND project_id=?", (body.get("wave_item_id"), body.get("project_id")))
+                if body.get("place_standalone"):
+                    iid = "RMI-" + uuid.uuid4().hex[:6].upper()
+                    pr = db.execute("SELECT * FROM projects WHERE id=?", (body.get("project_id"),)).fetchone()
+                    db.execute("INSERT INTO roadmap_items (id, program_id, track_id, item_type, title, project_id, start_date, end_date, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,datetime('now'),datetime('now'))",
+                               (iid, body.get("program_id"), body.get("track_id") or "", "project", pr["name"] if pr else body.get("project_id"), body.get("project_id"), body.get("start_date") or date.today().isoformat(), body.get("end_date") or body.get("start_date") or date.today().isoformat()))
+                db.commit(); return self._send(200, {"ok": True})
+            if sub == "dependencies/save":
+                if body.get("source_item_id") == body.get("target_item_id"):
+                    return self._send(400, {"error": "self-dependency"})
+                if body.get("dependency_type", "FS") not in ("FS", "SS", "FF", "SF"):
+                    return self._send(400, {"error": "invalid dependency_type"})
+                endpoints = db.execute("SELECT COUNT(*) AS n FROM roadmap_items WHERE program_id=? AND id IN (?,?)", (body.get("program_id"), body.get("source_item_id"), body.get("target_item_id"))).fetchone()["n"]
+                if endpoints != 2:
+                    return self._send(400, {"error": "dependency items must belong to the program"})
+                did = body.get("id") or ("RDEP-" + uuid.uuid4().hex[:6].upper())
+                if db.execute("SELECT 1 FROM roadmap_dependencies WHERE id=?", (did,)).fetchone():
+                    db.execute("UPDATE roadmap_dependencies SET dependency_type=?, label=? WHERE id=?", (body.get("dependency_type", "FS"), body.get("label", ""), did))
+                else:
+                    db.execute("INSERT OR IGNORE INTO roadmap_dependencies (id, program_id, source_item_id, target_item_id, dependency_type, label, created_at) VALUES (?,?,?,?,?,?,datetime('now'))",
+                               (did, body.get("program_id"), body.get("source_item_id"), body.get("target_item_id"), body.get("dependency_type", "FS"), body.get("label", "")))
+                db.commit(); return self._send(200, {"ok": True, "id": did})
+            if sub == "dependencies/delete":
+                db.execute("DELETE FROM roadmap_dependencies WHERE id=?", (body.get("id"),)); db.commit(); return self._send(200, {"ok": True})
+            if sub == "prepopulate":
+                r = prepopulate_program_roadmap(db, body.get("program_id") or "PRG-01", body.get("mode", "from_existing"))
+                db.commit(); return self._send(200, {"ok": True, **r})
             return self._send(404, {"error": "not found"})
-        finally:
-            pass
+        if path == "/api/admin/role-menus":
+            me = self._user()
+            if not me: return self._send(401, {"error": "Not logged in"})
+            if me["role"] != "admin": return self._send(403, {"error": "admin only"})
+            ut = body.get("user_type", "consultant")
+            if ut not in ROLE_MENU_DEFAULTS: return self._send(400, {"error": "invalid user_type"})
+            if body.get("reset"):
+                db.execute("DELETE FROM role_menu_configs WHERE user_type=?", (ut,))
+            else:
+                raw_sb = body.get("sidebar_items") or []
+                raw_sub = body.get("settings_submenus") or []
+                if not isinstance(raw_sb, list) or not isinstance(raw_sub, list):
+                    return self._send(400, {"error": "sidebar_items and settings_submenus must be arrays"})
+                sb = [dict(x) for x in raw_sb if isinstance(x, dict) and x.get("id") in ALL_SIDEBAR]
+                tile_ids = {t["id"] for t in SETTINGS_TILES}
+                sub = [dict(x) for x in raw_sub if isinstance(x, dict) and x.get("id") in tile_ids]
+                for i, item in enumerate(sb):
+                    item["position"] = i
+                    item["label"] = SIDEBAR_LABELS[item["id"]]
+                    item.setdefault("visible", True)
+                    item.setdefault("pinned", False)
+                for i, item in enumerate(sub):
+                    item["position"] = i
+                if not any(x.get("id") == "home" and x.get("visible") for x in sb):
+                    sb.insert(0, {"id": "home", "label": "Program Overview", "visible": True, "pinned": True, "position": 0})
+                if ut == "admin":
+                    existing = {t["id"]: t for t in sub}
+                    for tile in SETTINGS_TILES:
+                        if tile["id"] in ("users", "role_menus"):
+                            sub = [t for t in sub if t["id"] != tile["id"]]
+                            sub.append({**tile, **existing.get(tile["id"], {}), "visible": True})
+                db.execute("INSERT OR REPLACE INTO role_menu_configs (user_type, sidebar_items_json, settings_submenus_json, updated_at, updated_by) VALUES (?,?,?,?,?)",
+                           (ut, json.dumps(sb), json.dumps(sub), datetime.now(timezone.utc).isoformat(), me["username"]))
+            db.commit()
+            return self._send(200, {"ok": True})
+        if path == "/api/preferences":
+            me = self._user()
+            if not me: return self._send(401, {"error": "Not logged in"})
+            allowed = {"theme_mode": {"light", "dark", "system"}, "background_preset": {"icy_blue", "nordic_mist", "midnight_ocean", "warm_sand", "minimal_slate", "unsplash_subtle"}, "glass_intensity": {"subtle", "balanced", "deep"}}
+            for key, choices in allowed.items():
+                if body.get(key) is not None and body[key] not in choices:
+                    return self._send(400, {"error": f"invalid {key}"})
+            if body.get("accent_color") is not None and not re.match(r"^#[0-9A-Fa-f]{6}$", body["accent_color"]):
+                return self._send(400, {"error": "invalid accent_color"})
+            dashboard = body.get("dashboard_config")
+            if dashboard is not None and not isinstance(dashboard, dict):
+                return self._send(400, {"error": "dashboard_config must be an object"})
+            if dashboard and dashboard.get("unsplash_custom_url") and not str(dashboard["unsplash_custom_url"]).startswith("https://"):
+                return self._send(400, {"error": "unsplash_custom_url must use https"})
+            cols = [c for c in ("theme_mode", "background_preset", "glass_intensity", "accent_color") if body.get(c) is not None]
+            vals = [body.get(c) for c in cols]
+            if dashboard is not None:
+                cols.append("dashboard_config_json")
+                vals.append(json.dumps(merged_dashboard_config(dashboard)))
+            if db.execute("SELECT 1 FROM user_preferences WHERE username=?", (me["username"],)).fetchone():
+                if cols:
+                    db.execute(f"UPDATE user_preferences SET {', '.join(c+'=?' for c in cols)}, updated_at=datetime('now') WHERE username=?", vals + [me["username"]])
+            else:
+                insert_cols = ["username"] + (cols or ["theme_mode"])
+                insert_vals = [me["username"]] + (vals or ["light"])
+                if "dashboard_config_json" not in insert_cols:
+                    insert_cols.append("dashboard_config_json")
+                    insert_vals.append(json.dumps(merged_dashboard_config({})))
+                db.execute(f"INSERT INTO user_preferences ({', '.join(insert_cols)}, updated_at) VALUES ({', '.join('?' * len(insert_vals))}, datetime('now'))", insert_vals)
+            db.commit()
+            return self._send(200, {"ok": True})
+        if path == "/api/menu-config":
+            me = self._user()
+            if not me: return self._send(401, {"error": "Not logged in"})
+            if me["role"] != "admin": return self._send(403, {"error": "admin only"})
+            if body.get("reset"):
+                db.execute("DELETE FROM app_settings WHERE key='sidebar_menu_config'")
+                db.commit()
+                return self._send(200, {"ok": True, "reset": True})
+            items = body.get("items") or []
+            if not isinstance(items, list):
+                return self._send(400, {"error": "items must be an array"})
+            items = [it for it in items if isinstance(it, dict) and it.get("id") in ALL_SIDEBAR]
+            for i, it in enumerate(items):
+                it["position"] = i
+                it.setdefault("visible", True)
+                it.setdefault("pinned", False)
+                it.setdefault("admin_only", False)
+                it["label"] = SIDEBAR_LABELS[it["id"]]
+            if not any(it["id"] == "home" and it.get("visible") for it in items):
+                items.insert(0, {"id": "home", "label": "Program Overview", "visible": True, "pinned": True, "position": 0, "admin_only": False})
+            db.execute("INSERT OR REPLACE INTO app_settings (key, value) VALUES ('sidebar_menu_config', ?)", (json.dumps(items),))
+            db.commit(); return self._send(200, {"ok": True, "items": items})
+        if path == "/api/status-reports/create":
+            me = self._user()
+            if not me: return self._send(401, {"error": "Not logged in"})
+            pid = body.get("project_id")
+            if not pid or not db.execute("SELECT 1 FROM projects WHERE id=?", (pid,)).fetchone(): return self._send(400, {"error": "project_id required"})
+            iso = date.today().isocalendar()
+            y, w = body.get("iso_year") or iso[0], body.get("iso_week") or iso[1]
+            dup = db.execute("SELECT id FROM weekly_status_reports WHERE project_id=? AND iso_year=? AND iso_week=?", (pid, y, w)).fetchone()
+            if dup: return self._send(409, {"exists": True, "existing_id": dup["id"]})
+            prj = db.execute("SELECT * FROM projects WHERE id=?", (pid,)).fetchone()
+            ws = date.fromisocalendar(int(y), int(w), 1)
+            we = date.fromisocalendar(int(y), int(w), 7)
+            previous = (ws - timedelta(days=7)).isocalendar()
+            prev = db.execute("SELECT * FROM weekly_status_reports WHERE project_id=? AND iso_year=? AND iso_week=?", (pid, previous[0], previous[1])).fetchone()
+            lead = body.get("lead_username") or (prev["lead_username"] if prev else None) or prj["pm"] or me["username"]
+            u = db.execute("SELECT name FROM users WHERE username=?", (lead,)).fetchone()
+            rid = f"WSR-{pid}-{y}-W{w:02d}"
+            summary = prev["summary"] if prev else ""
+            overview = prev["overview_bullets_json"] if prev else "[]"
+            prev_acts = json_object(prev["previewed_activities_json"], []) if prev else []
+            prev_res = json_object(prev["results_achieved_json"], []) if prev else []
+            results = prev_acts or prev_res
+            db.execute("INSERT INTO weekly_status_reports (id, project_id, program_id, iso_year, iso_week, week_label, week_start, week_end, lead_username, lead_name, summary, overview_bullets_json, results_achieved_json, previewed_activities_json, status, created_by, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,datetime('now'),datetime('now'))",
+                       (rid, pid, prj["program_id"], y, w, f"W{w:02d} · {y}", ws.isoformat(), we.isoformat(), lead, (u["name"] if u else lead), summary, overview, json.dumps(results), json.dumps(prev_acts), "draft", me["username"]))
+            db.commit(); return self._send(200, {"ok": True, "id": rid, "copied_from": prev["id"] if prev else None})
+        if path == "/api/status-reports/copy-last-week":
+            me = self._user()
+            if not me: return self._send(401, {"error": "Not logged in"})
+            r = db.execute("SELECT * FROM weekly_status_reports WHERE id=?", (body.get("id"),)).fetchone()
+            if not r: return self._send(404, {"error": "not found"})
+            if r["status"] == "saved": return self._send(409, {"error": "saved report is locked"})
+            previous = (date.fromisocalendar(r["iso_year"], r["iso_week"], 1) - timedelta(days=7)).isocalendar()
+            prev = db.execute("SELECT * FROM weekly_status_reports WHERE project_id=? AND iso_year=? AND iso_week=?", (r["project_id"], previous[0], previous[1])).fetchone()
+            if not prev: return self._send(404, {"error": "no prior week"})
+            acts = json_object(prev["previewed_activities_json"], [])
+            res = json_object(prev["results_achieved_json"], [])
+            db.execute("UPDATE weekly_status_reports SET summary=?, overview_bullets_json=?, results_achieved_json=?, previewed_activities_json=?, lead_username=?, updated_at=datetime('now') WHERE id=?",
+                       (prev["summary"], prev["overview_bullets_json"], json.dumps(acts or res), json.dumps(acts), prev["lead_username"], r["id"]))
+            db.commit(); return self._send(200, {"ok": True, "copied_from": prev["id"]})
+        if path == "/api/status-reports/update":
+            me = self._user()
+            if not me: return self._send(401, {"error": "Not logged in"})
+            r = db.execute("SELECT * FROM weekly_status_reports WHERE id=?", (body.get("id"),)).fetchone()
+            if not r: return self._send(404, {"error": "not found"})
+            if r["status"] == "saved": return self._send(409, {"error": "saved report is locked — reopen first"})
+            db.execute("UPDATE weekly_status_reports SET summary=?, overview_bullets_json=?, results_achieved_json=?, previewed_activities_json=?, lead_username=?, updated_at=datetime('now') WHERE id=?",
+                       (body.get("summary", r["summary"]), json.dumps(body.get("overview_bullets", json_object(r["overview_bullets_json"], []))), json.dumps(body.get("results_achieved", json_object(r["results_achieved_json"], []))), json.dumps(body.get("previewed_activities", json_object(r["previewed_activities_json"], []))), body.get("lead_username", r["lead_username"]), body.get("id")))
+            db.commit(); return self._send(200, {"ok": True})
+        if path == "/api/status-reports/save":
+            me = self._user()
+            if not me: return self._send(401, {"error": "Not logged in"})
+            r = db.execute("SELECT * FROM weekly_status_reports WHERE id=?", (body.get("id"),)).fetchone()
+            if not r: return self._send(404, {"error": "not found"})
+            rag = _compute_project_hub_rag(db, r["project_id"])
+            db.execute("UPDATE weekly_status_reports SET hub_rag=?, hub_rag_reason=?, deliverables_snapshot_json=?, raid_snapshot_json=?, status='saved', saved_at=?, saved_by=?, updated_at=datetime('now') WHERE id=?",
+                       (rag["rag"], rag["reason"], json.dumps(rag["deliverables"]), json.dumps(rag["raid"]), datetime.now(timezone.utc).isoformat(), me["username"], body.get("id")))
+            db.commit(); return self._send(200, {"ok": True, "hub_rag": rag["rag"]})
+        if path == "/api/status-reports/reopen":
+            me = self._user()
+            if not me: return self._send(401, {"error": "Not logged in"})
+            db.execute("UPDATE weekly_status_reports SET status='draft', saved_at=NULL, saved_by=NULL, updated_at=datetime('now') WHERE id=?", (body.get("id"),))
+            db.commit(); return self._send(200, {"ok": True})
+        if path == "/api/status-reports/delete":
+            me = self._user()
+            if not me: return self._send(401, {"error": "Not logged in"})
+            r = db.execute("SELECT * FROM weekly_status_reports WHERE id=?", (body.get("id"),)).fetchone()
+            if not r: return self._send(404, {"error": "not found"})
+            if r["status"] == "saved" and me["role"] != "admin": return self._send(403, {"error": "only admin can delete saved reports"})
+            db.execute("DELETE FROM weekly_status_reports WHERE id=?", (body.get("id"),))
+            db.commit(); return self._send(200, {"ok": True})
+        if path == "/api/customers/enrich":
+            me = self._user()
+            if not me: return self._send(401, {"error": "Not logged in"})
+            if not ((me["can_manage_customers"] if "can_manage_customers" in me.keys() else 0) or me["role"] == "admin"): return self._send(403, {"error": "Customer management not enabled"})
+            return self._send(200, enrich_customer_from_web(body.get("name", ""), body.get("country", ""), body.get("country_code", "")))
+        if path.endswith("/refresh") and path.startswith("/api/customers/"):
+            me = self._user()
+            if not me: return self._send(401, {"error": "Not logged in"})
+            if not ((me["can_manage_customers"] if "can_manage_customers" in me.keys() else 0) or me["role"] == "admin"): return self._send(403, {"error": "Customer management not enabled"})
+            cid = path.split("/api/customers/")[-1].split("/")[0]
+            cu = db.execute("SELECT * FROM customers WHERE id=?", (cid,)).fetchone()
+            if not cu: return self._send(404, {"error": "not found"})
+            r = enrich_customer_from_web(cu["name"], cu["country"], cu["country_code"])
+            e = r["enriched"]
+            if e:
+                db.execute("UPDATE customers SET legal_name=COALESCE(NULLIF(?, ''), legal_name), lei=COALESCE(NULLIF(?, ''), lei), org_number=COALESCE(NULLIF(?, ''), org_number), address=COALESCE(NULLIF(?, ''), address), city=COALESCE(NULLIF(?, ''), city), postal_code=COALESCE(NULLIF(?, ''), postal_code), industry=COALESCE(NULLIF(?, ''), industry), website=COALESCE(NULLIF(?, ''), website), logo_url=COALESCE(NULLIF(?, ''), logo_url), summary=COALESCE(NULLIF(?, ''), summary), enrichment_sources=?, enriched_at=datetime('now'), updated_at=datetime('now') WHERE id=?",
+                           (e.get("legal_name", ""), e.get("lei", ""), e.get("org_number", ""), e.get("address", ""), e.get("city", ""), e.get("postal_code", ""), e.get("industry", ""), e.get("website", ""), e.get("logo_url", ""), e.get("summary", ""), json.dumps(r["sources"]), cid))
+                db.commit()
+            return self._send(200, r)
+        if path == "/api/resources/import-existing":
+            me = self._user()
+            if not me: return self._send(401, {"error": "Not logged in"})
+            cands = set()
+            for u in db.execute("SELECT username, name FROM users"): cands.add((u["username"], u["name"]))
+            for p in db.execute("SELECT pm FROM projects WHERE pm<>''"): cands.add((p["pm"], p["pm"]))
+            for d in db.execute("SELECT DISTINCT owner FROM deliverables WHERE owner<>''"): cands.add((d["owner"], d["owner"]))
+            for t in db.execute("SELECT DISTINCT owner FROM time_entries WHERE owner<>''"): cands.add((t["owner"], t["owner"]))
+            imported, skipped = [], 0
+            for handle, name in sorted(cands):
+                if handle.lower() in GENERIC_OWNERS: skipped += 1; continue
+                if db.execute("SELECT 1 FROM resources WHERE username=? OR lower(full_name)=lower(?)", (handle, name)).fetchone(): continue
+                rid = "RES-" + uuid.uuid4().hex[:6].upper()
+                u = db.execute("SELECT email, phone FROM users WHERE username=?", (handle,)).fetchone()
+                db.execute("INSERT INTO resources (id, full_name, username, email, phone, weekly_capacity_hours, status, created_at, updated_at) VALUES (?,?,?,?,?,40,'active',datetime('now'),datetime('now'))",
+                           (rid, name or handle, handle if db.execute("SELECT 1 FROM users WHERE username=?", (handle,)).fetchone() else None, u["email"] if u else "", u["phone"] if u else ""))
+                imported.append({"id": rid, "name": name or handle})
+            db.commit()
+            return self._send(200, {"imported_count": len(imported), "skipped_generic": skipped, "resources": imported})
+        if path == "/api/resources/reassign-owner":
+            me = self._user()
+            if not me: return self._send(401, {"error": "Not logged in"})
+            r = db.execute("SELECT * FROM resources WHERE id=?", (body.get("resource_id"),)).fetchone()
+            if not r: return self._send(404, {"error": "resource not found"})
+            name = r["full_name"]
+            if body.get("entity_type") == "deliverable":
+                db.execute("UPDATE deliverables SET owner=? WHERE id=?", (name, body.get("id")))
+            else:
+                db.execute("UPDATE projects SET pm=? WHERE id=?", (name, body.get("id")))
+            db.commit(); return self._send(200, {"ok": True})
+        if path == "/api/resources/allocations":
+            me = self._user()
+            if not me: return self._send(401, {"error": "Not logged in"})
+            if body.get("end_date") < body.get("start_date"): return self._send(400, {"error": "end_date before start_date"})
+            aid = body.get("id") or ("ALC-" + uuid.uuid4().hex[:6].upper())
+            if not db.execute("SELECT 1 FROM resources WHERE id=?", (body.get("resource_id"),)).fetchone():
+                return self._send(400, {"error": "unknown resource_id"})
+            warn = None
+            for t in db.execute("SELECT * FROM resource_time_off WHERE resource_id=? AND start_date<=? AND end_date>=?", (body.get("resource_id"), body.get("end_date"), body.get("start_date"))):
+                warn = "overlaps time off " + t["start_date"]
+            cols = "resource_id, program_id, project_id, role_on_project, allocation_type, input_mode, allocation_pct, hours_per_week, start_date, end_date, status, notes"
+            vals = [body.get(c) if body.get(c) not in (None, "") else ("active" if c == "status" else ("hard" if c == "allocation_type" else ("pct" if c == "input_mode" else ""))) for c in cols.split(", ")]
+            if db.execute("SELECT 1 FROM resource_allocations WHERE id=?", (aid,)).fetchone():
+                db.execute(f"UPDATE resource_allocations SET {', '.join(c+'=?' for c in cols.split(', '))}, updated_at=datetime('now') WHERE id=?", vals + [aid])
+            else:
+                db.execute(f"INSERT INTO resource_allocations (id, {cols}, created_at, updated_at) VALUES (?, {', '.join('?'*len(cols.split(', ')))}, datetime('now'), datetime('now'))", [aid] + vals)
+            db.commit(); return self._send(200, {"ok": True, "id": aid, "warning": warn})
+        if path.startswith("/api/resources/allocations/") and path.endswith("/delete"):
+            db.execute("DELETE FROM resource_allocations WHERE id=?", (path.split("/")[-2],)); db.commit()
+            return self._send(200, {"ok": True})
+        if path == "/api/resources/time-off":
+            me = self._user()
+            if not me: return self._send(401, {"error": "Not logged in"})
+            if body.get("end_date") < body.get("start_date"): return self._send(400, {"error": "end_date before start_date"})
+            tid = body.get("id") or ("OFF-" + uuid.uuid4().hex[:6].upper())
+            cols = "resource_id, start_date, end_date, hours_per_day, reason_type, note"
+            vals = [body.get(c) if body.get(c) not in (None, "") else (8.0 if c == "hours_per_day" else ("vacation" if c == "reason_type" else "")) for c in cols.split(", ")]
+            if db.execute("SELECT 1 FROM resource_time_off WHERE id=?", (tid,)).fetchone():
+                db.execute(f"UPDATE resource_time_off SET {', '.join(c+'=?' for c in cols.split(', '))} WHERE id=?", vals + [tid])
+            else:
+                db.execute(f"INSERT INTO resource_time_off (id, {cols}, created_at) VALUES (?, {', '.join('?'*len(cols.split(', ')))}, datetime('now'))", [tid] + vals)
+            db.commit(); return self._send(200, {"ok": True, "id": tid})
+        if path.startswith("/api/resources/time-off/") and path.endswith("/delete"):
+            db.execute("DELETE FROM resource_time_off WHERE id=?", (path.split("/")[-2],)); db.commit()
+            return self._send(200, {"ok": True})
+        if path.endswith("/status") and path.startswith("/api/resources/"):
+            me = self._user()
+            if not me: return self._send(401, {"error": "Not logged in"})
+            rid = path.split("/api/resources/")[-1].split("/")[0]
+            db.execute("UPDATE resources SET status=?, updated_at=datetime('now') WHERE id=?", (body.get("status"), rid))
+            db.commit(); return self._send(200, {"ok": True})
+        if path == "/api/resources":
+            me = self._user()
+            if not me: return self._send(401, {"error": "Not logged in"})
+            rid = body.get("id") or ("RES-" + uuid.uuid4().hex[:6].upper())
+            cols = "full_name, username, email, phone, role_title, resource_type, vendor_org, department, region, site_name, weekly_capacity_hours, hourly_cost_rate, hourly_bill_rate, currency, avatar_color, status, notes"
+            vals = []
+            for c in cols.split(", "):
+                v = body.get(c)
+                if v in (None, "") and c.endswith(("rate",)): v = None
+                elif v in (None, "") and c not in ("username", "hourly_cost_rate", "hourly_bill_rate"): v = {"resource_type": "internal", "currency": "SEK", "status": "active", "weekly_capacity_hours": 40.0}.get(c, "")
+                elif c == "weekly_capacity_hours" and v not in (None, ""): v = float(v)
+                vals.append(v)
+            if db.execute("SELECT 1 FROM resources WHERE id=?", (rid,)).fetchone():
+                db.execute(f"UPDATE resources SET {', '.join(c+'=?' for c in cols.split(', '))}, updated_at=datetime('now') WHERE id=?", vals + [rid])
+            else:
+                db.execute(f"INSERT INTO resources (id, {cols}, created_at, updated_at) VALUES (?, {', '.join('?'*len(cols.split(', ')))}, datetime('now'), datetime('now'))", [rid] + vals)
+            db.execute("DELETE FROM resource_skills WHERE resource_id=?", (rid,))
+            for sk in body.get("skills") or []:
+                db.execute("INSERT OR IGNORE INTO resource_skills (id, resource_id, skill_name, proficiency) VALUES (?,?,?,?)", ("SK-" + uuid.uuid4().hex[:8], rid, sk["name"], int(sk.get("proficiency", 2))))
+            db.commit(); return self._send(200, {"ok": True, "id": rid})
+        if path == "/api/kanban/move-project-program":
+            me = self._user()
+            if not me: return self._send(401, {"error": "Not logged in"})
+            if not _can_manage_programs(me):
+                return self._send(403, {"error": "Program management not enabled for your user type"})
+            pid, tgt = body.get("project_id"), body.get("target_program_id")
+            tables = {r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+            shared = db.execute("SELECT value FROM app_settings WHERE key='allow_shared_projects'").fetchone()["value"] == "1"
+            if "program_projects" in tables:
+                cur = db.execute("SELECT program_id FROM program_projects WHERE project_id=? LIMIT 1", (pid,)).fetchone()
+                if tgt and cur and cur["program_id"] != tgt and not shared and not body.get("confirm_move"):
+                    cp = db.execute("SELECT name FROM programs WHERE id=?", (cur["program_id"],)).fetchone()
+                    return self._send(409, {"conflict": True, "project_id": pid, "current_program_id": cur["program_id"], "current_program_name": cp["name"] if cp else cur["program_id"], "target_program_id": tgt})
+                if cur and cur["program_id"] != tgt:
+                    db.execute("DELETE FROM program_projects WHERE project_id=?", (pid,))
+                if tgt:
+                    db.execute("INSERT OR IGNORE INTO program_projects (id, program_id, project_id, created_at) VALUES (?,?,?,datetime('now'))", ("PP-" + tgt + "-" + pid, tgt, pid))
+                else:
+                    db.execute("DELETE FROM program_projects WHERE project_id=?", (pid,))
+                db.execute("UPDATE projects SET program_id=? WHERE id=?", (tgt or "PRG-01", pid))
+            else:
+                db.execute("UPDATE projects SET program_id=? WHERE id=?", (tgt or "PRG-01", pid))
+            db.commit(); return self._send(200, {"ok": True})
+        if path == "/api/kanban/link-contract-program":
+            me = self._user()
+            if not me: return self._send(401, {"error": "Not logged in"})
+            if not _perms(me)["can_manage_contracts"] and me["role"] != "admin":
+                return self._send(403, {"error": "Contract management not enabled for your user type"})
+            tables = {r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+            if "program_contracts" not in tables:
+                return self._send(400, {"error": "multi-contract tables not initialized yet"})
+            cid, pg, act = body.get("contract_id"), body.get("program_id"), body.get("action", "attach")
+            if act == "detach":
+                db.execute("DELETE FROM program_contracts WHERE program_id=? AND contract_id=?", (pg, cid))
+            elif act == "set_primary":
+                db.execute("UPDATE program_contracts SET is_primary=0 WHERE program_id=?", (pg,))
+                db.execute("UPDATE program_contracts SET is_primary=1 WHERE program_id=? AND contract_id=?", (pg, cid))
+            else:
+                db.execute("INSERT OR IGNORE INTO program_contracts (program_id, contract_id, is_primary) VALUES (?,?,0)", (pg, cid))
+            db.commit(); return self._send(200, {"ok": True})
+        if path == "/api/kanban/move-card":
+            me = self._user()
+            if not me: return self._send(401, {"error": "Not logged in"})
+            et, cid, tcol = body.get("entity_type"), body.get("id"), body.get("target_column")
+            if et == "project":
+                db.execute("UPDATE projects SET program_phase_id=?, kanban_order=? WHERE id=?", (tcol, body.get("target_order", 0), cid))
+                db.commit(); return self._send(200, {"ok": True})
+            STATUSES = {"not_started", "in_progress", "in_review", "blocked", "completed", "accepted", "approved", "verified"}
+            if tcol not in STATUSES: return self._send(400, {"error": "invalid status " + str(tcol)})
+            d = db.execute("SELECT * FROM deliverables WHERE id=?", (cid,)).fetchone()
+            if d: d = dict(d)
+            if not d: return self._send(404, {"error": "not found"})
+            done = tcol in ("completed", "accepted", "approved", "verified")
+            if done and not (body.get("evidence_link") or d["evidence_ref"]) and not body.get("confirm_unverified"):
+                return self._send(409, {"needs_evidence": True, "missing_evidence": True, "missing_criterion": not (d["description"] if "description" in d.keys() else "")})
+            db.execute("UPDATE deliverables SET state=?, kanban_order=?, status_updated_at=datetime('now'), completed_at=?, evidence_ref=COALESCE(?, evidence_ref), status_change_reason=? WHERE id=?",
+                       (tcol, body.get("target_order", 0), datetime.now(timezone.utc).isoformat() if done else None, body.get("evidence_link"), body.get("reason", ""), cid))
+            tables = {r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+            if "deliverable_snapshots" in tables:
+                tot = db.execute("SELECT COUNT(*) c FROM deliverables").fetchone()["c"]
+                comp = db.execute("SELECT COUNT(*) c FROM deliverables WHERE state IN ('completed','accepted','approved','verified')").fetchone()["c"]
+                db.execute("INSERT OR REPLACE INTO deliverable_snapshots (id, snapshot_date, program_id, total_count, completed_count, remaining_count, unverified_count) VALUES (?,?,NULL,?,?,?,?)",
+                           ("SNAP-" + date.today().isoformat(), date.today().isoformat(), tot, comp, tot - comp, 0))
+            db.commit(); return self._send(200, {"ok": True})
+        if path == "/api/deliverables/add":
+            me = self._user()
+            if not me: return self._send(401, {"error": "Not logged in"})
+            title = (body.get("title") or "").strip()
+            if not title:
+                return self._send(400, {"error": "title required"})
+            did = "DEL-" + uuid.uuid4().hex[:6].upper()
+            workstream = body.get("workstream_id") or "WS-CORE"
+            gate = body.get("gate_id") or "E-030"
+            if not db.execute("SELECT 1 FROM workstreams WHERE id=?", (workstream,)).fetchone():
+                return self._send(400, {"error": "unknown workstream_id"})
+            if not db.execute("SELECT 1 FROM gates WHERE id=?", (gate,)).fetchone():
+                return self._send(400, {"error": "unknown gate_id"})
+            project_id = body.get("project_id") or ""
+            if project_id and not db.execute("SELECT 1 FROM projects WHERE id=?", (project_id,)).fetchone():
+                return self._send(400, {"error": "unknown project_id"})
+            cols = [c for c in ("title","description","workstream_id","owner","gate_id","state","due_date","forecast_date","evidence_ref","acceptance_criterion","project_id","priority","dtype","planned_hours","kanban_order") if c in [r[1] for r in db.execute("PRAGMA table_info(deliverables)")]]
+            defaults = {"title": title, "workstream_id": workstream, "owner": body.get("owner") or me["username"], "gate_id": gate, "state": "not_started", "priority": "medium", "dtype": "task", "project_id": project_id}
+            vals = [body.get(c) or defaults.get(c, "") for c in cols]
+            vals = [float(v) if c == "planned_hours" and v not in (None, "") else v for c, v in zip(cols, vals)]
+            db.execute(f"INSERT INTO deliverables (id, {', '.join(cols)}) VALUES (?, {', '.join('?' * len(cols))})", [did] + vals)
+            db.commit()
+            return self._send(200, {"ok": True, "id": did})
+        if path == "/api/raid/add":
+            me = self._user()
+            if not me: return self._send(401, {"error": "Not logged in"})
+            rid = "RAID-" + uuid.uuid4().hex[:4].upper()
+            db.execute("INSERT INTO raid (id, type, title, description, severity, status, owner, raised_date) VALUES (?,?,?,?,?,?,?,date('now'))", (rid, body.get("type","risk"), body.get("title",""), body.get("description",""), body.get("severity","medium"), body.get("status","open"), body.get("owner","")))
+            db.commit(); return self._send(200, {"ok": True, "id": rid})
+        if path == "/api/raid/update":
+            me = self._user()
+            if not me: return self._send(401, {"error": "Not logged in"})
+            cols = [c for c in ("type","title","description","severity","status","owner") if body.get(c) is not None]
+            if cols: db.execute(f"UPDATE raid SET {', '.join(c+'=?' for c in cols)} WHERE id=?", [body.get(c) for c in cols] + [body.get("id")])
+            db.commit(); return self._send(200, {"ok": True})
+        if path == "/api/raid/delete":
+            me = self._user()
+            if not me: return self._send(401, {"error": "Not logged in"})
+            db.execute("UPDATE raid SET status='closed' WHERE id=?", (body.get("id"),))
+            db.commit(); return self._send(200, {"ok": True})
+        if path == "/api/deliverables/update":
+            me = self._user()
+            if not me: return self._send(401, {"error": "Not logged in"})
+            current = db.execute("SELECT evidence_ref FROM deliverables WHERE id=?", (body.get("id"),)).fetchone()
+            if not current:
+                return self._send(404, {"error": "deliverable not found"})
+            cols = [c for c in ("title","description","acceptance_criterion","evidence_ref","owner","due_date","forecast_date","state","status_change_reason","priority","kanban_order") if c in [r[1] for r in db.execute("PRAGMA table_info(deliverables)")] and body.get(c) is not None]
+            if body.get("state"):
+                done = body["state"] in ("completed","accepted","approved","verified")
+                if done and not (body.get("evidence_ref") or current["evidence_ref"]) and not body.get("confirm_unverified"):
+                    return self._send(409, {"needs_evidence": True, "missing_evidence": True})
+                db.execute("UPDATE deliverables SET status_updated_at=datetime('now'), completed_at=? WHERE id=?", (datetime.now(timezone.utc).isoformat() if done else None, body.get("id")))
+            if cols:
+                db.execute(f"UPDATE deliverables SET {', '.join(c+'=?' for c in cols)} WHERE id=?", [body.get(c) for c in cols] + [body.get("id")])
+            db.commit(); return self._send(200, {"ok": True})
+        if path == "/api/kanban/reorder":
+            me = self._user()
+            if not me: return self._send(401, {"error": "Not logged in"})
+            for i, cid in enumerate(body.get("ids", [])):
+                t = body.get("entity_type", "deliverable")
+                tbl = {"deliverable": "deliverables", "deliverables": "deliverables", "project": "projects", "projects": "projects"}.get(t, "deliverables")
+                db.execute(f"UPDATE {tbl} SET kanban_order=? WHERE id=?", (i, cid))
+            db.commit(); return self._send(200, {"ok": True})
+        if path == "/api/timereports/invoice-basis/send":
+            me = self._user()
+            if not me: return self._send(401, {"error": "Not logged in"})
+            ids = list(dict.fromkeys(body.get("report_ids") or []))
+            to = (body.get("to") or "").strip()
+            if not ids or len(ids) > 100 or any(not isinstance(rid, str) for rid in ids): return self._send(400, {"error": "report_ids required (maximum 100)"})
+            if body.get("mark_as_invoiced") and not _perms(me)["can_approve_time"] and me["role"] != "admin":
+                return self._send(403, {"error": "Time approval is not enabled for your user type"})
+            if not re.match(r"^[^@\s]+@[^@\s]+\.[^@\s]+$", to): return self._send(400, {"error": "invalid recipient email"})
+            sent = []
+            via = "outbox"
+            for rid in ids:
+                r = db.execute("SELECT * FROM time_reports WHERE id=?", (rid,)).fetchone()
+                if not r: return self._send(404, {"error": "report not found " + rid})
+                r = dict(r)
+                if r["owner"] != me["username"] and me["role"] != "admin": return self._send(403, {"error": "forbidden"})
+                d = self._report_detail(db, rid, me)
+                c = d["contract"] or {}
+                ref = f"IB-{rid}"
+                payload = {"ref": ref, "report_id": rid, "period": r.get("period"), "contract": c.get("name"), "customer": c.get("client_name"), "hours": d["budget"]["reported_hours"], "amount": d["budget"]["reported_amount"], "daily_entries": len(d["entries"])}
+                bodytxt = f"Invoice Basis {ref}\nPeriod {r.get('period')} ({r['period_start']} - {r['period_end']})\nCustomer: {c.get('client_name','')}\nContract: {c.get('name','')} ({c.get('supplier_contract_id','')})\nHours: {d['budget']['reported_hours']}  Amount: {d['budget']['reported_amount']} {c.get('currency','SEK')}\n\n{body.get('cover_note') or ''}"
+                via = send_mail(db, to, body.get("subject") or f"Invoice Basis {ref} — {r.get('period')}", bodytxt)
+                ibid = "IB-" + date.today().isoformat() + "-" + uuid.uuid4().hex[:6].upper()
+                db.execute("INSERT INTO invoice_basis_log (id, report_id, recipient, subject, cover_note, payload_json, via, sent_by, sent_at) VALUES (?,?,?,?,?,?,?,?,datetime('now'))",
+                           (ibid, rid, to, body.get("subject") or "", body.get("cover_note") or "", json.dumps(payload), via, me["username"]))
+                db.execute("UPDATE time_reports SET invoice_basis_ref=?, invoice_basis_sent_at=datetime('now'), invoice_basis_sent_to=? WHERE id=?", (ref, to, rid))
+                log_history(db, rid, "Invoice basis sent", "Invoice", ref, to, me["username"])
+                if body.get("mark_as_invoiced") and r["status"] == "approved":
+                    db.execute("UPDATE time_reports SET status='invoiced', invoiced_at=datetime('now'), updated_at=datetime('now') WHERE id=?", (rid,))
+                    log_history(db, rid, "Status changed", "Status", "approved", "invoiced", me["username"])
+                sent.append({"report_id": rid, "invoice_basis_ref": ref, "status": "invoiced" if (body.get("mark_as_invoiced") and r["status"] == "approved") else r["status"]})
+            db.commit()
+            return self._send(200, {"ok": True, "via": via, "sent": sent})
+        if path == "/api/timereports/add":
+            me = self._user()
+            if not me: return self._send(401, {"error": "Not logged in"})
+            if not _perms(me)["can_time_report"] and me["role"] != "admin":
+                return self._send(403, {"error": "Time reporting is not enabled for your user type"})
+            pg, cid = body.get("program_id"), body.get("contract_id")
+            if not pg or not cid:
+                return self._send(400, {"error": "program_id and contract_id are required"})
+            if not db.execute("SELECT 1 FROM program_contracts WHERE program_id=? AND contract_id=?", (pg, cid)).fetchone():
+                return self._send(400, {"error": "Contract is not linked to this Program"})
+            ps, pe = body.get("period_start"), body.get("period_end")
+            try:
+                start, end = date.fromisoformat(ps), date.fromisoformat(pe)
+            except (TypeError, ValueError):
+                return self._send(400, {"error": "valid period_start and period_end required"})
+            period = body.get("period") or ps[:7]
+            if end < start or ps[:7] != pe[:7] or period != ps[:7]:
+                return self._send(400, {"error": "Period must be one calendar month"})
+            worker = body.get("worker_name") or me["username"]
+            if worker != me["username"] and me["role"] != "admin":
+                return self._send(403, {"error": "you can only create your own time reports"})
+            project_id = body.get("project_id") or ""
+            if project_id and not db.execute("SELECT 1 FROM projects WHERE id=?", (project_id,)).fetchone():
+                return self._send(400, {"error": "unknown project_id"})
+            dup = db.execute("SELECT id, version FROM time_reports WHERE program_id=? AND contract_id=? AND period=? AND COALESCE(worker_name,owner)=? ORDER BY version DESC LIMIT 1", (pg, cid, period, worker)).fetchone()
+            if dup and not body.get("create_new_version"):
+                return self._send(409, {"error": "A time report already exists for this program, contract, period and worker", "id": dup["id"], "next_version": dup["version"] + 1})
+            ver = (dup["version"] + 1) if (dup and body.get("create_new_version")) else 1
+            rid = "TR-" + uuid.uuid4().hex[:6].upper()
+            allocated = body.get("allocated_hours")
+            if allocated is not None and float(allocated) < 0:
+                return self._send(400, {"error": "allocated_hours cannot be negative"})
+            db.execute("INSERT INTO time_reports (id, owner, project_id, period, period_start, period_end, status, program_id, contract_id, worker_name, version, allocated_hours, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,datetime('now'),datetime('now'))",
+                       (rid, me["username"], project_id, period, ps, pe, "draft", pg, cid, worker, ver, allocated))
+            log_history(db, rid, "Created", "Report", "New report", "draft", me["username"])
+            db.commit()
+            return self._send(200, {"ok": True, "id": rid, "version": ver})
+        if path == "/api/timereports/status":
+            me = self._user()
+            if not me: return self._send(401, {"error": "Not logged in"})
+            report = db.execute("SELECT owner, status FROM time_reports WHERE id=?", (body.get("id"),)).fetchone()
+            if not report:
+                return self._send(404, {"error": "not found"})
+            if report["owner"] != me["username"] and me["role"] != "admin":
+                return self._send(403, {"error": "forbidden"})
+            new_status = body.get("status")
+            states = ["draft", "submitted", "approved", "invoiced", "paid"]
+            if new_status not in states:
+                return self._send(400, {"error": "invalid status"})
+            if new_status != "submitted" and new_status != "draft" and not _perms(me)["can_approve_time"] and me["role"] != "admin":
+                return self._send(403, {"error": "Time approval is not enabled for your user type"})
+            if states.index(new_status) < states.index(report["status"]) and me["role"] != "admin":
+                return self._send(409, {"error": "status cannot move backwards"})
+            if new_status != report["status"]:
+                log_history(db, body.get("id"), "Status changed", "Status", report["status"], new_status, me["username"])
+                db.execute("UPDATE time_reports SET status=?, updated_at=datetime('now') WHERE id=?", (new_status, body.get("id")))
+            db.commit()
+            return self._send(200, {"ok": True})
+        if path == "/api/timereports/attachment":
+            me = self._user()
+            if not me: return self._send(401, {"error": "Not logged in"})
+            report = db.execute("SELECT owner, status FROM time_reports WHERE id=?", (body.get("id"),)).fetchone()
+            if not report:
+                return self._send(404, {"error": "not found"})
+            if report["owner"] != me["username"] and me["role"] != "admin":
+                return self._send(403, {"error": "forbidden"})
+            if report["status"] != "draft":
+                return self._send(409, {"error": "Report is locked (submitted/approved)"})
+            if body.get("remove"):
+                db.execute("UPDATE time_reports SET attachment_name=NULL, attachment_size=NULL, attachment_data=NULL WHERE id=?", (body.get("id"),))
+            else:
+                name = body.get("name") or ""
+                if not name.lower().endswith(".pdf"):
+                    return self._send(400, {"error": "Only PDF files are allowed"})
+                try:
+                    raw = base64.b64decode(body.get("data") or "", validate=True)
+                except (ValueError, TypeError):
+                    return self._send(400, {"error": "invalid attachment encoding"})
+                max_mb = float(db.execute("SELECT value FROM app_settings WHERE key='billing_pdf_max_mb'").fetchone()["value"] or 5)
+                if not raw.startswith(b"%PDF-") or len(raw) > max_mb * 1024 * 1024 or int(body.get("size", 0)) > max_mb * 1024 * 1024:
+                    return self._send(400, {"error": "invalid or oversized PDF"})
+                db.execute("UPDATE time_reports SET attachment_name=?, attachment_size=?, attachment_data=? WHERE id=?", (name, len(raw), body.get("data"), body.get("id")))
+            db.commit()
+            return self._send(200, {"ok": True})
+        if path == "/api/timereports/delete":
+            me = self._user()
+            report = db.execute("SELECT owner, status FROM time_reports WHERE id=?", (body.get("id"),)).fetchone()
+            if not report:
+                return self._send(404, {"error": "not found"})
+            if report["owner"] != me["username"] and me["role"] != "admin":
+                return self._send(403, {"error": "forbidden"})
+            if report["status"] != "draft" and me["role"] != "admin":
+                return self._send(409, {"error": "only draft reports can be deleted"})
+            db.execute("DELETE FROM time_entries WHERE time_report_id=?", (body.get("id"),))
+            db.execute("DELETE FROM time_report_history WHERE report_id=?", (body.get("id"),))
+            db.execute("DELETE FROM time_reports WHERE id=?", (body.get("id"),))
+            db.commit()
+            return self._send(200, {"ok": True})
+        if path == "/api/ledger/add":
+            me = self._user()
+            if not me: return self._send(401, {"error": "Not logged in"})
+            did = "DEC-" + uuid.uuid4().hex[:6].upper()
+            db.execute("INSERT INTO decisions (id, title, description, owner, raised_date, needed_by, status, blocks, decision, decided_date) VALUES (?,?,?,?,?,?,?,?,?,?)",
+                       (did, body.get("title", "New decision"), body.get("description", ""), body.get("owner") or me["username"],
+                        body.get("raised_date") or datetime.now(timezone.utc).date().isoformat(), body.get("needed_by", ""), body.get("status", "open"),
+                        body.get("blocks", ""), body.get("decision"), body.get("decided_date")))
+            db.commit(); return self._send(200, {"ok": True, "id": did})
+        if path == "/api/ledger/update":
+            me = self._user()
+            if not me: return self._send(401, {"error": "Not logged in"})
+            db.execute("UPDATE decisions SET title=?, description=?, owner=?, needed_by=?, status=?, blocks=?, decision=?, decided_date=? WHERE id=?",
+                       (body.get("title",""), body.get("description",""), body.get("owner",""), body.get("needed_by",""), body.get("status","open"),
+                        body.get("blocks",""), body.get("decision"), body.get("decided_date"), body.get("id")))
+            db.commit(); return self._send(200, {"ok": True})
+        if path == "/api/ledger/delete":
+            me = self._user()
+            if not me: return self._send(401, {"error": "Not logged in"})
+            db.execute("DELETE FROM decisions WHERE id=?", (body.get("id"),))
+            db.commit(); return self._send(200, {"ok": True})
+        if path == "/api/timereport/add":
+            me = self._user()
+            if not me: return self._send(401, {"error": "Not logged in"})
+            if not _perms(me)["can_time_report"] and me["role"] != "admin":
+                return self._send(403, {"error": "Time reporting is not enabled for your user type"})
+            owner = body.get("owner") or me["username"]
+            if owner != me["username"] and me["role"] != "admin":
+                return self._send(403, {"error": "you can only log your own time"})
+            hours = float(body.get("hours", 0))
+            if not 0 < hours <= 24:
+                return self._send(400, {"error": "hours must be greater than 0 and at most 24"})
+            day = body.get("day") or ""
+            try:
+                day_value = date.fromisoformat(day)
+            except (TypeError, ValueError):
+                return self._send(400, {"error": "valid day required"})
+            week = body.get("week") or (day_value - timedelta(days=day_value.weekday())).isoformat()
+            rate_type = body.get("rate_type", "standard")
+            if rate_type not in ("standard", "overtime", "standby", "travel"):
+                return self._send(400, {"error": "invalid rate_type"})
+            project_id = body.get("project_id") or ""
+            if project_id and not db.execute("SELECT 1 FROM projects WHERE id=?", (project_id,)).fetchone():
+                return self._send(400, {"error": "unknown project_id"})
+            report_id = body.get("time_report_id")
+            rep = None
+            if report_id:
+                rep = db.execute("SELECT id, owner, status, period_start, period_end FROM time_reports WHERE id=?", (report_id,)).fetchone()
+                if not rep:
+                    return self._send(404, {"error": "time report not found"})
+                if rep["owner"] != me["username"] and me["role"] != "admin":
+                    return self._send(403, {"error": "forbidden"})
+                owner = rep["owner"]
+                if rep["status"] != "draft":
+                    return self._send(409, {"error": "time report is locked"})
+                if not rep["period_start"] <= day <= rep["period_end"]:
+                    return self._send(400, {"error": "day is outside the time report period"})
+            else:
+                rep = db.execute("SELECT id, status FROM time_reports WHERE owner=? AND period_start<=? AND period_end>=? ORDER BY period_start DESC LIMIT 1", (owner, day, day)).fetchone()
+                if rep and rep["status"] != "draft":
+                    return self._send(409, {"error": "time report is locked"})
+            tid = 'TE-' + uuid.uuid4().hex[:8].upper()
+            db.execute("INSERT INTO time_entries (id, deliverable_id, owner, hours, week, project_id, day, note, time_report_id, rate_type, task_label) VALUES (?,?,?,?,?,?,?,?,?,?,?)", (tid, body.get("deliverable_id") or None, owner, hours, week, project_id, day, body.get("note", ""), report_id or (rep["id"] if rep else None), rate_type, body.get("task_label", "")))
+            if rep:
+                log_history(db, rep["id"], "Hours updated", f"{project_id or '?'} · {day}", "0 h", f"{hours} h", owner)
+                had = db.execute("SELECT COUNT(*) c FROM time_entries WHERE time_report_id=? AND project_id=? AND id<>?", (rep["id"], project_id, tid)).fetchone()["c"]
+                if had == 0:
+                    log_history(db, rep["id"], "Project added", "Project row", "— none —", project_id, owner)
+            db.commit()
+            return self._send(200, {"ok": True, "id": tid})
+        if path == "/api/program/phases/add":
+            pid = f"PH-{str(body.get('name','phase')).upper().replace(' ','-')[:12]}-{db.execute('SELECT COUNT(*) c FROM program_phases').fetchone()['c'] + 1}"
+            pos = db.execute("SELECT COALESCE(MAX(position), -1) + 1 m FROM program_phases").fetchone()["m"]
+            db.execute("INSERT INTO program_phases VALUES (?,?,?,?,?)", (pid, body.get("name"), body.get("start_date"), body.get("end_date"), pos))
+            db.commit()
+            return self._send(200, {"ok": True, "id": pid})
+        if path == "/api/program/phases/update":
+            db.execute("UPDATE program_phases SET name=?, start_date=?, end_date=? WHERE id=?",
+                       (body.get("name"), body.get("start_date"), body.get("end_date"), body.get("id")))
+            db.commit()
+            return self._send(200, {"ok": True})
+        if path == "/api/program/projects/add":
+            name = (body.get("name") or "").strip()
+            if not name:
+                return self._send(400, {"error": "name required"})
+            pid = body.get("id") or "PRJ-" + uuid.uuid4().hex[:6].upper()
+            if db.execute("SELECT 1 FROM projects WHERE id=?", (pid,)).fetchone():
+                return self._send(409, {"error": "project already exists"})
+            program_id = body.get("program_id") or "PRG-01"
+            if not db.execute("SELECT 1 FROM programs WHERE id=?", (program_id,)).fetchone():
+                return self._send(400, {"error": "unknown program_id"})
+            phase_id = body.get("program_phase_id") or (db.execute("SELECT id FROM program_phases ORDER BY position LIMIT 1").fetchone() or {"id": ""})["id"]
+            if phase_id and not db.execute("SELECT 1 FROM program_phases WHERE id=?", (phase_id,)).fetchone():
+                return self._send(400, {"error": "unknown program_phase_id"})
+            entity_id = body.get("entity_id") or None
+            if entity_id and not db.execute("SELECT 1 FROM entities WHERE id=?", (entity_id,)).fetchone():
+                return self._send(400, {"error": "unknown entity_id"})
+            cols = ["name","program_phase_id","sap_phase","start_date","end_date","status","light","project_type","charter_scope","description","quality","cost","time_kpi","pm","trend","program_id","department","region","entity_id"]
+            existing_cols = [r[1] for r in db.execute("PRAGMA table_info(projects)")]
+            cols = [c for c in cols if c in existing_cols]
+            defaults = {"program_phase_id": phase_id, "sap_phase": "Discover", "status": "planned", "light": "green", "project_type": "template", "quality": "green", "cost": "green", "time_kpi": "green", "trend": "stable", "program_id": program_id, "entity_id": entity_id}
+            vals = [body.get(c) or defaults.get(c, "") for c in cols]
+            if "entity_id" in cols:
+                vals[cols.index("entity_id")] = entity_id
+            db.execute(f"INSERT INTO projects (id, {', '.join(cols)}) VALUES (?, {', '.join('?' * len(cols))})", [pid] + vals)
+            db.commit()
+            return self._send(200, {"ok": True, "id": pid})
+        if path == "/api/program/projects/update":
+            pid = body.get("id")
+            if not db.execute("SELECT 1 FROM projects WHERE id=?", (pid,)).fetchone():
+                return self._send(404, {"error": "project not found"})
+            allowed = ("name","program_phase_id","sap_phase","start_date","end_date","status","light","project_type","charter_scope","description","quality","cost","time_kpi","pm","trend","department","region","site_name","site_lat","site_lng","budget","planned_hours","entity_id","roadmap_track_id","go_live_date","milestone_type","show_on_roadmap")
+            cols = [c for c in allowed if c in [r[1] for r in db.execute("PRAGMA table_info(projects)")] and body.get(c) is not None]
+            if body.get("name") is not None and not str(body["name"]).strip():
+                return self._send(400, {"error": "name required"})
+            if body.get("light") is not None and body["light"] not in ("green", "amber", "red"):
+                return self._send(400, {"error": "invalid light"})
+            if body.get("program_phase_id") and not db.execute("SELECT 1 FROM program_phases WHERE id=?", (body["program_phase_id"],)).fetchone():
+                return self._send(400, {"error": "unknown program_phase_id"})
+            if body.get("entity_id") == "":
+                body["entity_id"] = None
+            if body.get("entity_id") is not None and "entity_id" in cols and not db.execute("SELECT 1 FROM entities WHERE id=?", (body["entity_id"],)).fetchone():
+                return self._send(400, {"error": "unknown entity_id"})
+            if cols:
+                db.execute(f"UPDATE projects SET {', '.join(c+'=?' for c in cols)} WHERE id=?", [body.get(c) for c in cols] + [pid])
+            db.commit()
+            return self._send(200, {"ok": True})
+        if path == "/api/program/docrepo":
+            db.execute("INSERT INTO doc_repo (id, provider, webhook_url, enabled) VALUES (1,?,?,?) ON CONFLICT(id) DO UPDATE SET provider=excluded.provider, webhook_url=excluded.webhook_url, enabled=excluded.enabled",
+                       (body.get("provider", "teams"), body.get("webhook_url", ""), 1 if body.get("enabled") else 0))
+            db.commit()
+            return self._send(200, {"ok": True})
+        if path == "/api/agents/update":
+            name = body.get("name")
+            agent = db.execute("SELECT name FROM ai_agents WHERE name=?", (name,)).fetchone()
+            if not agent:
+                return self._send(404, {"error": "unknown agent"})
+            db.execute("UPDATE ai_agents SET role=?, owner=?, grounding=?, accuracy_gate=?, enabled=? WHERE name=?",
+                       (body.get("role"), body.get("owner"), body.get("grounding"),
+                        float(body.get("accuracy_gate", 90)), 1 if body.get("enabled") else 0, name))
+            db.commit()
+            return self._send(200, {"ok": True})
+        if path == "/api/agents/add":
+            name = (body.get("name") or "").strip()
+            if not name:
+                return self._send(400, {"error": "name required"})
+            if db.execute("SELECT name FROM ai_agents WHERE name=?", (name,)).fetchone():
+                return self._send(400, {"error": "agent already exists"})
+            pos = db.execute("SELECT COALESCE(MAX(position), -1) + 1 m FROM ai_agents").fetchone()["m"]
+            cols = ["name","role","owner","grounding","accuracy_gate","enabled","position","slug","layer","fabric_group","phase","release_tag","is_anchor","tagline","who_for","what_you_ask","what_you_get","boundary_not_do","preconditions","what_changes","icon_key","accent_from","accent_to"]
+            existing_cols = [r[1] for r in db.execute("PRAGMA table_info(ai_agents)")]
+            cols = [c for c in cols if c in existing_cols]
+            values = {
+                "name": name, "role": body.get("role") or "custom", "owner": body.get("owner") or "unassigned",
+                "grounding": body.get("grounding") or "", "accuracy_gate": float(body.get("accuracy_gate", 90)),
+                "enabled": 1 if body.get("enabled", True) else 0, "position": pos,
+                "slug": body.get("slug") or re.sub(r"[^a-z0-9]+", "_", name.lower()).strip("_"),
+                "layer": "Custom", "fabric_group": body.get("fabric_group") or "Milestone Hub",
+                "phase": body.get("phase") or "Component", "release_tag": body.get("release_tag") or "Custom",
+                "is_anchor": 0, "tagline": body.get("tagline") or "Custom Hub agent",
+                "who_for": body.get("who_for") or "Program team", "what_you_ask": body.get("what_you_ask") or "Review the current Hub data",
+                "what_you_get": body.get("what_you_get") or "A review-ready summary",
+                "boundary_not_do": body.get("boundary_not_do") or "Never acts without human approval",
+                "preconditions": body.get("preconditions") or "Owner and source data confirmed",
+                "what_changes": body.get("what_changes") or "No automatic changes", "icon_key": "pulse",
+                "accent_from": "#2563EB", "accent_to": "#1E40AF",
+            }
+            db.execute(f"INSERT INTO ai_agents ({', '.join(cols)}) VALUES ({', '.join('?' * len(cols))})", [values[c] for c in cols])
+            db.commit()
+            return self._send(200, {"ok": True, "name": name})
+        if path == "/api/taskapps/save":
+            provider = body.get("provider")
+            row = db.execute("SELECT provider FROM task_integrations WHERE provider=?", (provider,)).fetchone()
+            if not row:
+                return self._send(404, {"error": "unknown provider"})
+            db.execute("UPDATE task_integrations SET enabled=?, token=?, list_id=? WHERE provider=?",
+                       (1 if body.get("enabled") else 0, body.get("token", ""), body.get("list_id", ""), provider))
+            db.commit()
+            return self._send(200, {"ok": True})
+        if path == "/api/taskapps/send":
+            provider = body.get("provider")
+            did = body.get("deliverable_id")
+            d = db.execute("SELECT * FROM deliverables WHERE id=?", (did,)).fetchone()
+            if not d:
+                return self._send(404, {"error": "deliverable not found"})
+            integ = db.execute("SELECT * FROM task_integrations WHERE provider=?", (provider,)).fetchone()
+            if not integ or not integ["enabled"] or not integ["token"]:
+                return self._send(400, {"error": f"{provider} not configured (enable + token required in settings)"})
+            title = f"[{d['id']}] {d['title']} (gate {d['gate_id']}, due {d['due_date']})"
+            notes = f"Owner: {d['owner']}. {d['description']}"
+            try:
+                if provider == "todoist":
+                    result = _todoist_create(integ["token"], integ["list_id"], title, notes, d["due_date"])
+                elif provider == "google_tasks":
+                    result = _google_tasks_create(integ["token"], integ["list_id"], title, notes, d["due_date"])
+                elif provider == "ms_todo":
+                    result = _ms_todo_create(integ["token"], integ["list_id"], title, notes, d["due_date"])
+                else:
+                    return self._send(400, {"error": "unknown provider"})
+            except urllib.error.HTTPError as e:
+                return self._send(502, {"error": f"{provider} API error {e.code}: {e.read().decode()[:200]}"})
+            except Exception as e:
+                return self._send(502, {"error": f"{provider} call failed: {e}"})
+            return self._send(200, {"ok": True, "provider": provider, "deliverable_id": did, "remote": result})
+        if path == "/api/share/create":
+            did = body.get("deliverable_id")
+            d = db.execute("SELECT id FROM deliverables WHERE id=?", (did,)).fetchone()
+            if not d:
+                return self._send(404, {"error": "deliverable not found"})
+            token = base64.urlsafe_b64encode(os.urandom(9)).decode().rstrip("=")
+            db.execute("INSERT INTO shares VALUES (?,?,?,0)", (token, did, date.today().isoformat()))
+            db.commit()
+            return self._send(200, {"ok": True, "token": token, "url": f"/share/{token}"})
+        return self._send(404, {"error": "not found"})
 
     def _serve_static(self, path, _classic=False):
         # /classic/* always serves the classic SPA (all RP1 modules: gates, roadmap, charter…)
         if path.startswith("/classic"):
             path = path[len("/classic"):] or "/"
             return self._serve_static(path, _classic=True)
-        # serve the React redesign build (ui/dist) if present, else the classic SPA
-        dist = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "ui", "dist")
-        if os.path.isdir(dist) and not _classic:
-            fpath = os.path.normpath(os.path.join(dist, path.lstrip("/") or "index.html"))
-            if fpath.startswith(os.path.abspath(dist)) and os.path.isfile(fpath):
-                ctype = {"html": "text/html", "js": "text/javascript", "css": "text/css", "svg": "image/svg+xml", "png": "image/png", "json": "application/json"}.get(fpath.rsplit(".", 1)[-1], "application/octet-stream")
-                with open(fpath, "rb") as f:
-                    return self._send(200, f.read(), ctype)
-            if not path.startswith("api/"):
-                with open(os.path.join(dist, "index.html"), "rb") as f:
-                    return self._send(200, f.read(), "text/html")
-        if path == "/" or path == "":
-            path = "/index.html"
         if path == "/reset":
             return self._send_reset_page()
         if path.startswith("/report/"):
             return self._send(200, REPORT_PAGE, "text/html")
         if path.startswith("/share/"):
             return self._send(200, SHARE_PAGE, "text/html")
-        safe = os.path.normpath(path).lstrip("/")
-        full = os.path.join(STATIC_DIR, safe)
-        if not full.startswith(STATIC_DIR) or not os.path.isfile(full):
+        # serve the React redesign build (ui/dist) if present, else the classic SPA
+        dist = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "ui", "dist"))
+        if os.path.isdir(dist) and not _classic:
+            fpath = os.path.abspath(os.path.join(dist, path.lstrip("/") or "index.html"))
+            if os.path.commonpath((dist, fpath)) == dist and os.path.isfile(fpath):
+                ctype = {"html": "text/html", "js": "text/javascript", "css": "text/css", "svg": "image/svg+xml", "png": "image/png", "json": "application/json"}.get(fpath.rsplit(".", 1)[-1], "application/octet-stream")
+                with open(fpath, "rb") as f:
+                    return self._send(200, f.read(), ctype)
+            if not path.startswith("/api/"):
+                with open(os.path.join(dist, "index.html"), "rb") as f:
+                    return self._send(200, f.read(), "text/html")
+        if path == "/" or path == "":
+            path = "/index.html"
+        full = os.path.abspath(os.path.join(STATIC_DIR, path.lstrip("/")))
+        if os.path.commonpath((STATIC_DIR, full)) != STATIC_DIR or not os.path.isfile(full):
             return self._send(404, {"error": "not found"})
         ctype = {".html": "text/html", ".js": "application/javascript", ".css": "text/css", ".svg": "image/svg+xml", ".png": "image/png"}.get(os.path.splitext(full)[1], "application/octet-stream")
         with open(full, "rb") as f:
