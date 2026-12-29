@@ -49,3 +49,5 @@ export default function RowActionMenu({ actions }: { actions: RowAction[] }) {
     </>
   );
 }
+
+export { default as ActionMenu } from './RowActionMenu';
