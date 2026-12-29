@@ -15,6 +15,26 @@ if ! mkdir -p "$HUB_OUT" 2>/dev/null || [ ! -w "$HUB_OUT" ]; then
   exit 1
 fi
 export HUB_EXPORT_DIR="$HUB_OUT"
+RUNTIME_SAVE=""
+restore_runtime_files() {
+  if [ -z "$RUNTIME_SAVE" ] || [ ! -f "$RUNTIME_SAVE/files" ]; then
+    return
+  fi
+  while IFS= read -r runtime_file; do
+    saved_file="$RUNTIME_SAVE/$runtime_file"
+    if [ -f "$saved_file" ]; then
+      mkdir -p "$(dirname "$runtime_file")"
+      mv -f -- "$saved_file" "$runtime_file"
+    fi
+  done < "$RUNTIME_SAVE/files"
+  rm -f "$RUNTIME_SAVE/files"
+  rmdir "$RUNTIME_SAVE/app" "$RUNTIME_SAVE" 2>/dev/null || true
+  RUNTIME_SAVE=""
+}
+trap restore_runtime_files EXIT
+
+echo "==> Fetching latest from GitHub"
+git fetch origin --tags
 
 echo "==> Backing up the live database to $HUB_OUT"
 python3 - "$HUB_OUT" <<'PY'
@@ -25,7 +45,7 @@ from datetime import datetime
 
 source_path = os.path.join("app", "milestonehub.db")
 if os.path.exists(source_path):
-    target_path = os.path.join(sys.argv[1], "milestonehub_backup_" + datetime.now().strftime("%Y%m%d_%H%M%S") + ".db")
+    target_path = os.path.join(sys.argv[1], "milestonehub_backup_" + datetime.now().strftime("%Y%m%d_%H%M%S_%f") + ".db")
     source = sqlite3.connect(source_path)
     target = sqlite3.connect(target_path)
     try:
@@ -35,19 +55,38 @@ if os.path.exists(source_path):
         source.close()
 PY
 
-echo "==> Fetching latest from GitHub"
-git fetch origin --tags
+echo "==> Stopping Milestone Hub before update"
+pkill -f "python3 server.py" 2>/dev/null || true
+pkill -f "vite" 2>/dev/null || true
+sleep 1
 
 echo "==> Switching to $BRANCH and pulling"
-if [ -n "$(git status --porcelain -- ui/dist)" ]; then
-  STASH_MESSAGE="update.sh pre-pull ui/dist $(date -u +%Y%m%dT%H%M%SZ)"
-  git stash push --include-untracked -m "$STASH_MESSAGE" -- ui/dist
-  echo "==> Preserved pre-existing ui/dist changes in stash: $STASH_MESSAGE"
-fi
+RUNTIME_SAVE=$(mktemp -d ".update-runtime.XXXXXXXX")
+: > "$RUNTIME_SAVE/files"
+for runtime_file in app/mail_outbox.log app/server.log app/milestonehub.db app/*.db-wal app/*.db-shm app/*.db-journal; do
+  if [ -f "$runtime_file" ]; then
+    printf '%s\n' "$runtime_file" >> "$RUNTIME_SAVE/files"
+    mkdir -p "$RUNTIME_SAVE/$(dirname "$runtime_file")"
+    mv -- "$runtime_file" "$RUNTIME_SAVE/$runtime_file"
+  fi
+done
+while IFS= read -r runtime_file; do
+  if git cat-file -e "HEAD:$runtime_file" 2>/dev/null; then
+    git restore --source=HEAD --staged --worktree -- "$runtime_file"
+  fi
+done < "$RUNTIME_SAVE/files"
+git checkout -- ui/dist 2>/dev/null || true
+git clean -fd ui/dist 2>/dev/null || true
 git checkout "$BRANCH"
-git rm -q --cached app/milestonehub.db 2>/dev/null || true
-grep -q 'app/milestonehub.db' .gitignore 2>/dev/null || echo 'app/milestonehub.db' >> .gitignore
-git pull origin "$BRANCH"
+git pull --ff-only origin "$BRANCH"
+for pattern in app/milestonehub.db app/mail_outbox.log app/server.log 'app/*.db-wal' 'app/*.db-shm' 'app/*.db-journal'; do
+  grep -Fqx "$pattern" .gitignore 2>/dev/null || echo "$pattern" >> .gitignore
+done
+git ls-files -z -- app/mail_outbox.log app/server.log app/milestonehub.db 'app/*.db-wal' 'app/*.db-shm' 'app/*.db-journal' |
+  while IFS= read -r -d '' runtime_file; do
+    git rm -q --cached -f -- "$runtime_file" 2>/dev/null || true
+  done
+restore_runtime_files
 
 echo "==> Exporting backend_code.txt and frontend_code.txt to $HUB_OUT"
 python3 - "$HUB_OUT" <<'PY'
@@ -82,9 +121,13 @@ echo "==> Version: $(git describe --tags --always)"
 
 echo "==> Building UI (if node available)"
 if command -v npm >/dev/null 2>&1 && [ -d ui ] && [ -d ui/node_modules ]; then
-  (cd ui && npm run build) || echo "(rebuild failed; using committed ui/dist)"
-  git restore --worktree --staged -- ui/dist
-  git clean -fdq -- ui/dist
+  if (cd ui && npm run build); then
+    echo "==> UI build complete; generated ui/dist changes will be cleaned before the next pull"
+  else
+    echo "(rebuild failed; restoring committed ui/dist)" >&2
+    git restore --worktree --staged -- ui/dist
+    git clean -fdq -- ui/dist
+  fi
 fi
 
 echo "==> Restarting Milestone Hub"

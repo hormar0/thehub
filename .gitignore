@@ -1,8 +1,9 @@
 app/milestonehub.db
 app/server.log
 app/mail_outbox.log
-app/milestonehub.db-wal
-app/milestonehub.db-shm
+app/*.db-wal
+app/*.db-shm
+app/*.db-journal
 .github_token
 __pycache__/
 *.pyc
