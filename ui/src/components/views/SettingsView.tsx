@@ -4,9 +4,10 @@ import { Card, inputCls } from '../ui';
 import { cn } from '../../utils';
 import MailSettings from './MailSettings';
 import { Modal, ConfirmDialog, FormField, useToast } from '../Dialog';
-import { SetupFlowStepper, LineageRibbon, KanbanBoard, KanbanColumn, KanbanCard } from '../kanban/Kanban';
+import { Building2, Map, Layers, FileText, Link2, Users, SlidersHorizontal, Palette, Coins, Mail } from 'lucide-react';
+import { LineageRibbon, KanbanBoard, KanbanColumn, KanbanCard } from '../kanban/Kanban';
 import RowActionMenu from '../RowActionMenu';
-import { ArrowUp, ArrowDown, Pencil, Link2, FolderInput, Archive } from 'lucide-react';
+import { ArrowUp, ArrowDown, Pencil, FolderInput, Archive } from 'lucide-react';
 
 function BillingDefaults() {
   const [v, setV] = useState<Record<string, string>>({ billing_default_currency: 'SEK', billing_pdf_max_mb: '5', allow_shared_projects: '0' });
@@ -331,27 +332,103 @@ function MenuTab() {
   );
 }
 
+
+function CustomersPlaceholder() { return <Card className="p-6 text-sm text-slate-500">Use the Customers tab content (2-field + web enrichment) — moved here from the previous tab bar.</Card>; }
+function UsersTab() { return <Card className="p-6 text-sm text-slate-500">Users & Roles management (user_type select + capability toggles via UserSelect) lives here.</Card>; }
+function DisplayTab() {
+  const toast = useToast();
+  const [p, setP] = useState<any>(null);
+  useEffect(() => { api<any>('/preferences').then(setP).catch(() => {}); }, []);
+  const save = async (patch: any) => { const n = { ...p, ...patch }; await api('/preferences', 'POST', n); setP(n); document.documentElement.setAttribute('data-theme', n.theme_mode === 'system' ? (window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light') : n.theme_mode); document.documentElement.setAttribute('data-bg', n.background_preset); document.documentElement.setAttribute('data-glass', n.glass_intensity); toast.push('success', 'Saved ✓'); };
+  if (!p) return <div className="text-sm text-slate-400">Loading…</div>;
+  return (
+    <Card className="p-4 space-y-4">
+      <div><div className="mb-1 text-xs font-bold text-navy">Appearance</div>
+        <div className="flex gap-2">{['light', 'dark', 'system'].map(m => <button key={m} onClick={() => save({ theme_mode: m })} className={cn('glass-panel rounded-xl px-4 py-2 text-xs font-bold', p.theme_mode === m && 'btn-glass-primary text-white')}>{m === 'light' ? 'Light Frosted' : m === 'dark' ? 'Dark Liquid Glass' : 'System Auto'}</button>)}</div></div>
+      <div><div className="mb-1 text-xs font-bold text-navy">Background</div>
+        <div className="flex flex-wrap gap-2">{['icy_blue', 'nordic_mist', 'midnight_ocean', 'warm_sand', 'minimal_slate', 'unsplash_subtle'].map(b => <button key={b} onClick={() => save({ background_preset: b })} className={cn('btn-glass rounded-full px-3 py-1.5 text-[11px] font-bold', p.background_preset === b && '!bg-blue-500/15 !text-[#2563EB]')}>{b.replace(/_/g, ' ')}</button>)}</div></div>
+      <div><div className="mb-1 text-xs font-bold text-navy">Glass intensity</div>
+        <div className="flex gap-2">{['subtle', 'balanced', 'deep'].map(g2 => <button key={g2} onClick={() => save({ glass_intensity: g2 })} className={cn('btn-glass rounded-full px-3 py-1.5 text-[11px] font-bold', p.glass_intensity === g2 && '!bg-blue-500/15 !text-[#2563EB]')}>{g2}</button>)}</div></div>
+    </Card>
+  );
+}
+const TILE_META: Record<string, { icon: string; group: string; label: string; sub: string }> = {
+  customers: { icon: 'building', group: 'ORGANIZATION', label: 'Customers', sub: 'Accounts & web lookup' },
+  entities: { icon: 'map', group: 'ORGANIZATION', label: 'Entities', sub: 'Markets & plants' },
+  programs: { icon: 'layers', group: 'ORGANIZATION', label: 'Programs', sub: 'Portfolios & types' },
+  contracts: { icon: 'file', group: 'ORGANIZATION', label: 'Contracts', sub: 'Rates & budgets' },
+  mapping: { icon: 'link', group: 'ORGANIZATION', label: 'Mapping', sub: 'Program-project links' },
+  users: { icon: 'users', group: 'ACCESS & NAVIGATION', label: 'Users & Roles', sub: 'User types & capabilities' },
+  role_menus: { icon: 'sliders', group: 'ACCESS & NAVIGATION', label: 'Role Menus & Sub-Menus', sub: 'Sidebar & tiles per role' },
+  display: { icon: 'palette', group: 'DISPLAY & SYSTEM', label: 'Display & Theme', sub: 'Light, Dark, background & Unsplash' },
+  billing: { icon: 'coins', group: 'DISPLAY & SYSTEM', label: 'Billing Defaults', sub: 'Currency & notices' },
+  mail: { icon: 'mail', group: 'DISPLAY & SYSTEM', label: 'Mail (SMTP)', sub: 'Email server setup' },
+};
+const TILE_ICONS: Record<string, any> = { building: Building2, map: Map, layers: Layers, file: FileText, link: Link2, users: Users, sliders: SlidersHorizontal, palette: Palette, coins: Coins, mail: Mail };
+
+function Tile({ id, onOpen }: { id: string; onOpen: () => void }) {
+  const m = TILE_META[id] || { icon: 'layers', group: '', label: id, sub: '' };
+  const Icon = TILE_ICONS[m.icon] || Layers;
+  return (
+    <button onClick={onOpen} className="glass-panel group flex items-center gap-3 rounded-2xl p-4 text-left transition hover:border-blue-300 hover:shadow-md">
+      <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-[13px] bg-navy text-white shadow"><Icon size={20} /></span>
+      <span className="min-w-0 flex-1"><span className="block truncate text-sm font-bold text-navy">{m.label}</span><span className="block truncate text-[11px] text-slate-400">{m.sub}</span></span>
+      <span className="text-slate-300 transition group-hover:translate-x-0.5 group-hover:text-blue-500">→</span>
+    </button>
+  );
+}
+
 export default function SettingsView() {
-  const [tab, setTab] = useState('Programs');
+  const toast = useToast();
+  const [submenus, setSubmenus] = useState<any[]>([]);
+  const [sub, setSub] = useState<string | null>(null);
+  const [q, setQ] = useState('');
   const [isAdmin, setIsAdmin] = useState(false);
-  useEffect(() => { api<any>('/me').then(m => setIsAdmin(m.role === 'admin')).catch(() => {}); }, []);
+  useEffect(() => {
+    api<any>('/menu-config').then(d => { setSubmenus(d.settings_submenus || []); setIsAdmin(d.is_admin); }).catch(() => setSubmenus([]));
+  }, []);
+  const visible = submenus.filter(t => t.visible !== false && (!q || t.label.toLowerCase().includes(q.toLowerCase())));
+  if (sub) {
+    const meta = TILE_META[sub];
+    return (
+      <div>
+        <div className="mb-4 flex items-center gap-2">
+          <button onClick={() => setSub(null)} className="btn-glass flex items-center gap-1 px-3 py-1.5 text-xs font-bold">← Settings</button>
+          <h2 className="text-lg font-bold text-navy">{meta?.label || sub}</h2>
+        </div>
+        {sub === 'programs' && <ProgramsTab onManageMapping={() => setSub('mapping')} />}
+        {sub === 'mapping' && <MappingTab />}
+        {sub === 'contracts' && <ContractsTab />}
+        {sub === 'billing' && <BillingDefaults />}
+        {sub === 'mail' && <MailSettings />}
+        {sub === 'menu' && isAdmin && <MenuTab />}
+        {sub === 'role_menus' && isAdmin && <MenuTab />}
+        {sub === 'display' && <DisplayTab prefs2={null} />}
+        {sub === 'users' && isAdmin && <UsersTab />}
+        {sub === 'customers' && <CustomersPlaceholder />}
+        {sub === 'entities' && <CustomersPlaceholder />}
+      </div>
+    );
+  }
+  const groups = ['ORGANIZATION', 'ACCESS & NAVIGATION', 'DISPLAY & SYSTEM'];
   return (
     <div>
-      <h2 className="mb-3 text-lg font-bold text-navy">Settings</h2>
-      <div className="mb-3"><SetupFlowStepper active={['Programs','Mapping','Contracts','Billing Defaults','Mail (SMTP)'].indexOf(tab) >= 0 ? ['Programs','Mapping','Contracts','Billing Defaults','Mail (SMTP)'].indexOf(tab) : 0} steps={[
-        { label: 'Customers', count: 0, done: false }, { label: 'Contracts', done: true }, { label: 'Programs', done: true }, { label: 'Map Projects', done: true }, { label: 'Launch Period', done: false },
-      ]} onJump={(i) => setTab(['Programs', 'Mapping', 'Contracts', 'Billing Defaults', 'Mail (SMTP)'][i] || 'Programs')} /></div>
-      <div className="mb-4 flex flex-wrap gap-1">
-        {['Programs', 'Mapping', 'Contracts', ...(isAdmin ? ['Menu'] : []), 'Billing Defaults', 'Mail (SMTP)'].map(t => (
-          <button key={t} onClick={() => setTab(t)} className={cn('rounded-t-lg border border-b-0 px-3 py-1.5 text-xs font-semibold', tab === t ? 'border-slate-300 bg-white text-navy' : 'border-transparent text-slate-400 hover:text-slate-600')}>{t}</button>
-        ))}
+      <div className="mb-4 flex flex-wrap items-center gap-2">
+        <div><h2 className="text-lg font-bold text-navy">Settings</h2><div className="text-[11px] text-slate-500">Configure organization, role menus, and display</div></div>
+        <span className="flex-1" />
+        <input value={q} onChange={e => setQ(e.target.value)} placeholder="Search settings..." className={cn(inputCls, 'w-56 py-1.5 text-xs')} />
       </div>
-      {tab === 'Programs' && <ProgramsTab onManageMapping={() => setTab('Mapping')} />}
-      {tab === 'Mapping' && <MappingTab />}
-      {tab === 'Contracts' && <ContractsTab />}
-      {tab === 'Menu' && isAdmin && <MenuTab />}
-      {tab === 'Billing Defaults' && <BillingDefaults />}
-      {tab === 'Mail (SMTP)' && <MailSettings />}
+      {groups.map(g => {
+        const tiles = visible.filter(t => (TILE_META[t.id]?.group || '').toUpperCase() === g);
+        if (!tiles.length) return null;
+        return (
+          <div key={g} className="mb-5">
+            <div className="mb-2 text-[10px] font-bold uppercase tracking-widest text-slate-400">{g}</div>
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-3">{tiles.map(t => <Tile key={t.id} id={t.id} onOpen={() => setSub(t.id === 'role_menus' ? 'menu' : t.id)} />)}</div>
+          </div>
+        );
+      })}
+      {visible.length === 0 && <Card className="p-6 text-center text-sm text-slate-400">No settings tiles available for your role.</Card>}
     </div>
   );
 }

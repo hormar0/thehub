@@ -654,6 +654,37 @@ def _daily_unsplash(cfg, category):
 DEFAULT_DASHBOARD_CFG = {"show_welcome_hero": True, "welcome_message": "", "unsplash_enabled": True, "unsplash_daily_rotate": True, "unsplash_category": "nordic", "unsplash_pinned_index": 0, "unsplash_custom_url": "", "widgets": [
     {"id": "kpis", "visible": True}, {"id": "program_phases", "visible": True}, {"id": "burndown", "visible": True}, {"id": "projects_overview", "visible": True}, {"id": "project_status", "visible": True}, {"id": "risk_summary", "visible": True}, {"id": "by_workstream", "visible": True}]}
 
+
+ROLE_MENU_DEFAULTS = {
+    "admin": {"sidebar": ["home","program","projects","work","gates","time","status_reports","roadmap","app_store","ledger","raid","expenses","resources","readiness","settings"],
+              "settings": ["customers","entities","programs","contracts","mapping","users","role_menus","display","billing","mail"]},
+    "program_manager": {"sidebar": ["home","program","projects","work","gates","time","status_reports","roadmap"],
+              "settings": ["customers","entities","programs","contracts","mapping","display","billing"]},
+    "consultant": {"sidebar": ["home","program","projects","work","time","status_reports"], "settings": ["display"]},
+    "client_stakeholder": {"sidebar": ["home","roadmap","status_reports","gates","raid"], "settings": ["display"]},
+    "viewer": {"sidebar": ["home","roadmap","status_reports"], "settings": ["display"]},
+}
+SETTINGS_TILES = [
+    {"id": "customers", "group": "Organization", "label": "Customers", "sub": "Accounts & web lookup"},
+    {"id": "entities", "group": "Organization", "label": "Entities", "sub": "Markets & plants"},
+    {"id": "programs", "group": "Organization", "label": "Programs", "sub": "Portfolios & types"},
+    {"id": "contracts", "group": "Organization", "label": "Contracts", "sub": "Rates & budgets"},
+    {"id": "mapping", "group": "Organization", "label": "Mapping", "sub": "Program-project links"},
+    {"id": "users", "group": "Access & Navigation", "label": "Users & Roles", "sub": "User types & capabilities"},
+    {"id": "role_menus", "group": "Access & Navigation", "label": "Role Menus & Sub-Menus", "sub": "Sidebar & tiles per role"},
+    {"id": "display", "group": "Display & System", "label": "Display & Theme", "sub": "Light, Dark, background & Unsplash"},
+    {"id": "billing", "group": "Display & System", "label": "Billing Defaults", "sub": "Currency & notices"},
+    {"id": "mail", "group": "Display & System", "label": "Mail (SMTP)", "sub": "Email server setup"},
+]
+ALL_SIDEBAR = ["home","program","projects","work","gates","time","status_reports","roadmap","app_store","ledger","raid","expenses","resources","readiness","settings"]
+
+def _role_menus(db, user_type):
+    r = db.execute("SELECT * FROM role_menu_configs WHERE user_type=?", (user_type,)).fetchone()
+    if r and r["sidebar_items_json"]:
+        return json.loads(r["sidebar_items_json"]), json.loads(r["settings_submenus_json"] or "[]")
+    d = ROLE_MENU_DEFAULTS.get(user_type, ROLE_MENU_DEFAULTS["consultant"])
+    return [{"id": i, "label": i, "visible": True, "pinned": i in ("home","program","projects","work","gates","time","status_reports"), "position": ALL_SIDEBAR.index(i)} for i in d["sidebar"]], [{"id": t["id"], "group": t["group"], "label": t["label"], "visible": t["id"] in d["settings"], "position": SETTINGS_TILES.index(t)} for t in SETTINGS_TILES]
+
 def seed_appstore(db):
     for m in MODULES_SEED:
         mid, name, tagline, cat, icon, af, at, feat, avail, en, ver, route, hl, so = m
@@ -1445,6 +1476,13 @@ async function go(){const m=document.getElementById('m');m.className='';
                 placed = {i.get("project_id") for i in items if i["item_type"] == "project"}
                 unplaced = [p["id"] for p in projs if p["id"] not in in_waves and p["id"] not in placed]
                 return self._send(200, {"program_id": program_id, "settings": settings, "tracks": tracks, "releases": releases, "bars": bars, "items": items, "dependencies": deps, "unassigned_projects": unassigned, "unplaced_projects": unplaced, "all_program_projects": [{"id": p["id"], "name": p["name"]} for p in projs], "today": date.today().isoformat(), "programs": [{"id": p["id"], "name": p["name"]} for p in rows(db.execute("SELECT id, name FROM programs WHERE status='active'"))], "view_mode": view_mode})
+            if path == "/api/admin/role-menus":
+                me = self._user()
+                if not me: return self._send(401, {"error": "Not logged in"})
+                if me["role"] != "admin": return self._send(403, {"error": "admin only"})
+                ut = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query).get("user_type", ["admin"])[0]
+                sb, sub = _role_menus(db, ut)
+                return self._send(200, {"user_type": ut, "sidebar_items": sb, "settings_submenus": sub, "user_types": list(ROLE_MENU_DEFAULTS.keys())})
             if path == "/api/preferences":
                 me = self._user()
                 if not me: return self._send(401, {"error": "Not logged in"})
@@ -1486,7 +1524,13 @@ async function go(){const m=document.getElementById('m');m.className='';
                 pm = _perms(me)
                 if not (pm["can_time_report"] or pm["can_approve_time"]): eff = [it for it in eff if it["id"] != "time"]
                 if not pm["can_expenses"]: eff = [it for it in eff if it["id"] != "expenses"]
-                return self._send(200, {"items": eff, "all_items": items if is_admin else [], "is_admin": is_admin})
+                ut = me["user_type"] if "user_type" in me.keys() else ("admin" if is_admin else "consultant")
+                sb_items, submenus = _role_menus(db, ut)
+                pm = _perms(me)
+                if not (pm["can_time_report"] or pm["can_approve_time"]): sb_items = [x for x in sb_items if x["id"] != "time"]
+                if not pm["can_expenses"]: sb_items = [x for x in sb_items if x["id"] != "expenses"]
+                if not is_admin: submenus = [t for t in submenus if t["id"] not in ("users", "role_menus")]
+                return self._send(200, {"items": eff, "sidebar_items": sb_items, "settings_submenus": submenus, "all_items": items if is_admin else [], "is_admin": is_admin, "user_type": ut})
             if path == "/api/status-reports":
                 me = self._user()
                 if not me: return self._send(401, {"error": "Not logged in"})
@@ -2828,6 +2872,25 @@ async function go(){const m=document.getElementById('m');m.className='';
                     r = prepopulate_program_roadmap(db, body.get("program_id") or "PRG-01", body.get("mode", "from_existing"))
                     db.commit(); return self._send(200, {"ok": True, **r})
                 return self._send(404, {"error": "not found"})
+            if path == "/api/admin/role-menus":
+                me = self._user()
+                if not me: return self._send(401, {"error": "Not logged in"})
+                if me["role"] != "admin": return self._send(403, {"error": "admin only"})
+                ut = body.get("user_type", "consultant")
+                if ut not in ROLE_MENU_DEFAULTS: return self._send(400, {"error": "invalid user_type"})
+                if body.get("reset"):
+                    db.execute("DELETE FROM role_menu_configs WHERE user_type=?", (ut,))
+                else:
+                    sb = body.get("sidebar_items") or []
+                    sub = body.get("settings_submenus") or []
+                    if not any(x.get("id") == "home" and x.get("visible") for x in sb): sb.insert(0, {"id": "home", "label": "Program Overview", "visible": True, "pinned": True, "position": 0})
+                    if ut == "admin":
+                        sub = [t for t in sub if t["id"] not in ("users", "role_menus")] + [t for t in SETTINGS_TILES if t["id"] in ("users", "role_menus")]
+                        for t in sub: t["visible"] = True
+                    db.execute("INSERT OR REPLACE INTO role_menu_configs (user_type, sidebar_items_json, settings_submenus_json, updated_at, updated_by) VALUES (?,?,?,?,?)",
+                               (ut, json.dumps(sb), json.dumps([{**t} for t in sub]), datetime.now(timezone.utc).isoformat(), me["username"]))
+                db.commit()
+                return self._send(200, {"ok": True})
             if path == "/api/preferences":
                 me = self._user()
                 if not me: return self._send(401, {"error": "Not logged in"})

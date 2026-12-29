@@ -405,6 +405,13 @@ CREATE TABLE IF NOT EXISTS user_preferences (
     updated_at TEXT
 );
 
+CREATE TABLE IF NOT EXISTS role_menu_configs (
+    user_type TEXT PRIMARY KEY CHECK (user_type IN ('admin','program_manager','consultant','client_stakeholder','viewer')),
+    sidebar_items_json TEXT NOT NULL,
+    settings_submenus_json TEXT NOT NULL,
+    updated_at TEXT, updated_by TEXT
+);
+
 CREATE TABLE IF NOT EXISTS app_settings (
     key TEXT PRIMARY KEY,
     value TEXT NOT NULL DEFAULT ''
