@@ -1522,7 +1522,7 @@ async function go(){const m=document.getElementById('m');m.className='';
         c = db.execute("SELECT * FROM contracts WHERE id=?", (r.get("contract_id") or "",)).fetchone()
         pg = db.execute("SELECT * FROM programs WHERE id=?", (r.get("program_id") or "",)).fetchone()
         contract = dict(c) if c else None
-        if r["status"] in ("submitted", "approved") and r.get("snapshot_json"):
+        if r["status"] != "draft" and r.get("snapshot_json"):
             import json as _json
             try: contract = {**(contract or {}), **_json.loads(r["snapshot_json"])}
             except Exception: pass
@@ -2442,6 +2442,9 @@ async function go(){const m=document.getElementById('m');m.className='';
             for row in db.execute("SELECT key, value FROM app_settings ORDER BY key"):
                 secret = any(token in row["key"].lower() for token in ("password", "token", "api_key", "secret"))
                 settings.append({"key": row["key"], "value": "••••••••" if secret and row["value"] else row["value"]})
+            if not any(row["key"] == "smtp_password" for row in settings):
+                settings.append({"key": "smtp_password", "value": ""})
+                settings.sort(key=lambda row: row["key"])
             return self._send(200, {"program_settings": settings})
         if path == "/api/program":
             phases = rows(db.execute("SELECT * FROM program_phases ORDER BY position"))
@@ -2873,7 +2876,7 @@ async function go(){const m=document.getElementById('m');m.className='';
                     live = f"[hub-live-engine] Slippage Trend Analyst: {len(slipped)} overdue (" + ", ".join(s['id'] for s in slipped[:8]) + f"), {len(crit)} critical open risks."
                 elif n in ("Structural Rating Engine", "Gate Pack Assembler"):
                     g = db.execute("SELECT * FROM gates WHERE status IN ('upcoming','in_progress') ORDER BY scheduled_date LIMIT 1").fetchone()
-                    rd = gate_readiness(db, g["id"]) if g else None
+                    rd = mrf_compute(db, g["id"]) if g else None
                     open_dec = db.execute("SELECT COUNT(*) c FROM decisions WHERE status IN ('open','escalated')").fetchone()["c"]
                     open_raid = db.execute("SELECT COUNT(*) c FROM raid WHERE status NOT IN ('closed','mitigated','resolved')").fetchone()["c"]
                     live = f"[hub-live-engine] {n}: gate {g['id'] if g else 'none'} readiness {rd['score'] if rd else 'n/a'}% ({rd['band'] if rd else ''}); open decisions {open_dec}, open RAID {open_raid}."
@@ -2988,7 +2991,7 @@ async function go(){const m=document.getElementById('m');m.className='';
             if ut not in USER_TYPE_DEFAULTS:
                 return self._send(400, {"error": "invalid user_type"})
             if db.execute("SELECT username FROM users WHERE username=?", (un,)).fetchone():
-                return self._send(409, {"error": "username taken"})
+                return self._send(400, {"error": "username taken"})
             d = USER_TYPE_DEFAULTS[ut]
             db.execute("INSERT INTO users (username, name, email, phone, project_id, skills, password, role, user_type, labels, can_time_report, can_approve_time, can_expenses, can_manage_contracts, can_manage_customers, can_edit_work) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                        (un, name, body.get("email", ""), body.get("phone", ""), body.get("project_id", ""), body.get("skills", ""), hash_pw(pw), "admin" if ut == "admin" else "user", ut, body.get("labels", ""), body.get("can_time_report", d["can_time_report"]), body.get("can_approve_time", d["can_approve_time"]), body.get("can_expenses", d["can_expenses"]), body.get("can_manage_contracts", d["can_manage_contracts"]), body.get("can_manage_customers", d["can_manage_customers"]), body.get("can_edit_work", d["can_edit_work"])))
@@ -3150,6 +3153,9 @@ async function go(){const m=document.getElementById('m');m.className='';
             cid = body.get("id") or ("CTR-" + uuid.uuid4().hex[:6].upper())
             exists = db.execute("SELECT id FROM contracts WHERE id=?", (cid,)).fetchone()
             cols = "name, supplier_contract_id, client_name, supplier_entity, start_date, end_date, currency, total_budget, opening_remaining_budget, default_hourly_rate, default_task_label, default_period_hours, overtime_rate, standby_rate, travel_rate, worker_name, worker_email, worker_phone, worker_color, client_contact_name, client_contact_email, client_contact_phone, client_contact_color, supplier_contact_name, supplier_contact_email, supplier_contact_phone, supplier_contact_color, time_reporter_name, time_reporter_email, time_reporter_phone, time_reporter_color, time_reporter_same_as_worker, notice_text, allow_pdf_attachment, status, is_default"
+            extra_cols = [c for c in ("customer_id", "billing_email") if not exists or c in body]
+            if extra_cols:
+                cols += ", " + ", ".join(extra_cols)
             clist = cols.replace(", ",",").split(",")
             vals = []
             for c in clist:
@@ -3630,8 +3636,8 @@ async function go(){const m=document.getElementById('m');m.className='';
             if not prev: return self._send(404, {"error": "no prior week"})
             acts = json_object(prev["previewed_activities_json"], [])
             res = json_object(prev["results_achieved_json"], [])
-            db.execute("UPDATE weekly_status_reports SET summary=?, overview_bullets_json=?, results_achieved_json=?, previewed_activities_json=?, lead_username=?, updated_at=datetime('now') WHERE id=?",
-                       (prev["summary"], prev["overview_bullets_json"], json.dumps(acts or res), json.dumps(acts), prev["lead_username"], r["id"]))
+            db.execute("UPDATE weekly_status_reports SET summary=?, overview_bullets_json=?, results_achieved_json=?, previewed_activities_json=?, lead_username=?, lead_name=?, updated_at=datetime('now') WHERE id=?",
+                       (prev["summary"], prev["overview_bullets_json"], json.dumps(acts or res), json.dumps(acts), prev["lead_username"], prev["lead_name"], r["id"]))
             db.commit(); return self._send(200, {"ok": True, "copied_from": prev["id"]})
         if path == "/api/status-reports/update":
             me = self._user()
@@ -3639,8 +3645,13 @@ async function go(){const m=document.getElementById('m');m.className='';
             r = db.execute("SELECT * FROM weekly_status_reports WHERE id=?", (body.get("id"),)).fetchone()
             if not r: return self._send(404, {"error": "not found"})
             if r["status"] == "saved": return self._send(409, {"error": "saved report is locked — reopen first"})
-            db.execute("UPDATE weekly_status_reports SET summary=?, overview_bullets_json=?, results_achieved_json=?, previewed_activities_json=?, lead_username=?, updated_at=datetime('now') WHERE id=?",
-                       (body.get("summary", r["summary"]), json.dumps(body.get("overview_bullets", json_object(r["overview_bullets_json"], []))), json.dumps(body.get("results_achieved", json_object(r["results_achieved_json"], []))), json.dumps(body.get("previewed_activities", json_object(r["previewed_activities_json"], []))), body.get("lead_username", r["lead_username"]), body.get("id")))
+            lead_username = body.get("lead_username", r["lead_username"])
+            lead_name = r["lead_name"]
+            if body.get("lead_username") is not None:
+                lead = db.execute("SELECT name FROM users WHERE username=?", (lead_username,)).fetchone()
+                lead_name = lead["name"] if lead else lead_username
+            db.execute("UPDATE weekly_status_reports SET summary=?, overview_bullets_json=?, results_achieved_json=?, previewed_activities_json=?, lead_username=?, lead_name=?, updated_at=datetime('now') WHERE id=?",
+                       (body.get("summary", r["summary"]), json.dumps(body.get("overview_bullets", json_object(r["overview_bullets_json"], []))), json.dumps(body.get("results_achieved", json_object(r["results_achieved_json"], []))), json.dumps(body.get("previewed_activities", json_object(r["previewed_activities_json"], []))), lead_username, lead_name, body.get("id")))
             db.commit(); return self._send(200, {"ok": True})
         if path == "/api/status-reports/save":
             me = self._user()
@@ -3974,22 +3985,31 @@ async function go(){const m=document.getElementById('m');m.className='';
         if path == "/api/timereports/status":
             me = self._user()
             if not me: return self._send(401, {"error": "Not logged in"})
-            report = db.execute("SELECT owner, status FROM time_reports WHERE id=?", (body.get("id"),)).fetchone()
+            report = db.execute("SELECT * FROM time_reports WHERE id=?", (body.get("id"),)).fetchone()
             if not report:
                 return self._send(404, {"error": "not found"})
-            if report["owner"] != me["username"] and me["role"] != "admin":
-                return self._send(403, {"error": "forbidden"})
             new_status = body.get("status")
             states = ["draft", "submitted", "approved", "invoiced", "paid"]
             if new_status not in states:
                 return self._send(400, {"error": "invalid status"})
-            if new_status != "submitted" and new_status != "draft" and not _perms(me)["can_approve_time"] and me["role"] != "admin":
+            permissions = _perms(me)
+            if report["owner"] != me["username"] and me["role"] != "admin":
+                delegated_approval = permissions["can_approve_time"] and report["status"] == "submitted" and new_status == "approved"
+                if not delegated_approval:
+                    return self._send(403, {"error": "forbidden"})
+            if new_status != "submitted" and new_status != "draft" and not permissions["can_approve_time"] and me["role"] != "admin":
                 return self._send(403, {"error": "Time approval is not enabled for your user type"})
             if states.index(new_status) < states.index(report["status"]) and me["role"] != "admin":
                 return self._send(409, {"error": "status cannot move backwards"})
             if new_status != report["status"]:
+                snapshot = report["snapshot_json"]
+                if new_status == "draft":
+                    snapshot = None
+                elif report["status"] == "draft" or not snapshot:
+                    contract = db.execute("SELECT * FROM contracts WHERE id=?", (report["contract_id"] or "",)).fetchone()
+                    snapshot = json.dumps(dict(contract)) if contract else None
                 log_history(db, body.get("id"), "Status changed", "Status", report["status"], new_status, me["username"])
-                db.execute("UPDATE time_reports SET status=?, updated_at=datetime('now') WHERE id=?", (new_status, body.get("id")))
+                db.execute("UPDATE time_reports SET status=?, snapshot_json=?, updated_at=datetime('now') WHERE id=?", (new_status, snapshot, body.get("id")))
             db.commit()
             return self._send(200, {"ok": True})
         if path == "/api/timereports/attachment":
