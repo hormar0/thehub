@@ -39,6 +39,11 @@ echo "==> Fetching latest from GitHub"
 git fetch origin --tags
 
 echo "==> Switching to $BRANCH and pulling"
+if [ -n "$(git status --porcelain -- ui/dist)" ]; then
+  STASH_MESSAGE="update.sh pre-pull ui/dist $(date -u +%Y%m%dT%H%M%SZ)"
+  git stash push --include-untracked -m "$STASH_MESSAGE" -- ui/dist
+  echo "==> Preserved pre-existing ui/dist changes in stash: $STASH_MESSAGE"
+fi
 git checkout "$BRANCH"
 git rm -q --cached app/milestonehub.db 2>/dev/null || true
 grep -q 'app/milestonehub.db' .gitignore 2>/dev/null || echo 'app/milestonehub.db' >> .gitignore
@@ -78,6 +83,8 @@ echo "==> Version: $(git describe --tags --always)"
 echo "==> Building UI (if node available)"
 if command -v npm >/dev/null 2>&1 && [ -d ui ] && [ -d ui/node_modules ]; then
   (cd ui && npm run build) || echo "(rebuild failed; using committed ui/dist)"
+  git restore --worktree --staged -- ui/dist
+  git clean -fdq -- ui/dist
 fi
 
 echo "==> Restarting Milestone Hub"

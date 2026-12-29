@@ -19,6 +19,7 @@
 | Node bundle + React SSR + live HTTP UI fallback | **161/161 PASS** |
 | React SSR renders at 1440×900 and 390×844 | **36/36 PASS** |
 | Isolated Termux script simulations | **7/7 PASS** |
+| Consecutive updater regression simulation | **5/5 PASS** |
 | Export-directory unwritable-path fallback probe | **PASS** |
 | Failed 4xx/5xx requests in UI crawler | **0** |
 | React SSR exceptions / `console.error` / `console.warn` | **0 / 0 / 0** |
@@ -303,6 +304,24 @@ npm run build
 - No `app/milestonehub.db` live database file exists in this checkout, so the optional online-backup copy probe against a live DB was **NOT RUN**. Fresh-database, simulated legacy-migration, and same-database restart tests all passed instead; no live database was modified.
 - No headless browser is installed. Actual interactive clicking, browser `pageerror`, computed `scrollWidth`, and computed sidebar `scrollHeight` remain **NOT RUN**; the permitted Node bundle + React SSR + live HTTP fallback passed and is not represented as a real browser layout measurement.
 
+## PART 5 — Repeat-update tracked `ui/dist` failure — FIXED
+
+- **M11 — A successful update caused the next update to abort — FIXED.** `update.sh` built into tracked `ui/dist` after pulling, leaving generated modifications and deletions that Git refused to overwrite on the next run. Before checkout/pull, the updater now preserves any pre-existing tracked or untracked `ui/dist` changes in a timestamped stash. After its own build, it restores the committed remote assets and removes only the build output created during that run. Other local paths are not stashed or cleaned.
+
+### Updater regression evidence
+
+```bash
+cd /workspace/github__hormar0__thehub
+bash -n update.sh
+PYTHONDONTWRITEBYTECODE=1 python3 scripts/test_update_sh.py
+PYTHONDONTWRITEBYTECODE=1 python3 scripts/check_ui_rules.py
+git diff --check
+```
+
+- Updater simulation: **5/5 PASS** against an isolated temporary Git remote with stubbed npm/restart commands. The fixture first reproduced the blocked pull, then proved that the patched updater preserves pre-existing tracked and untracked assets in one stash, installs the remote tracked assets, cleans its own generated output, completes a second consecutive update without another stash or dirty `ui/dist`, and preserves unrelated local work.
+- Shell syntax: **PASS**. Static UI policy remains **7/7 PASS**. `git diff --check`: **PASS**.
+- The simulation uses no network, real service restart, real cron change, or real user home; all repositories, stubs, exports, and Git state are temporary and cleaned on success.
+
 ## Final status
 
-**No known Critical, High, Medium, or Low finding remains open. Android export routing, database-driven menus/Settings, single canonical navigation, dynamic collision-free Roadmap layout, and starter entity scopes are implemented. All 274 API checks, 161 UI fallback checks, 7 static policy checks, typecheck, and production build pass. The explicitly documented real-browser interaction/layout pass and unavailable live-DB copy probe were not run.**
+**No known Critical, High, Medium, or Low finding remains open. Android export routing, database-driven menus/Settings, single canonical navigation, dynamic collision-free Roadmap layout, starter entity scopes, and repeat-safe updater behavior are implemented. All 274 API checks, 161 UI fallback checks, 7 static policy checks, 5 updater regression checks, typecheck, and production build pass. The explicitly documented real-browser interaction/layout pass and unavailable live-DB copy probe were not run.**
