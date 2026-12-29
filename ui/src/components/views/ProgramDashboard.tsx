@@ -58,26 +58,22 @@ export default function ProgramDashboard() {
   const vis = (id: string) => { const w = (cfg?.widgets || []).find((x: any) => x.id === id); return !w || w.visible !== false; };
   const [d, setD] = useState<any>(null);
   const [f, setF] = useState({ program_id: '', region: '', lead: '', phase_id: '', department: '', date_from: '', date_to: '', strict: '0' });
-  const [view, setView] = useState<'flow' | 'geo'>('flow');
+
   const [filtersOpen, setFiltersOpen] = useState(false);
   const activeFilterCount = [f.region, f.lead, f.phase_id, f.department, f.date_from, f.date_to, f.strict === '1' ? 'strict' : ''].filter(Boolean).length;
-  const refRoadmap = useRef<SVGSVGElement>(null);
   const refBurn = useRef<SVGSVGElement>(null);
   const refStatus = useRef<SVGSVGElement>(null);
   const refRisk = useRef<SVGSVGElement>(null);
   const refWs = useRef<SVGSVGElement>(null);
-  const refHours = useRef<SVGSVGElement>(null);
   const load = () => {
     const p = new URLSearchParams();
     Object.entries(f).forEach(([k, v]) => { if (v) p.set(k === 'strict' ? 'strict_governance' : k, v); });
     api<any>('/program-dashboard?' + p.toString()).then(setD).catch(() => {});
   };
   useEffect(load, [JSON.stringify(f)]);
-  useEffect(() => { if (d) setView(d.meta.has_geo_data ? 'geo' : 'flow'); }, [d?.meta?.has_geo_data]);
   const k = d?.kpis;
   const goto = (v: string) => dispatch({ type: 'setView', view: v as any });
   if (!d) return <div className="text-sm text-slate-400">Loading dashboard…</div>;
-  const phases = d.roadmap.phases || [];
   const series = d.burndown.series || [];
   const maxB = Math.max(...series.map((s: any) => Math.max(s.ideal_remaining, s.actual_remaining ?? 0)), 1);
   return (
@@ -146,57 +142,21 @@ export default function ProgramDashboard() {
         
         <KpiCard label="Open Risks" value={k.open_risks} color="#F59E0B" onClick={() => goto('raid')} />
         <KpiCard label="Critical Risks" value={k.critical_risks} color="#EF4444" showDot={k.critical_risks > 0} onClick={() => goto('risks')} />
-        <KpiCard label="Planned Hours" value={k.planned_hours + 'h'} color="#64748B" onClick={() => goto('time')} />
-        <KpiCard label="Actual Hours" value={k.actual_hours + 'h'} color="#64748B" onClick={() => goto('time')} />
-        <KpiCard label="Hours Variance" value={(k.hours_variance > 0 ? '+' : '') + k.hours_variance + 'h'} color={k.hours_variance > 0 ? '#EF4444' : '#10B981'} sub="+ = over plan" />
+        
+        
+        
       </div>
       </>}
       {vis('program_phases') && vis('burndown') && <>
+      {vis('program_phases') && (
+      <Card className="p-4">
+        <div className="mb-2 flex items-center"><div className="text-sm font-bold text-navy">Program Phases</div><span className="flex-1" /><button onClick={() => dispatch({ type: 'setView', view: 'roadmap' })} className="btn-glass px-3 py-1 text-[11px] font-bold">Open Multi-Year Roadmap →</button></div>
+        <div className="flex flex-wrap gap-1.5">{(d.roadmap.phases || []).map((ph: any, i: number) => <span key={ph.id} className="rounded-full border border-white/70 bg-white/60 px-2.5 py-1 text-[10px] font-bold text-slate-700">{i + 1}. {ph.name}</span>)}</div>
+      </Card>
+      )}
       {/* upper row */}
       <div className="grid gap-4 lg:grid-cols-[55%_45%]">
-        <Card className="p-4">
-          <div className="mb-2 flex flex-wrap items-center gap-2">
-            <div className="text-sm font-bold text-navy">Schedule Progress & Deployment Map</div>
-            <span className="flex-1" /><CopyChartButton svgRef={refRoadmap} title="Schedule Progress" slug="roadmap" />
-            <span className="flex-1" />
-            <div className="flex rounded-lg border border-slate-200 text-[10px] font-semibold">
-              <button onClick={() => setView('flow')} className={cn('px-2 py-1 rounded-l-lg', view === 'flow' && 'bg-navy text-white')}>Roadmap Flow</button>
-              <button onClick={() => setView('geo')} className={cn('px-2 py-1 rounded-r-lg', view === 'geo' && 'bg-navy text-white')}>Geo Map</button>
-            </div>
-          </div>
-          {view === 'flow' ? (
-            <div>
-              <svg ref={refRoadmap} viewBox={`0 0 ${Math.max(phases.length * 150, 300)} 120`} className="w-full overflow-visible">
-                {phases.map((ph: any, i: number) => {
-                  const x = 10 + i * 150;
-                  return (
-                    <g key={ph.id}>
-                      <rect x={x} y={30} width={130} height={46} rx={8} fill="#fff" stroke="#0a6ed1" strokeWidth={i === 0 ? 2 : 1} onClick={() => setF({ ...f, phase_id: f.phase_id === ph.id ? '' : ph.id })} className="cursor-pointer" />
-                      <text x={x + 65} y={50} textAnchor="middle" fontSize="10" fontWeight="bold" fill="#0f2a4a">{ph.name}</text>
-                      <text x={x + 65} y={66} textAnchor="middle" fontSize="8" fill="#6b7280">{ph.start_date || ''} → {ph.end_date || ''}</text>
-                      {i < phases.length - 1 && <line x1={x + 130} y1={53} x2={x + 150} y2={53} stroke="#94a3b8" strokeWidth="2" markerEnd="url(#arr)" />}
-                    </g>
-                  );
-                })}
-                <defs><marker id="arr" markerWidth="6" markerHeight="6" refX="6" orient="auto"><path d="M0,0 L6,3 L0,6 z" fill="#94a3b8" /></marker></defs>
-              </svg>
-            </div>
-          ) : d.meta.has_geo_data ? (
-            <svg viewBox="0 0 400 260" className="w-full">
-              <rect x="60" y="20" width="300" height="220" rx="10" fill="#eef4fb" stroke="#cbd5e1" />
-              <text x="210" y="130" textAnchor="middle" fontSize="10" fill="#94a3b8">Europe (auto-fit)</text>
-              {d.roadmap.sites.filter((s: any) => s.lat != null).map((s: any, i: number) => {
-                const x = 90 + ((s.lng + 30) / 60) * 240, y = 40 + ((70 - s.lat) / 40) * 180;
-                return <g key={i}><circle cx={x} cy={y} r={7} fill={RAG_COLORS[s.status] || '#0a6ed1'} stroke="#fff" strokeWidth="2" /><text x={x} y={y - 10} textAnchor="middle" fontSize="8" fill="#0f2a4a">{s.site_name}</text></g>;
-              })}
-            </svg>
-          ) : (
-            <div className="rounded-lg bg-slate-50 p-4 text-center text-xs text-slate-500">No geo data yet — add Region / Site / coordinates on a project in <button className="font-bold text-blue-600 underline" onClick={() => goto('projects')}>Projects</button>.</div>
-          )}
-          <div className="mt-2 flex flex-wrap gap-3 text-[10px] text-slate-500">
-            {Object.entries(RAG_COLORS).map(([k, c]) => <span key={k} className="flex items-center gap-1"><span className="inline-block h-2.5 w-2.5 rounded-full" style={{ background: c }} />{k.replace('_', ' ')}</span>)}
-          </div>
-        </Card>
+        
         <Card className="p-4">
           <div className="mb-2 flex items-center"><div className="text-sm font-bold text-navy">Deliverables Burndown ({d.burndown.summary.total} total)</div><span className="flex-1" /><CopyChartButton svgRef={refBurn} title="Deliverables Burndown" slug="burndown" /></div>
           {d.burndown.summary.total === 0 ? (
@@ -258,15 +218,7 @@ export default function ProgramDashboard() {
             </div>
           ))}</div>
         </Card>
-        <Card className="p-4">
-          <div className="mb-2 flex items-center"><div className="text-sm font-bold text-navy">Planned vs Actual Hours</div><span className="flex-1" /><CopyChartButton svgRef={refHours} title="Planned vs Actual Hours" slug="hours" /></div>
-          <svg ref={refHours} viewBox="0 0 300 120" className="w-full">
-            {(() => { const m = Math.max(...d.hours_trend.map((h: any) => h.actual_hours), 1); return d.hours_trend.map((h: any, i: number) => {
-              const x = 15 + (i / Math.max(d.hours_trend.length - 1, 1)) * 270, y = 105 - (h.actual_hours / m) * 90;
-              return <g key={h.period_key}>{i > 0 && <line x1={15 + ((i - 1) / Math.max(d.hours_trend.length - 1, 1)) * 270} y1={105 - (d.hours_trend[i - 1].actual_hours / m) * 90} x2={x} y2={y} stroke="#0a6ed1" strokeWidth="2" />}<circle cx={x} cy={y} r="2.5" fill="#0a6ed1" /><text x={x} y={116} textAnchor="middle" fontSize="9" fill="#64748B">{new Date(h.period_key + "-02T12:00").toLocaleDateString("en-GB", { month: "short" })}</text></g>;
-            }); })()}
-          </svg>
-        </Card>
+        
               </div>
       </>}
       {customize && cfg && (

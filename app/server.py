@@ -785,7 +785,7 @@ def build_program_dashboard(db, rawpath):
     # deliverables for these projects
     dsql = "SELECT * FROM deliverables WHERE 1=1"
     dargs = []
-    if pids: dsql += " AND project_id IN (%s)" % ",".join("?" * len(pids)); dargs += pids
+    if pids: dsql += " AND (project_id IN (%s) OR project_id IN (SELECT id FROM projects WHERE program_id=?))" % ",".join("?" * len(pids)); dargs += pids + [program_id or "PRG-01"]
     dels = rows(db.execute(dsql + " ORDER BY due_date", dargs))
     dcols = [r[1] for r in db.execute("PRAGMA table_info(deliverables)")]
     def dget(d, k): return d.get(k) if k in dcols else None
@@ -812,7 +812,7 @@ def build_program_dashboard(db, rawpath):
     # risks
     raid = rows(db.execute("SELECT * FROM raid"))
     open_risks = [r for r in raid if r["status"] not in ("closed", "mitigated", "resolved")]
-    crit = sum(1 for r in open_risks if r["severity"] in ("very_high", "critical", "high"))
+    crit = sum(1 for r in open_risks if r["severity"] in ("very_high", "critical"))
     # phases
     phases = rows(db.execute("SELECT * FROM program_phases ORDER BY position"))
     if not phases:
@@ -1388,7 +1388,7 @@ async function go(){const m=document.getElementById('m');m.className='';
                 comp = sum(1 for d in dels if d["state"] in done)
                 delayed = sum(1 for d in dels if d["state"] not in done and d.get("due_date") and d["due_date"] < today)
                 raid = rows(db.execute("SELECT * FROM raid WHERE status NOT IN ('closed','mitigated','resolved') AND (title LIKE ? OR description LIKE ?)", (f"%{pid}%", f"%{pid}%")))
-                crit = sum(1 for r in raid if r["severity"] in ("very_high", "critical"))
+                crit = sum(1 for r in raid if r["severity"] == "critical")
                 gates = rows(db.execute("SELECT DISTINCT g.* FROM gates g JOIN deliverables d ON d.gate_id=g.id WHERE d.project_id=?", (pid,)))
                 sap = rows(db.execute("SELECT * FROM project_sap_phases WHERE project_id=? ORDER BY start_date", (pid,))) if any(r[0] == "project_sap_phases" for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")) else []
                 wbs = rows(db.execute("SELECT * FROM wbs WHERE project_id=? ORDER BY code", (pid,))) if any(r[0] == "wbs" for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")) else []
