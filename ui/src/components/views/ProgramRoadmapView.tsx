@@ -116,7 +116,7 @@ export default function ProgramRoadmapView() {
   const exportRoadmap = async (mode: 'clipboard' | 'download') => {
     try {
       const result = await copyRoadmapSlide(data, mode);
-      toast.push('success', result === 'clipboard' ? 'Roadmap copied — press Ctrl+V in PowerPoint' : 'PNG downloaded');
+      if (result === 'clipboard') toast.push('success', 'Roadmap copied — press Ctrl+V in PowerPoint');
     } catch (reason) { toast.push('error', errorText(reason)); }
   };
   const palette = <div className="space-y-4">

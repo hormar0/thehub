@@ -2,7 +2,7 @@
 
 - **Audit completed:** 2026-12-29T05:31:12.740Z
 - **Branch:** `vibe/milestone-hub-c4557a`
-- **Scope:** every `app/*.py` file and every `ui/src/**` file, plus build, dependency, test, and delivery hygiene
+- **Scope:** every `app/*.py` file and every `ui/src/**` file, plus build, dependency, test, delivery hygiene, and Android `Download/thehub` export routing
 - **Result:** **ALL IDENTIFIED CRITICAL, HIGH, MEDIUM, AND LOW FINDINGS ARE FIXED**
 - **Runtime stack:** Python 3 stdlib + SQLite; React 18 + TypeScript + Vite + Tailwind + `lucide-react`; no new runtime dependency
 
@@ -15,9 +15,11 @@
 | npm dependency audit | **PASS — 0 vulnerabilities** |
 | Python compilation | **PASS** |
 | Static UI policy rules | **7/7 PASS** |
-| Isolated live API contract suite | **240/240 PASS** |
-| Node bundle + React SSR + live HTTP UI fallback | **143/143 PASS** |
+| Isolated live API contract suite | **250/250 PASS** |
+| Node bundle + React SSR + live HTTP UI fallback | **154/154 PASS** |
 | React SSR renders at 1440×900 and 390×844 | **36/36 PASS** |
+| Isolated Termux script simulations | **7/7 PASS** |
+| Export-directory unwritable-path fallback probe | **PASS** |
 | Failed 4xx/5xx requests in UI crawler | **0** |
 | React SSR exceptions / `console.error` / `console.warn` | **0 / 0 / 0** |
 | `git diff --check` | **PASS** |
@@ -82,7 +84,7 @@ Every requested file was included in the audit. “Reviewed” below means no ad
 - `app/import_files.py` — **FIXED** unused import; compilation reviewed.
 - `app/schema.py` — **FIXED** entities, roadmap defaults, labels, seed and migration findings above.
 - `app/server.py` — **FIXED** authorization, CRUD, time, roadmap, dashboard, static, secret, and migration findings above.
-- `app/test_hub.py` — **FIXED** isolated harness and expanded to 240 contract checks.
+- `app/test_hub.py` — **FIXED** isolated harness and expanded to 250 contract checks.
 
 ### Application root and state
 
@@ -131,6 +133,7 @@ Every requested file was included in the audit. “Reviewed” below means no ad
 
 - `ui/src/lib/api.ts` — **Reviewed** token/error handling exercised by the live crawler.
 - `ui/src/lib/chartExport.ts` — **FIXED** canvas and object-URL safety.
+- `ui/src/lib/fileExport.ts` — **FIXED** centralized browser + `Download/thehub` saves for PNG, CSV, and JSON with exact-byte base64 handling and confirmation events.
 - `ui/src/lib/errorLog.ts` — **FIXED** authenticated, validated error reporting.
 - `ui/src/lib/preferences.ts` — **FIXED** persistent theme/background/glass/Unsplash application.
 - `ui/src/lib/roadmapLayout.ts` — **FIXED** shared dynamic years, lanes, clamping, and orthogonal paths.
@@ -236,6 +239,39 @@ The fallback:
 
 **Explicit limitation:** actual interactive browser clicking, browser `pageerror`, computed `document.documentElement.scrollWidth`, and computed sidebar `scrollHeight <= clientHeight + 2` were **NOT RUN**, because no headless browser exists in the container. The SSR width simulations and static containment checks are not represented as real browser layout measurements.
 
+## PART 3 — Android `Download/thehub` export routing — all FIXED
+
+1. **Central backend directory — FIXED.** `get_export_dir()` honors `HUB_EXPORT_DIR`, then `/sdcard/Download/thehub` when Android Download exists, then `app/exports`, with a writable temporary-directory last resort. Every candidate is created and probe-written; an invalid/unwritable candidate falls back safely.
+2. **Safe file and backup APIs — FIXED.** `POST /api/exports/save-file` and the compatible `POST /api/export/save` alias require authentication and accept text or base64. Filenames reject `..` segments, normalize separators, sanitize to a basename, and verify `commonpath` containment. Invalid input returns JSON 400. `POST /api/exports/backup-db` is admin-only and uses SQLite online backup to `milestonehub_backup_YYYYMMDD_HHMMSS.db`; the live WAL database remains in `app/`.
+3. **Backend-generated files — FIXED.** SMTP fallback writes `mail_outbox.log` in the export directory. Error-log sync keeps a local export before optional Google Drive upload. Test and E2E servers use isolated `HUB_EXPORT_DIR` directories.
+4. **Every current UI download route — FIXED.** `ui/src/lib/fileExport.ts` is the only browser object-URL/download implementation. Roadmap PNG, status-slide PNG, dashboard/chart PNG and clipboard fallback, Resources CSV, Invoice Basis CSV, and the new App Store Agents JSON action all preserve the browser download and also save through `/api/exports/save-file`. The confirmed toast is exactly `Saved to Download/thehub/<filename>`; successful clipboard copies do not create duplicate file saves.
+5. **Termux scripts — FIXED.** `update.sh`, `backup_errors.sh`, and `install.sh` use `$HOME/storage/shared/Download/thehub` with `/sdcard/Download/thehub` fallback and export `HUB_EXPORT_DIR`. The updater takes an online SQLite snapshot before fetch/checkout/pull and writes `backend_code.txt` plus `frontend_code.txt` directly into `HUB_OUT`. Error bundles and retention use `HUB_OUT`; the installer conditionally redirects `server.log` there. `audit.sh` is absent and was not invented.
+6. **Zero dependencies — FIXED.** All new backend, script, and frontend behavior uses the existing Python stdlib/SQLite and React/TypeScript browser APIs.
+7. **LOW — alternate script output paths and empty-crontab setup — FIXED.** `install-pack.sh` now redirects its server log through `HUB_OUT`; `backup_errors_github.sh` writes error logs and its temporary Git index under `HUB_OUT` and uses Git plumbing without a repository-local `errorlogs/` checkout; both `setup_error_backup*.sh` scripts place cron logs under `HUB_OUT`. Their empty-crontab filters now tolerate `grep` returning 1 so the initial entry is installed instead of being skipped under `set -e`.
+
+### Latest export verification evidence
+
+```bash
+cd /workspace/github__hormar0__thehub
+PYTHONDONTWRITEBYTECODE=1 python3 app/test_hub.py
+python3 scripts/check_ui_rules.py
+node scripts/test_ui_e2e.mjs
+bash -n update.sh backup_errors.sh backup_errors_github.sh install.sh install-pack.sh setup_error_backup.sh setup_error_backup_github.sh
+node --check scripts/test_ui_e2e.mjs
+git diff --check
+cd ui
+npm run typecheck
+npm run build
+npm audit --audit-level=high
+```
+
+- API contract suite: **`TOTAL 250  FAILS 0  []`**. New checks cover save-file 401, authenticated viewer access, exact UTF-8 text and binary base64 writes, the singular alias, `../` rejection without an outside file, invalid/missing content 400, backup 403/200 with `PRAGMA integrity_check = ok`, and mail outbox placement.
+- Static UI policy: **7/7 PASS**. TypeScript: **0 errors**. Vite: **0 warnings**, 1612 modules transformed. Latest assets: `index-CGXseifg.js` (436.64 kB) and `index-DSPBenrX.css` (41.76 kB). npm audit: **0 vulnerabilities**.
+- UI fallback E2E: **`TOTAL 154  PASS 154  FAILS 0`**. New checks prove no UI download bypasses the shared helper, all PNG/CSV/JSON routes use it, the exact toast is present, live text/base64 files land in isolated `HUB_EXPORT_DIR`, agent JSON shape is valid, and the admin backup has a valid SQLite header. React SSR remains **36/36 PASS**, with zero failed crawler requests and zero SSR exceptions/`console.error`/`console.warn`.
+- No headless browser is installed, so the permitted Node bundle + React SSR + live HTTP fallback ran again; interactive browser clicking and computed browser layout metrics are still not claimed.
+- Isolated script simulations with stubbed Git/remote/upload/server/cron commands: **7/7 PASS** for updater backup + code bundles, Google Drive error bundle location/retention, installer log redirection, install-pack log redirection, both cron setup scripts (initial install + preservation), and GitHub error-backup local branch creation/update. The GitHub test verified local Git plumbing with push stubbed twice; no remote was created or contacted. No real pull, upload, cron change, or service restart occurred.
+- A separate invalid-`HUB_EXPORT_DIR` probe confirmed safe fallback and a successful write inside the fallback directory. Shell syntax, Node syntax, and `git diff --check` all pass.
+
 ## Final status
 
-**No known Critical, High, Medium, or Low finding remains open. All automated checks pass. The only unexecuted verification is the explicitly documented real-browser interaction/layout pass, for which the requested fallback was run successfully.**
+**No known Critical, High, Medium, or Low finding remains open. All requested Android export routing is implemented, and all automated checks pass. The only unexecuted verification is the explicitly documented real-browser interaction/layout pass, for which the requested fallback was run successfully.**

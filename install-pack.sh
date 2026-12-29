@@ -43,12 +43,23 @@ else
   cd "$DEST"
 fi
 
+HUB_OUT="$HOME/storage/shared/Download/thehub"
+if ! mkdir -p "$HUB_OUT" 2>/dev/null || [ ! -w "$HUB_OUT" ]; then
+  HUB_OUT="/sdcard/Download/thehub"
+fi
+if mkdir -p "$HUB_OUT" 2>/dev/null && [ -w "$HUB_OUT" ]; then
+  export HUB_EXPORT_DIR="$HUB_OUT"
+  LOG_FILE="$HUB_OUT/server.log"
+else
+  LOG_FILE="$DEST/app/server.log"
+fi
+
 echo "==> Starting The Hub on http://127.0.0.1:$PORT"
 pkill -f "python3 server.py" 2>/dev/null || true
 sleep 1
 cd "$DEST/app"
 rm -f milestonehub.db   # fresh demo data on new install; delete this line to keep data
-PORT=$PORT nohup python3 server.py > server.log 2>&1 &
+PORT=$PORT nohup python3 server.py >> "$LOG_FILE" 2>&1 &
 sleep 2
 
 echo ""

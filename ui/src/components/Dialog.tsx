@@ -2,6 +2,7 @@ import { createContext, useCallback, useContext, useEffect, useId, useRef, useSt
 import { createPortal } from 'react-dom';
 import { cn } from '../utils';
 import { inputCls } from './ui';
+import { EXPORT_SAVED_EVENT } from '../lib/fileExport';
 
 export function Modal({ title, subtitle, onClose, children, footer, wide }: {
   title: string;
@@ -123,6 +124,14 @@ export function ToastProvider({ children }: { children: React.ReactNode }) {
     }, 4000);
     timers.current.push(timer);
   }, [dismiss]);
+  useEffect(() => {
+    const onSaved = (event: Event) => {
+      const filename = (event as CustomEvent<string>).detail;
+      if (filename) push('success', `Saved to Download/thehub/${filename}`);
+    };
+    window.addEventListener(EXPORT_SAVED_EVENT, onSaved);
+    return () => window.removeEventListener(EXPORT_SAVED_EVENT, onSaved);
+  }, [push]);
   return (
     <ToastContext.Provider value={{ push }}>
       {children}

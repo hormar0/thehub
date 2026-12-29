@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { Send } from 'lucide-react';
 import { api } from '../../lib/api';
+import { downloadTextToHub } from '../../lib/fileExport';
 import { ErrorState, LoadingState, inputCls } from '../ui';
 import { Modal, useToast } from '../Dialog';
 
@@ -44,13 +45,12 @@ export default function InvoiceBasisModal({ reportIds, onClose }: { reportIds: s
       onClose();
     } catch (reason) { setError(String(reason)); } finally { setSending(false); }
   };
-  const downloadCsv = () => {
+  const downloadCsv = async () => {
     const rows = [['report_id', 'date', 'week', 'project', 'rate_type', 'hours', 'rate', 'amount', 'note'], ...items.flatMap(item => (item.daily_entries || []).map((entry: any) => [item.report?.id || item.invoice_basis_ref, entry.date, entry.iso_week, entry.project_id, entry.rate_type, entry.hours, entry.rate, entry.amount, entry.note]))];
     const csv = rows.map((row: any[]) => row.map((value: any) => `"${String(value ?? '').replace(/"/g, '""')}"`).join(',')).join('\n');
-    const link = document.createElement('a');
-    link.href = 'data:text/csv;charset=utf-8,' + encodeURIComponent(csv);
-    link.download = 'invoice_basis.csv';
-    link.click();
+    try {
+      await downloadTextToHub('invoice_basis.csv', csv, 'text/csv;charset=utf-8');
+    } catch (reason) { toast.push('error', String(reason)); }
   };
   return (
     <Modal wide title={items.length > 1 ? `Invoice Basis — ${items.length} reports` : active ? `Invoice Basis ${active.invoice_basis_ref}` : 'Invoice Basis'} subtitle={active ? `${active.period} · ${active.contract?.name} · ${active.status}` : ''} onClose={onClose} footer={<><button type="button" onClick={onClose} className="rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-semibold text-slate-600">Cancel</button><button type="button" disabled={!items.length} onClick={downloadCsv} className="rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-semibold text-slate-600 disabled:opacity-40">Download CSV</button><button type="button" onClick={() => window.print()} className="rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-semibold text-slate-600">Print / PDF</button><button type="button" onClick={send} disabled={sending || !to || !items.length} className="flex items-center gap-1 rounded-lg bg-navy px-3 py-1.5 text-xs font-semibold text-white disabled:opacity-40"><Send size={12} />{sending ? 'Sending…' : `Send Invoice Basis${items.length > 1 ? ` (${items.length})` : ''}`}</button></>}>

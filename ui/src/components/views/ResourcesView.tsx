@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import { api } from '../../lib/api';
+import { downloadTextToHub } from '../../lib/fileExport';
 import { Modal, FormField, useToast } from '../Dialog';
 import { Card, EmptyState, ErrorState, LoadingState, inputCls } from '../ui';
 import { cn } from '../../utils';
@@ -268,7 +269,7 @@ export default function ResourcesView() {
       toast.push('error', String(reason));
     } finally { setBusy(false); }
   };
-  const exportCsv = () => {
+  const exportCsv = async () => {
     try {
       const resources = list?.resources || [];
       if (!resources.length) {
@@ -277,14 +278,7 @@ export default function ResourcesView() {
       }
       const rows = resources.map((r: any) => [r.id, r.full_name, r.resource_type, r.role_title, r.department, r.region, r.weekly_capacity_hours, r.active_allocation_pct ?? '', (r.skills || []).map((s: any) => s.skill_name).join(';')]);
       const csv = ['id,name,type,role,department,region,capacity_h,util_pct,skills', ...rows.map((r: any) => r.map((c: any) => `"${String(c).replace(/"/g, '""')}"`).join(','))].join('\n');
-      const url = URL.createObjectURL(new Blob([csv], { type: 'text/csv;charset=utf-8' }));
-      const anchor = document.createElement('a');
-      anchor.href = url;
-      anchor.download = 'resources.csv';
-      document.body.appendChild(anchor);
-      anchor.click();
-      anchor.remove();
-      URL.revokeObjectURL(url);
+      await downloadTextToHub('resources.csv', csv, 'text/csv;charset=utf-8');
     } catch (reason) { toast.push('error', String(reason)); }
   };
   const addResource = async () => {

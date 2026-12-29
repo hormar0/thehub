@@ -94,7 +94,7 @@ export async function copyRoadmapSlide(data: any, mode: 'clipboard' | 'download'
   });
   const slug = `roadmap-${data.program_id}-${layoutYear(data.settings?.start_year)}-${todaySlug()}`;
   if (mode === 'download') {
-    downloadBlob(blob, slug + '.png');
+    await downloadBlob(blob, slug + '.png');
     return 'download';
   }
   return copyPngToClipboard(blob, slug + '.png');

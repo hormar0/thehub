@@ -5,10 +5,20 @@
 #   rclone config            # add remote named "gdrive" (Google Drive)
 #   bash ~/thehub/setup_error_backup.sh
 set -e
+HUB_OUT="$HOME/storage/shared/Download/thehub"
+if ! mkdir -p "$HUB_OUT" 2>/dev/null || [ ! -w "$HUB_OUT" ]; then
+  HUB_OUT="/sdcard/Download/thehub"
+fi
+if ! mkdir -p "$HUB_OUT" 2>/dev/null || [ ! -w "$HUB_OUT" ]; then
+  echo "No writable Download/thehub directory" >&2
+  exit 1
+fi
+export HUB_EXPORT_DIR="$HUB_OUT"
 cd "$(dirname "$0")/app"
 STAMP=$(date +%Y%m%d_%H%M%S)
-OUT=~/thehub_errorlog_$STAMP
+OUT="$HUB_OUT/thehub_errorlog_$STAMP"
 mkdir -p "$OUT"
+export OUT
 # 1) error_log table as JSON
 python3 -c "
 import sqlite3, json, os
@@ -18,12 +28,22 @@ if os.path.exists('milestonehub.db'):
         rows = [dict(r) for r in d.execute('SELECT * FROM error_log ORDER BY rowid DESC')]
     except Exception:
         rows = []
-    open('$OUT/error_log.json','w').write(json.dumps(rows, indent=1, default=str))
+    open(os.path.join(os.environ['OUT'], 'error_log.json'), 'w', encoding='utf-8').write(json.dumps(rows, indent=1, default=str))
 "
 # 2) raw log files
-[ -f server.log ] && cp server.log "$OUT/server.log"
+if [ -f "$HUB_OUT/server.log" ]; then
+  cp "$HUB_OUT/server.log" "$OUT/server.log"
+elif [ -f server.log ]; then
+  cp server.log "$OUT/server.log"
+fi
 [ -f logs/error-log.jsonl ] && cp logs/error-log.jsonl "$OUT/error-log.jsonl"
-tar czf ~/thehub_errorlog_$STAMP.tgz -C "$OUT" . && rm -rf "$OUT"
-rclone copy ~/thehub_errorlog_$STAMP.tgz gdrive:TheHubErrorLogs/ && echo "uploaded thehub_errorlog_$STAMP.tgz"
+tar czf "$HUB_OUT/thehub_errorlog_$STAMP.tgz" -C "$OUT" . && rm -rf "$OUT"
+rclone copy "$HUB_OUT/thehub_errorlog_$STAMP.tgz" gdrive:TheHubErrorLogs/ && echo "uploaded thehub_errorlog_$STAMP.tgz"
 # keep only the newest 20 locally
-ls -t ~/thehub_errorlog_*.tgz | tail -n +21 | xargs -r rm -f
+python3 -c "
+import os
+from pathlib import Path
+bundles = sorted(Path(os.environ['HUB_EXPORT_DIR']).glob('thehub_errorlog_*.tgz'), key=lambda path: path.stat().st_mtime, reverse=True)
+for path in bundles[20:]:
+    path.unlink()
+"

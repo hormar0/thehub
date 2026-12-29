@@ -58,7 +58,7 @@ export async function copyStatusSlide(report: any, mode: 'clipboard' | 'download
   });
   const slug = `status-${report.project_id || 'report'}-${report.iso_year}-W${String(report.iso_week).padStart(2, '0')}-${todaySlug()}`;
   if (mode === 'download') {
-    downloadBlob(blob, slug + '.png');
+    await downloadBlob(blob, slug + '.png');
     return 'download';
   }
   return copyPngToClipboard(blob, slug + '.png');

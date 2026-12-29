@@ -86,7 +86,7 @@ async function startServer() {
   logFd = fs.openSync(logPath, 'w');
   proc = spawn('python3', [path.join(ROOT, 'app', 'server.py')], {
     cwd: ROOT,
-    env: { ...process.env, PORT: String(port), HUB_DB_PATH: path.join(tempDir, 'e2e.db'), HUB_MAIL_OUTBOX: path.join(tempDir, 'mail.log') },
+    env: { ...process.env, PORT: String(port), HUB_DB_PATH: path.join(tempDir, 'e2e.db'), HUB_EXPORT_DIR: path.join(tempDir, 'exports'), PYTHONDONTWRITEBYTECODE: '1' },
     stdio: ['ignore', logFd, logFd],
   });
   const deadline = Date.now() + 20000;
@@ -154,6 +154,35 @@ function checkModuleGraph() {
   visit(path.join(UI, 'src', 'main.tsx'));
   check('relative import graph has no missing modules', missing.length === 0, missing.join(', '));
   check('relative import graph covers the application', seen.size >= 35, `${seen.size} modules`);
+}
+
+function checkExportRouting() {
+  const sourceRoot = path.join(UI, 'src');
+  const files = [];
+  function visit(directory) {
+    for (const entry of fs.readdirSync(directory, { withFileTypes: true })) {
+      const target = path.join(directory, entry.name);
+      if (entry.isDirectory()) visit(target);
+      else if (/\.(?:ts|tsx)$/.test(entry.name)) files.push(target);
+    }
+  }
+  visit(sourceRoot);
+  const helperPath = path.join(sourceRoot, 'lib', 'fileExport.ts');
+  const bypasses = files.filter(file => file !== helperPath && /(?:createObjectURL\(|\.download\s*=)/.test(fs.readFileSync(file, 'utf8')));
+  check('No UI download bypasses the shared Hub export helper', bypasses.length === 0, bypasses.map(file => path.relative(ROOT, file)).join(', '));
+  const helper = fs.readFileSync(helperPath, 'utf8');
+  const dialog = fs.readFileSync(path.join(sourceRoot, 'components', 'Dialog.tsx'), 'utf8');
+  check('Shared helper saves base64 and text and emits the exact confirmation toast', helper.includes("content_base64: btoa(binary)") && helper.includes('{ filename, text }') && dialog.includes('Saved to Download/thehub/${filename}'));
+  const routes = [
+    ['src/lib/chartExport.ts', 'downloadBlobToHub'],
+    ['src/lib/statusSlideExport.ts', 'await downloadBlob'],
+    ['src/lib/roadmapSlideExport.ts', 'await downloadBlob'],
+    ['src/components/CopyChartButton.tsx', 'await downloadBlob'],
+    ['src/components/views/InvoiceBasisModal.tsx', "downloadTextToHub('invoice_basis.csv'"],
+    ['src/components/views/ResourcesView.tsx', "downloadTextToHub('resources.csv'"],
+    ['src/components/views/AppStoreView.tsx', "downloadTextToHub('implex-agents.json'"],
+  ];
+  check('Roadmap, status, chart, CSV, invoice, and agent exports all use Hub save', routes.every(([file, marker]) => fs.readFileSync(path.join(UI, file), 'utf8').includes(marker)));
 }
 
 function loadPureTs(relativePath) {
@@ -252,6 +281,16 @@ async function crawlApis() {
   check('App Store trust boundaries and retired-name policy', store.agents.every(agent => agent.boundary_not_do && agent.preconditions && !/copilot/i.test(agent.name)) && store.agents.every(agent => !['Status Drafter', 'Executive Briefing', 'Health Predictor', 'Template Guardian'].includes(agent.name)));
   const agentRun = await api('/agents/run', { method: 'POST', body: { name: 'Program Pulse', prompt: 'status?' } });
   check('Run Agent works with live offline engine', agentRun.engine === 'hub-live-engine' && typeof agentRun.reply === 'string' && agentRun.reply.length > 10);
+  const agentExport = await api('/agents/export');
+  check('App Store JSON export payload is available', Array.isArray(agentExport.agents) && agentExport.agents.length > 0 && agentExport.agents.every(agent => fields(agent, ['name', 'role', 'system_prompt', 'accuracy_gate'])));
+  const exportDir = path.join(tempDir, 'exports');
+  const textExport = await api('/exports/save-file', { method: 'POST', body: { filename: 'e2e-resources.csv', text: 'id,name\n1,Hub\n' } });
+  check('UI text export writes inside isolated HUB_EXPORT_DIR', textExport.ok === true && path.dirname(textExport.path) === exportDir && fs.readFileSync(textExport.path, 'utf8') === 'id,name\n1,Hub\n');
+  const binary = Buffer.from([0, 1, 2, 127, 128, 255]);
+  const binaryExport = await api('/exports/save-file', { method: 'POST', body: { filename: 'e2e-chart.png', content_base64: binary.toString('base64') } });
+  check('UI binary export preserves exact bytes', binaryExport.ok === true && path.dirname(binaryExport.path) === exportDir && fs.readFileSync(binaryExport.path).equals(binary));
+  const dbExport = await api('/exports/backup-db', { method: 'POST', body: {} });
+  check('Admin DB backup is written as a SQLite file in HUB_EXPORT_DIR', dbExport.ok === true && path.dirname(dbExport.path) === exportDir && /^milestonehub_backup_\d{8}_\d{6}\.db$/.test(dbExport.filename) && fs.readFileSync(dbExport.path).subarray(0, 16).toString() === 'SQLite format 3\u0000');
 
   const ledger = await api('/ledger');
   check('Decisions ledger payload shape', arrayFields(ledger, ['id', 'title', 'description', 'owner', 'needed_by', 'status']));
@@ -402,6 +441,7 @@ try {
   const index = await raw('/', { auth: false });
   check('GET / serves index.html with Cache-Control no-store', index.status === 200 && index.headers.get('content-type').includes('text/html') && index.headers.get('cache-control').includes('no-store') && index.text.includes('<div id="root"></div>'));
   checkModuleGraph();
+  checkExportRouting();
   await crawlApis();
   await renderSmoke();
   check('Zero failed 4xx/5xx network requests', requests.every(request => request.status < 400), requests.filter(request => request.status >= 400).map(request => `${request.method} ${request.pathname} ${request.status}`).join(', '));

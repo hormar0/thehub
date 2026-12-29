@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { Package, Play, Search, Star } from 'lucide-react';
 import { api } from '../../lib/api';
+import { downloadTextToHub } from '../../lib/fileExport';
 import { cn } from '../../utils';
 import { useHub } from '../../store/HubContext';
 import { Card, EmptyState, ErrorState, LoadingState, inputCls } from '../ui';
@@ -108,6 +109,12 @@ export default function AppStoreView() {
       setRunOut(result);
     } catch (reason) { toast.push('error', String(reason)); } finally { setRunning(false); }
   };
+  const exportAgents = async () => {
+    try {
+      const payload = await api<any>('/agents/export');
+      await downloadTextToHub('implex-agents.json', JSON.stringify(payload, null, 2), 'application/json;charset=utf-8');
+    } catch (reason) { toast.push('error', String(reason)); }
+  };
   const actionsFor = (item: any, isAgent: boolean): RowAction[] => [
     { label: 'View Details', onClick: () => openDetail(item) },
     ...(isAgent ? [{ label: item.enabled ? 'Run Agent' : 'Install & Run', onClick: () => runAgent(item) }] : item.route_view ? [{ label: 'Open', onClick: () => openModule(item) }] : []),
@@ -119,7 +126,8 @@ export default function AppStoreView() {
       {error && <ErrorState message={error} />}
       <div className="flex flex-wrap items-center gap-2"><div><h2 className="text-lg font-extrabold text-navy">Hub App Store</h2><div className="text-[11px] text-slate-500">Hub modules & {agentTotal} canonical Implex agents</div></div><span className="flex-1" /><div className="relative min-w-0"><Search size={13} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" /><input aria-label="Search App Store" value={query} onChange={event => setQuery(event.target.value)} placeholder={`Search modules & ${agentTotal} agents…`} className={inputCls + ' w-full py-1.5 pl-8 text-xs sm:w-64'} /></div><RowActionMenu label="App Store actions" actions={[
         ...(isAdmin ? [{ label: 'Install All Phase 1 Agents', onClick: async () => { for (const agent of agents.filter((item: any) => item.phase === 'Phase 1' && !item.enabled)) await toggle('agent', agent, true); } }, { label: 'Install All Milestone Hub Agents', onClick: async () => { for (const agent of agents.filter((item: any) => item.fabric_group === 'Milestone Hub' && !item.enabled)) await toggle('agent', agent, true); } }] : []),
-        { label: 'Refresh Catalog', divider: isAdmin, onClick: load },
+        { label: 'Export Agents JSON', divider: isAdmin, onClick: exportAgents },
+        { label: 'Refresh Catalog', onClick: load },
       ]} /></div>
       <div className="flex max-w-full gap-1.5 overflow-x-auto pb-1">{categories.map(item => <button type="button" key={item} aria-pressed={category === item} onClick={() => setCategory(item)} className={cn('glass-panel shrink-0 rounded-full px-3 py-1.5 text-[11px] font-bold', category === item && 'btn-glass-primary text-white')}>{item}</button>)}</div>
       {category !== 'Hub Modules' && <div className="flex max-w-full gap-1.5 overflow-x-auto">{phases.map(item => <button type="button" key={item.id} aria-pressed={phase === item.id} onClick={() => setPhase(item.id)} className={cn('btn-glass shrink-0 rounded-full px-2.5 py-1 text-[10px] font-bold', phase === item.id && 'bg-blue-500/15 text-blue-700')}>{item.label}</button>)}</div>}

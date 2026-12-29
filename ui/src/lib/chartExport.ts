@@ -1,3 +1,5 @@
+import { downloadBlobToHub } from './fileExport';
+
 export async function svgToPngBlob(svgElement: SVGSVGElement, options: { title?: string; subtitle?: string; background?: string; scale?: number } = {}): Promise<Blob> {
   const scale = options.scale ?? 2;
   const clone = svgElement.cloneNode(true) as SVGSVGElement;
@@ -47,12 +49,7 @@ function esc(value: unknown) {
 }
 
 function saveBlob(blob: Blob, filename: string) {
-  const link = document.createElement('a');
-  const url = URL.createObjectURL(blob);
-  link.href = url;
-  link.download = filename;
-  link.click();
-  window.setTimeout(() => URL.revokeObjectURL(url), 4000);
+  return downloadBlobToHub(blob, filename);
 }
 
 export async function copyPngToClipboard(blob: Blob, filename: string): Promise<'clipboard' | 'download'> {
@@ -61,13 +58,13 @@ export async function copyPngToClipboard(blob: Blob, filename: string): Promise<
     await navigator.clipboard.write([new (window as any).ClipboardItem({ 'image/png': blob })]);
     return 'clipboard';
   } catch {
-    saveBlob(blob, filename);
+    await saveBlob(blob, filename);
     return 'download';
   }
 }
 
 export function downloadBlob(blob: Blob, filename: string) {
-  saveBlob(blob, filename);
+  return saveBlob(blob, filename);
 }
 
 export const todaySlug = () => new Date().toISOString().slice(0, 10);

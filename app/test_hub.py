@@ -5,7 +5,8 @@ import traceback
 
 TEST_TEMP_DIR = tempfile.mkdtemp(prefix="thehub-api-")
 os.environ["HUB_DB_PATH"] = os.path.join(TEST_TEMP_DIR, "test.db")
-os.environ["HUB_MAIL_OUTBOX"] = os.path.join(TEST_TEMP_DIR, "mail_outbox.log")
+os.environ["HUB_EXPORT_DIR"] = tempfile.mkdtemp()
+TEST_EXPORT_DIR = os.environ["HUB_EXPORT_DIR"]
 with socket.socket() as sock:
     sock.bind(("127.0.0.1", 0))
     PORT = sock.getsockname()[1]
@@ -459,8 +460,33 @@ try:
     chk("critical_risks == risk_summary.critical", pd5["kpis"]["critical_risks"] == pd5["risk_summary"]["counts"]["critical"] and sum(pd5["risk_summary"]["counts"].values()) == pd5["kpis"]["open_risks"])
     chk("burndown total > 0 on seeded PRG-01", pd5["burndown"]["summary"]["total"] > 0 and pd5["kpis"]["total_deliverables"] > 0)
     chk("by_workstream non-zero", sum(w["deliverable_count"] for w in pd5["by_workstream"]) > 0)
+    chk("export save-file 401 unauthenticated", call("/exports/save-file", {"filename": "unauth.txt", "text": "no"})[0] == 401)
+    s, saved_text = call("/exports/save-file", {"filename": "viewer-note.txt", "text": "hello ✓"}, tok=vtok)
+    chk("export save-file text 200 for authenticated viewer", s == 200 and saved_text.get("filename") == "viewer-note.txt" and open(saved_text.get("path", ""), encoding="utf-8").read() == "hello ✓" and os.path.dirname(saved_text.get("path", "")) == TEST_EXPORT_DIR)
+    import base64 as _base64
+    png_bytes = b"\x89PNG\r\n\x1a\n\x00\x01\x02"
+    s, saved_png = call("/exports/save-file", {"filename": "chart.png", "content_base64": _base64.b64encode(png_bytes).decode()}, tok=tok)
+    chk("export save-file base64 writes exact bytes", s == 200 and open(saved_png.get("path", ""), "rb").read() == png_bytes and os.path.dirname(saved_png.get("path", "")) == TEST_EXPORT_DIR)
+    s, saved_alias = call("/export/save", {"filename": "alias.csv", "text": "a,b\n1,2\n"}, tok=tok)
+    chk("legacy export save alias writes in export dir", s == 200 and open(saved_alias.get("path", ""), encoding="utf-8").read() == "a,b\n1,2\n" and os.path.dirname(saved_alias.get("path", "")) == TEST_EXPORT_DIR)
+    escape_name = f"thehub-escape-{os.path.basename(TEST_EXPORT_DIR)}.txt"
+    escape_path = os.path.join(os.path.dirname(TEST_EXPORT_DIR), escape_name)
+    s, _ = call("/exports/save-file", {"filename": "../" + escape_name, "text": "blocked"}, tok=tok)
+    chk("export save-file blocks ../ traversal", s == 400 and not os.path.exists(escape_path))
+    chk("export save-file rejects invalid base64", call("/exports/save-file", {"filename": "bad.png", "content_base64": "%%%"}, tok=tok)[0] == 400)
+    chk("export save-file requires content", call("/exports/save-file", {"filename": "missing.txt"}, tok=tok)[0] == 400)
+    chk("export backup-db 403 non-admin", call("/exports/backup-db", {}, tok=vtok)[0] == 403)
+    s, backup = call("/exports/backup-db", {}, tok=atok)
+    import sqlite3 as _sqlite3
+    backup_db = _sqlite3.connect(backup.get("path", "")) if s == 200 else None
+    backup_integrity = backup_db.execute("PRAGMA integrity_check").fetchone()[0] if backup_db else ""
+    backup_users = backup_db.execute("SELECT COUNT(*) FROM users").fetchone()[0] if backup_db else 0
+    if backup_db: backup_db.close()
+    chk("export backup-db admin writes valid SQLite snapshot", s == 200 and backup.get("filename", "").startswith("milestonehub_backup_") and backup.get("filename", "").endswith(".db") and os.path.dirname(backup.get("path", "")) == TEST_EXPORT_DIR and backup_integrity == "ok" and backup_users > 0)
     chk("mail/test 403 non-admin", call("/mail/test", {"to": "t@localhost"}, tok=tok)[0] == 403)
     chk("mail/test (outbox fallback)", call("/mail/test", {"to": "t@localhost"}, tok=atok)[1].get("via") == "outbox")
+    mail_path = os.path.join(TEST_EXPORT_DIR, "mail_outbox.log")
+    chk("mail outbox writes inside HUB_EXPORT_DIR", os.path.isfile(mail_path) and "SMTP test" in open(mail_path, encoding="utf-8").read())
     call("/settings/set", {"key": "smtp_host", "value": ""}, tok=atok)
     s, r3 = call("/register", {"username": "newuser1", "password": "secret1", "name": "New User"}, tok=tok)
     chk("register 200 + token", s == 200 and bool(r3.get("token")))
@@ -469,7 +495,7 @@ try:
     chk("forgot response is generic", s == 200 and 'If the account exists' in rf.get('message',''))
     chk("forgot unknown account is identical", call("/forgot", {"username": "missing-user"})[1] == rf)
     import re as _re
-    mail = open(os.environ["HUB_MAIL_OUTBOX"]).read()
+    mail = open(os.path.join(TEST_EXPORT_DIR, "mail_outbox.log"), encoding="utf-8").read()
     mt = None
     for m2 in _re.finditer(r'token=([0-9a-f]+)', mail): mt = m2  # last (freshest) token
     tok2 = mt.group(1) if mt else ''
@@ -497,6 +523,7 @@ finally:
             proc.wait(timeout=5)
     SERVER_LOG.close()
     shutil.rmtree(TEST_TEMP_DIR, ignore_errors=True)
+    shutil.rmtree(TEST_EXPORT_DIR, ignore_errors=True)
 
 
 fails = [n for n, c in results if not c]

@@ -1,5 +1,6 @@
 """Milestone Hub control center - zero-dependency API + static server (Python stdlib)."""
 import base64
+import binascii
 import hashlib
 import hmac
 import io
@@ -8,6 +9,7 @@ import uuid
 import os
 import re
 import sqlite3
+import tempfile
 import traceback
 import urllib.request
 import urllib.error
@@ -30,8 +32,9 @@ ADMIN_POST_PATHS = {
     "/api/users/add", "/api/mistral/save", "/api/mistral/test", "/api/errors/sync",
     "/api/taskapps/save", "/api/agents/update", "/api/agents/add", "/api/mail/test",
     "/api/menu-config", "/api/admin/role-menus", "/api/modules/toggle", "/api/agents/toggle",
+    "/api/exports/backup-db",
 }
-SELF_SERVICE_POST_PATHS = {"/api/preferences", "/api/logout"}
+SELF_SERVICE_POST_PATHS = {"/api/preferences", "/api/logout", "/api/export/save", "/api/exports/save-file"}
 
 
 def query_params(raw_path):
@@ -103,6 +106,53 @@ def get_db():
     return db
 
 
+def _prepare_export_dir(path):
+    absolute = os.path.abspath(os.path.expanduser(path))
+    os.makedirs(absolute, exist_ok=True)
+    with tempfile.NamedTemporaryFile(dir=absolute, prefix=".hub-write-", delete=True) as probe:
+        probe.write(b"ok")
+    return absolute
+
+
+def get_export_dir():
+    candidates = []
+    configured = os.environ.get("HUB_EXPORT_DIR")
+    if configured:
+        candidates.append(configured)
+    if os.path.isdir("/sdcard/Download"):
+        candidates.append("/sdcard/Download/thehub")
+    candidates.extend((os.path.join(BASE_DIR, "exports"), os.path.join(tempfile.gettempdir(), "thehub-exports")))
+    for candidate in dict.fromkeys(candidates):
+        try:
+            return _prepare_export_dir(candidate)
+        except OSError:
+            continue
+    raise RuntimeError("No writable export directory available")
+
+
+def export_file_path(filename):
+    if not isinstance(filename, str):
+        raise ValueError("A valid export filename is required")
+    normalized = filename.strip().replace("\\", "/")
+    if not normalized or "\x00" in normalized or ".." in normalized.split("/"):
+        raise ValueError("Invalid export filename")
+    safe_name = re.sub(r"[^A-Za-z0-9._ -]", "_", normalized.rsplit("/", 1)[-1]).strip(" .")
+    safe_name = safe_name[:180].rstrip(" .")
+    if not safe_name:
+        raise ValueError("Invalid export filename")
+    directory = get_export_dir()
+    file_path = os.path.abspath(os.path.join(directory, safe_name))
+    if os.path.commonpath((directory, file_path)) != directory:
+        raise ValueError("Invalid export filename")
+    return file_path, safe_name
+
+
+def write_export_file(filename, content):
+    file_path, safe_name = export_file_path(filename)
+    with open(file_path, "wb") as handle:
+        handle.write(content)
+    return file_path, safe_name
+
 
 def send_mail(db, to, subject, body_text):
     """Send via configured SMTP (app_settings: smtp_host, smtp_port, smtp_user, smtp_password, smtp_from, smtp_tls). Fallback: mail_outbox.log"""
@@ -110,8 +160,8 @@ def send_mail(db, to, subject, body_text):
     host = cfg.get("smtp_host", "").strip()
     frm = cfg.get("smtp_from") or "thehub@localhost"
     if not host:
-        path = os.environ.get("HUB_MAIL_OUTBOX", os.path.join(os.path.dirname(os.path.abspath(__file__)), "mail_outbox.log"))
-        with open(path, "a") as f:
+        path, _ = export_file_path("mail_outbox.log")
+        with open(path, "a", encoding="utf-8") as f:
             f.write(f"To: {to}\nFrom: {frm}\nSubject: {subject}\n\n{body_text}\n---\n")
         return "outbox"
     import smtplib
@@ -2426,6 +2476,33 @@ async function go(){const m=document.getElementById('m');m.className='';
             db.close()
 
     def _do_post(self, path, body, db):
+        if path in ("/api/export/save", "/api/exports/save-file"):
+            if "content_base64" in body:
+                encoded = body.get("content_base64")
+                if not isinstance(encoded, str) or not encoded:
+                    raise ValueError("content_base64 must be a non-empty string")
+                try:
+                    content = base64.b64decode(encoded, validate=True)
+                except (binascii.Error, ValueError) as exc:
+                    raise ValueError("Invalid content_base64") from exc
+            elif "text" in body:
+                text = body.get("text")
+                if not isinstance(text, str):
+                    raise ValueError("text must be a string")
+                content = text.encode("utf-8")
+            else:
+                raise ValueError("content_base64 or text is required")
+            file_path, safe_name = write_export_file(body.get("filename"), content)
+            return self._send(200, {"ok": True, "path": file_path, "filename": safe_name})
+        if path == "/api/exports/backup-db":
+            filename = f"milestonehub_backup_{datetime.now().strftime('%Y%m%d_%H%M%S')}.db"
+            file_path, safe_name = export_file_path(filename)
+            target = sqlite3.connect(file_path)
+            try:
+                db.backup(target)
+            finally:
+                target.close()
+            return self._send(200, {"ok": True, "path": file_path, "filename": safe_name})
         if path == "/api/gates/decision":
             gid = body.get("gate_id")
             outcome = body.get("outcome")
@@ -2806,10 +2883,11 @@ async function go(){const m=document.getElementById('m');m.className='';
                 return self._send(200, {"ok": True, "synced": 0, "note": "nothing pending"})
             text = "\n".join(f"[{r['ts']}] {r['level']} {r['source']}: {r['message']} | {r['detail'][:200]}" for r in pend)
             fname = f"thehub-error-log-{date.today().isoformat()}.txt"
+            local_path, local_name = write_export_file(fname, text.encode("utf-8"))
             res = _gdrive_upload(token, fname, text)
             db.execute("UPDATE error_log SET synced=1 WHERE synced=0")
             db.commit()
-            return self._send(200, {"ok": True, "synced": len(pend), "file": res})
+            return self._send(200, {"ok": True, "synced": len(pend), "file": res, "local_path": local_path, "local_file": local_name})
         if path == "/api/readiness/evidence":
             db.execute("INSERT INTO mrf_evidence (gate_id, criterion_id, value, as_at, source, override) VALUES (?,?,?,?,?,?) ON CONFLICT(gate_id, criterion_id) DO UPDATE SET value=excluded.value, as_at=excluded.as_at, source=excluded.source, override=excluded.override",
                        (body.get("gate_id"), body.get("criterion_id"), str(body.get("value", "")), body.get("as_at", date.today().isoformat()), body.get("source", ""), body.get("override", "")))

@@ -6,6 +6,34 @@ set -e
 cd "$(dirname "$0")"
 
 BRANCH="${1:-vibe/milestone-hub-c4557a}"
+HUB_OUT="$HOME/storage/shared/Download/thehub"
+if ! mkdir -p "$HUB_OUT" 2>/dev/null || [ ! -w "$HUB_OUT" ]; then
+  HUB_OUT="/sdcard/Download/thehub"
+fi
+if ! mkdir -p "$HUB_OUT" 2>/dev/null || [ ! -w "$HUB_OUT" ]; then
+  echo "No writable Download/thehub directory" >&2
+  exit 1
+fi
+export HUB_EXPORT_DIR="$HUB_OUT"
+
+echo "==> Backing up the live database to $HUB_OUT"
+python3 - "$HUB_OUT" <<'PY'
+import os
+import sqlite3
+import sys
+from datetime import datetime
+
+source_path = os.path.join("app", "milestonehub.db")
+if os.path.exists(source_path):
+    target_path = os.path.join(sys.argv[1], "milestonehub_backup_" + datetime.now().strftime("%Y%m%d_%H%M%S") + ".db")
+    source = sqlite3.connect(source_path)
+    target = sqlite3.connect(target_path)
+    try:
+        source.backup(target)
+    finally:
+        target.close()
+        source.close()
+PY
 
 echo "==> Fetching latest from GitHub"
 git fetch origin --tags
@@ -15,6 +43,26 @@ git checkout "$BRANCH"
 git rm -q --cached app/milestonehub.db 2>/dev/null || true
 grep -q 'app/milestonehub.db' .gitignore 2>/dev/null || echo 'app/milestonehub.db' >> .gitignore
 git pull origin "$BRANCH"
+
+echo "==> Exporting backend_code.txt and frontend_code.txt to $HUB_OUT"
+python3 - "$HUB_OUT" <<'PY'
+import sys
+from pathlib import Path
+
+out_dir = Path(sys.argv[1])
+
+def write_bundle(name, files):
+    with (out_dir / name).open("w", encoding="utf-8", newline="\n") as target:
+        for path in files:
+            content = path.read_bytes()
+            target.write(f"\n===== {path.as_posix()} =====\n")
+            target.write(content.decode("utf-8"))
+            if not content.endswith(b"\n"):
+                target.write("\n")
+
+write_bundle("backend_code.txt", sorted(Path("app").glob("*.py")))
+write_bundle("frontend_code.txt", sorted(path for path in Path("ui", "src").rglob("*") if path.is_file() and path.suffix in {".ts", ".tsx", ".css"}))
+PY
 
 echo "==> Ensuring 'update' command"
 mkdir -p "$HOME/bin"

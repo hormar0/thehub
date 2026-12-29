@@ -63,7 +63,7 @@ function ReportPage({ id, onBack, onChanged }: { id: string; onBack: () => void;
   const exportSlide = async (mode: 'clipboard' | 'download') => {
     try {
       const result = await copyStatusSlide(report, mode);
-      toast.push('success', result === 'clipboard' ? 'Copied — press Ctrl+V in PowerPoint' : 'PNG downloaded');
+      if (result === 'clipboard') toast.push('success', 'Copied — press Ctrl+V in PowerPoint');
     } catch (reason) { toast.push('error', errorText(reason)); }
   };
   return (
@@ -128,7 +128,7 @@ export default function StatusReportsView() {
   const exportSlide = async (report: any, mode: 'clipboard' | 'download') => {
     try {
       const result = await copyStatusSlide(report, mode);
-      toast.push('success', result === 'clipboard' ? 'Copied — press Ctrl+V in PowerPoint' : 'PNG downloaded');
+      if (result === 'clipboard') toast.push('success', 'Copied — press Ctrl+V in PowerPoint');
     } catch (reason) { toast.push('error', errorText(reason)); }
   };
   const rowActions = (report: any) => [
