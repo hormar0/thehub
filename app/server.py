@@ -1474,6 +1474,37 @@ async function go(){const m=document.getElementById('m');m.className='';
                     src, tgt = imap.get(d["source_item_id"]), imap.get(d["target_item_id"])
                     d["is_violation"] = bool(src and tgt and d["dependency_type"] == "FS" and tgt["start_date"] < src["end_date"])
                 placed = {i.get("project_id") for i in items if i["item_type"] == "project"}
+                if not items and projs:
+                    t0 = db.execute("SELECT id FROM roadmap_tracks WHERE program_id=? AND name='Deployment'", (program_id,)).fetchone()
+                    t0 = t0["id"] if t0 else (tracks[1]["id"] if len(tracks) > 1 else "")
+                    w1 = "RMI-" + uuid.uuid4().hex[:6].upper(); w2 = "RMI-" + uuid.uuid4().hex[:6].upper()
+                    db.execute("INSERT INTO roadmap_items (id, program_id, track_id, item_type, title, start_date, end_date, created_at, updated_at) VALUES (?,?,?,?,?,?,?,datetime('now'),datetime('now'))", (w1, program_id, t0, "wave", "Wave 1 · Rollout", "2026-01-01", "2026-12-31"))
+                    db.execute("INSERT INTO roadmap_items (id, program_id, track_id, item_type, title, start_date, end_date, created_at, updated_at) VALUES (?,?,?,?,?,?,?,datetime('now'),datetime('now'))", (w2, program_id, t0, "wave", "Wave 2 · Rollout", "2027-01-01", "2027-12-31"))
+                    db.execute("INSERT OR IGNORE INTO roadmap_waves (id, program_id, track_id, name, date_mode, milestone_type, created_at, updated_at) VALUES (?,?,?,'Wave 1 · Rollout','auto','go_live',datetime('now'),datetime('now'))", (w1, program_id, t0))
+                    db.execute("INSERT OR IGNORE INTO roadmap_waves (id, program_id, track_id, name, date_mode, milestone_type, created_at, updated_at) VALUES (?,?,?,'Wave 2 · Rollout','auto','go_live',datetime('now'),datetime('now'))", (w2, program_id, t0))
+                    rollout = [p["id"] for p in projs if any(k in (p["name"] + p.get("project_type", "")).lower() for k in ("market", "cutover", "rollout", "deploy", "wave"))]
+                    for i, pid in enumerate(rollout[:4]):
+                        db.execute("INSERT OR IGNORE INTO roadmap_wave_projects (wave_id, program_id, project_id, sort_order) VALUES (?,?,?,?)", (w1 if i < 2 else w2, program_id, pid, i))
+                    solo = next((p["id"] for p in projs if p["id"] not in rollout), None)
+                    if solo:
+                        pr = next(p for p in projs if p["id"] == solo)
+                        db.execute("INSERT INTO roadmap_items (id, program_id, track_id, item_type, title, project_id, start_date, end_date, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,datetime('now'),datetime('now'))", ("RMI-" + uuid.uuid4().hex[:6].upper(), program_id, t0, "project", pr["name"], solo, pr["start_date"] or "2026-01-01", pr.get("go_live_date") or pr.get("end_date") or "2026-12-31"))
+                    m1 = "RMI-" + uuid.uuid4().hex[:6].upper(); g1 = "RMI-" + uuid.uuid4().hex[:6].upper(); g2 = "RMI-" + uuid.uuid4().hex[:6].upper()
+                    db.execute("INSERT INTO roadmap_items (id, program_id, track_id, item_type, title, start_date, end_date, created_at, updated_at) VALUES (?,?,?,?,?,?,?,datetime('now'),datetime('now'))", (m1, program_id, t0, "milestone", "Template Release 1", "2026-06-30", "2026-06-30"))
+                    db.execute("INSERT INTO roadmap_items (id, program_id, track_id, item_type, title, start_date, end_date, created_at, updated_at) VALUES (?,?,?,?,?,?,?,datetime('now'),datetime('now'))", (g1, program_id, t0, "go_live", "Wave 1 Go-Live", "2026-12-31", "2026-12-31"))
+                    db.execute("INSERT INTO roadmap_items (id, program_id, track_id, item_type, title, start_date, end_date, created_at, updated_at) VALUES (?,?,?,?,?,?,?,datetime('now'),datetime('now'))", (g2, program_id, t0, "go_live", "Wave 2 Go-Live", "2027-12-31", "2027-12-31"))
+                    for a, b in ((w1, g1), (g1, w2), (w2, g2)):
+                        db.execute("INSERT OR IGNORE INTO roadmap_dependencies (id, program_id, source_item_id, target_item_id, dependency_type, created_at) VALUES (?,?,?,?,?,datetime('now'))", ("RDEP-" + uuid.uuid4().hex[:6].upper(), program_id, a, b, "FS"))
+                    db.commit()
+                    items = rows(db.execute("SELECT * FROM roadmap_items WHERE program_id=? ORDER BY start_date", (program_id,)))
+                    for it in items:
+                        it["projects"] = rows(db.execute("SELECT p.id, p.name, p.status, p.light, p.sap_phase FROM roadmap_wave_projects wp JOIN projects p ON p.id=wp.project_id WHERE wp.wave_id=? ORDER BY wp.sort_order", (it["id"],))) if it["item_type"] == "wave" else []
+                    deps = rows(db.execute("SELECT * FROM roadmap_dependencies WHERE program_id=?", (program_id,)))
+                    imap = {i["id"]: i for i in items}
+                    for d in deps:
+                        src, tgt = imap.get(d["source_item_id"]), imap.get(d["target_item_id"])
+                        d["is_violation"] = bool(src and tgt and d["dependency_type"] == "FS" and tgt["start_date"] < src["end_date"])
+                    placed = {i.get("project_id") for i in items if i["item_type"] == "project"}
                 unplaced = [p["id"] for p in projs if p["id"] not in in_waves and p["id"] not in placed]
                 return self._send(200, {"program_id": program_id, "settings": settings, "tracks": tracks, "releases": releases, "bars": bars, "items": items, "dependencies": deps, "unassigned_projects": unassigned, "unplaced_projects": unplaced, "all_program_projects": [{"id": p["id"], "name": p["name"]} for p in projs], "today": date.today().isoformat(), "programs": [{"id": p["id"], "name": p["name"]} for p in rows(db.execute("SELECT id, name FROM programs WHERE status='active'"))], "view_mode": view_mode})
             if path == "/api/admin/role-menus":

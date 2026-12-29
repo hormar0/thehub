@@ -4,8 +4,8 @@ import { Card, inputCls } from '../ui';
 import { cn } from '../../utils';
 import { Modal, ConfirmDialog, FormField, useToast } from '../Dialog';
 import { copyRoadmapSlide } from '../../lib/roadmapSlideExport';
-import RowActionMenu from '../RowActionMenu';
-import { Plus, Sparkles, Link2 } from 'lucide-react';
+import RowActionMenu, { ActionMenu } from '../RowActionMenu';
+import { Sparkles, Link2, Shapes, Milestone, Flag, Settings2, ListOrdered, Waves, X } from 'lucide-react';
 import { useHub } from '../../store/HubContext';
 
 const RAG_DOT: Record<string, string> = { green: '#10B981', amber: '#F59E0B', red: '#EF4444' };
@@ -15,58 +15,113 @@ export default function ProgramRoadmapView() {
   const { dispatch } = useHub();
   const [d, setD] = useState<any>(null);
   const [programId, setProgramId] = useState('');
-  const [viewMode, setViewMode] = useState<'consolidated' | 'projects'>('consolidated');
-  const [waveModal, setWaveModal] = useState(false);
+  const [viewMode] = useState<'consolidated' | 'projects'>('consolidated');
   const [waveDel, setWaveDel] = useState<any | null>(null);
-  const [wave, setWave] = useState<any>({ name: '', track_id: '', release_id: '', milestone_type: 'go_live', date_mode: 'auto', project_ids: [] as string[] });
   const [prepop, setPrepop] = useState(false);
   const [linkMode, setLinkMode] = useState(false);
   const [linkSrc, setLinkSrc] = useState<string | null>(null);
   const [insp, setInsp] = useState<any | null>(null);
+  const [paletteOpen, setPaletteOpen] = useState(false);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [settingsForm, setSettingsForm] = useState<any>(null);
+  const [tracksOpen, setTracksOpen] = useState(false);
+  const [newTrack, setNewTrack] = useState('');
+  const [trackDel, setTrackDel] = useState<any | null>(null);
+  const [addType, setAddType] = useState<null | 'wave' | 'milestone' | 'go_live'>(null);
+  const [newItem, setNewItem] = useState<any>({ title: '', track_id: '', start_date: '', end_date: '' });
+  const [assignFor, setAssignFor] = useState<string | null>(null);
+  const [placeFor, setPlaceFor] = useState<string | null>(null);
+  const [placeTrack, setPlaceTrack] = useState('');
   const load = () => api<any>('/roadmap?program_id=' + programId + '&view_mode=' + viewMode).then(x => { setD(x); if (!programId) setProgramId(x.program_id); }).catch(() => {});
   useEffect(() => { load(); }, [programId, viewMode]);
   if (!d) return <div className="text-sm text-slate-400">Loading roadmap…</div>;
-  const years = Array.from({ length: d.settings?.length_years || 5 }, (_, i) => (d.settings?.start_year || 2025) + i);
+  const st = d.settings || { start_year: 2025, length_years: 5, snap_unit: 'month' };
+  const startYear = st.start_year || 2025, lengthYears = st.length_years || 5;
+  const endYear = startYear + lengthYears - 1;
+  const progName = (d.programs || []).find((p: any) => p.id === d.program_id)?.name || '';
+  const years = Array.from({ length: lengthYears }, (_, i) => startYear + i);
   const yearW = 190, left = 150, trackH = 170, top = 80;
-  const x = (date: string) => !date ? left : left + ((+date.slice(0, 4) - 2025) + (+date.slice(5, 7) - 1) / 12) * yearW;
-  const saveWave = async () => {
-    await api('/roadmap/waves/save', 'POST', { ...wave, program_id: d.program_id });
-    setWaveModal(false); toast.push('success', 'Wave saved ✓'); load();
+  const x = (date: string) => !date ? left : left + ((+date.slice(0, 4) - startYear) + (+date.slice(5, 7) - 1) / 12) * yearW;
+  const openAdd = (t: 'wave' | 'milestone' | 'go_live') => {
+    const today = d.today || '2026-06-30';
+    setAddType(t);
+    setNewItem({ title: t === 'wave' ? 'New Wave Group' : t === 'milestone' ? 'New Milestone' : 'Go-Live', track_id: (d.tracks || [])[0]?.id || '', start_date: today, end_date: today });
   };
+  const saveNewItem = async () => {
+    await api('/roadmap/items/save', 'POST', { program_id: d.program_id, track_id: newItem.track_id, item_type: addType, title: newItem.title, start_date: newItem.start_date, end_date: addType === 'wave' ? newItem.end_date : newItem.start_date });
+    setAddType(null); toast.push('success', 'Added to roadmap ✓'); load();
+  };
+  const openSettings = () => { setSettingsForm({ start_year: startYear, length_years: lengthYears, snap_unit: st.snap_unit || 'month' }); setSettingsOpen(true); };
+  const unplaced: string[] = d.unplaced_projects || [];
+  const palette = (
+    <div className="space-y-3">
+      <div>
+        <div className="mb-1 text-[10px] font-bold uppercase text-slate-400">Shapes</div>
+        <div className="grid grid-cols-2 gap-2">
+          {[ { t: 'wave' as const, label: 'Wave Group', icon: Waves }, { t: 'milestone' as const, label: 'Milestone ◆', icon: Milestone }, { t: 'go_live' as const, label: 'Go-Live ◆', icon: Flag }, { t: 'dep' as const, label: 'Dependency ↳', icon: Link2 } ].map(s => (
+            <button key={s.t} onClick={() => { if (s.t === 'dep') { setLinkMode(true); setLinkSrc(null); } else openAdd(s.t); setPaletteOpen(false); }}
+              className="flex flex-col items-center gap-1 rounded-xl border border-white/70 bg-white/60 px-2 py-2 text-[10px] font-bold text-slate-700 transition hover:bg-white/90 hover:text-[#2563EB]">
+              <s.icon size={15} className="text-[#2563EB]" /> {s.label}
+            </button>
+          ))}
+        </div>
+      </div>
+      <div>
+        <div className="mb-1 text-[10px] font-bold uppercase text-slate-400">Unplaced Projects ({unplaced.length})</div>
+        <div className="max-h-64 space-y-1 overflow-y-auto">
+          {unplaced.map((pid: string) => {
+            const p = (d.all_program_projects || []).find((x: any) => x.id === pid);
+            return (
+              <div key={pid} draggable onDragStart={e => e.dataTransfer.setData('text/plain', 'PROJ:' + pid)}
+                className="flex cursor-grab items-center gap-1 rounded-lg border border-white/70 bg-white/60 py-1 pl-2 pr-0.5 text-[11px] font-semibold text-slate-700">
+                <span className="flex-1 truncate">{pid} · {p?.name}</span>
+                <RowActionMenu actions={[
+                  { label: 'Add to Wave…', onClick: () => setAssignFor(pid) },
+                  { label: 'Place on Lane…', onClick: () => { setPlaceFor(pid); setPlaceTrack((d.tracks || [])[0]?.id || ''); } },
+                ]} />
+              </div>
+            );
+          })}
+          {unplaced.length === 0 && <div className="text-[10px] text-slate-400">All projects placed</div>}
+        </div>
+      </div>
+    </div>
+  );
   return (
     <div className="space-y-3">
       <div className="flex flex-wrap items-center gap-2">
-        <div><h2 className="text-lg font-bold text-navy">Program Roadmap</h2><div className="text-[11px] text-slate-500">{d.programs.find((p: any) => p.id === d.program_id)?.name || ''} · 2025–2029</div></div>
-        <span className="flex-1" />
-        <select value={programId} onChange={e => setProgramId(e.target.value)} className={cn(inputCls, 'w-auto py-1.5 text-xs')}>{d.programs.map((p: any) => <option key={p.id} value={p.id}>{p.name}</option>)}</select>
-        {d.settings && <>
-          <select value={d.settings.start_year} onChange={async e => { await api('/roadmap/settings', 'POST', { program_id: d.program_id, start_year: +e.target.value, length_years: d.settings.length_years, snap_unit: d.settings.snap_unit }); load(); }} className={cn(inputCls, 'w-auto py-1.5 text-xs')}>{Array.from({ length: 16 }, (_, i) => 2020 + i).map(y => <option key={y}>{y}</option>)}</select>
-          <select value={d.settings.length_years} onChange={async e => { await api('/roadmap/settings', 'POST', { program_id: d.program_id, start_year: d.settings.start_year, length_years: +e.target.value, snap_unit: d.settings.snap_unit }); load(); }} className={cn(inputCls, 'w-auto py-1.5 text-xs')}>{[2, 3, 4, 5, 6, 8, 10].map(n => <option key={n} value={n}>{n} yrs</option>)}</select>
-        </>}
-        <button onClick={() => { setLinkMode(!linkMode); setLinkSrc(null); }} className={cn('btn-glass flex items-center gap-1 px-3 py-1.5 text-xs font-bold', linkMode && '!bg-blue-500/20 !text-[#2563EB]')} title="Link Dependency: click source then target"><Link2 size={13} /> {linkMode ? 'Click Source → Target' : 'Link'}</button>
-        <div className="flex rounded-full border border-white/60 bg-white/40 p-0.5 text-[11px] font-semibold">
-          <button onClick={() => setViewMode('consolidated')} className={cn('rounded-full px-3 py-1.5', viewMode === 'consolidated' && 'bg-navy text-white')}>Waves & Projects</button>
-          <button onClick={() => setViewMode('projects')} className={cn('rounded-full px-3 py-1.5', viewMode === 'projects' && 'bg-navy text-white')}>Individual Projects</button>
+        <div>
+          <h2 className="text-lg font-bold text-navy">Program Roadmap</h2>
+          <div className="text-[11px] text-slate-500">{progName} · {startYear}–{endYear}</div>
         </div>
-        <button onClick={() => setPrepop(true)} className="btn-glass flex items-center gap-1 px-3 py-1.5 text-xs font-bold"><Sparkles size={13} /> Auto-Populate</button>
-        <RowActionMenu actions={[
-          { label: 'Copy Slide to PPT', onClick: async () => { const h = await copyRoadmapSlide(d); toast.push('success', h === 'clipboard' ? 'Roadmap copied — Ctrl+V in PowerPoint' : 'PNG downloaded'); } },
+        <span className="flex-1" />
+        <select value={programId} onChange={e => setProgramId(e.target.value)} className={cn(inputCls, 'w-auto max-w-[180px] py-1.5 text-xs')}>{d.programs.map((p: any) => <option key={p.id} value={p.id}>{p.name}</option>)}</select>
+        <button onClick={openSettings} className="btn-glass px-3 py-1.5 text-xs font-bold" title="Configure roadmap years & length">{startYear}–{endYear} ({lengthYears} yrs)</button>
+        <button onClick={() => setPaletteOpen(v => !v)} className={cn('btn-glass flex items-center gap-1 px-3 py-1.5 text-xs font-bold', paletteOpen && '!bg-blue-500/20 !text-[#2563EB]')} title="Shapes & unplaced projects">
+          <Shapes size={13} /> Palette ({unplaced.length})
+        </button>
+        <ActionMenu actions={[
+          { label: '+ Add Wave Group', icon: Waves, onClick: () => openAdd('wave') },
+          { label: '+ Add Milestone', icon: Milestone, onClick: () => openAdd('milestone') },
+          { label: '+ Add Go-Live', icon: Flag, onClick: () => openAdd('go_live') },
+          { label: 'Link Dependency Mode', icon: Link2, active: linkMode, onClick: () => { setLinkMode(v => !v); setLinkSrc(null); } },
+          { label: 'Configure Years & Length', icon: Settings2, divider: true, onClick: openSettings },
+          { label: 'Manage Tracks / Swimlanes', icon: ListOrdered, onClick: () => setTracksOpen(true) },
+          { label: 'Auto-Populate from Projects', icon: Sparkles, onClick: () => setPrepop(true) },
+          { label: 'Copy Slide to PPT', divider: true, onClick: async () => { const h = await copyRoadmapSlide(d); toast.push('success', h === 'clipboard' ? 'Roadmap copied — Ctrl+V in PowerPoint' : 'PNG downloaded'); } },
           { label: 'Download Roadmap PNG (2×)', onClick: () => copyRoadmapSlide(d, 'download').then(() => toast.push('success', 'PNG downloaded')) },
         ]} />
-        <button onClick={() => setWaveModal(true)} className="btn-glass-primary flex items-center gap-1 px-3 py-1.5 text-xs font-bold"><Plus size={13} /> Consolidate Wave</button>
       </div>
-      <div className="grid gap-3 lg:grid-cols-[228px_1fr]">
-        <Card className="p-3 h-fit">
-          <div className="mb-1 text-[10px] font-bold uppercase text-slate-400">Unplaced Projects</div>
-          <div className="max-h-64 space-y-1 overflow-y-auto">
-            {(d.unplaced_projects || []).map((pid: string) => {
-              const p = (d.all_program_projects || []).find((x: any) => x.id === pid);
-              return <div key={pid} draggable onDragStart={e => e.dataTransfer.setData('text/plain', 'PROJ:' + pid)} className="cursor-grab rounded-lg border border-white/70 bg-white/60 px-2 py-1.5 text-[11px] font-semibold text-slate-700">{pid} · {p?.name}</div>;
-            })}
-            {(d.unplaced_projects || []).length === 0 && <div className="text-[10px] text-slate-400">All projects placed</div>}
-          </div>
-        </Card>
-        <Card className="overflow-x-auto p-0">
+      {linkMode && (
+        <div className="glass-panel flex items-center gap-2 rounded-xl px-3 py-1.5 text-[11px] font-semibold text-[#2563EB]">
+          <Link2 size={13} />
+          {linkSrc ? `Linking from “${(d.items || []).find((i: any) => i.id === linkSrc)?.title}” — tap target item (Esc to cancel)` : 'Tap a source item, then a target item (Esc to cancel)'}
+          <button onClick={() => { setLinkMode(false); setLinkSrc(null); }} className="ml-auto rounded-full p-0.5 hover:bg-white/70"><X size={12} /></button>
+        </div>
+      )}
+      <div className="flex items-start gap-3">
+        {paletteOpen && <Card className="hidden w-[228px] shrink-0 p-3 xl:block">{palette}</Card>}
+        <Card className="min-w-0 flex-1 overflow-x-auto p-0">
         <div className="relative" style={{ minWidth: left + years.length * yearW + 40 }}>
           {years.map((y, i) => <div key={y} className="absolute top-0 h-9 text-center text-xs font-bold text-white" style={{ left: left + i * yearW, width: yearW, background: '#0B2249' }}>{y}</div>)}
           {d.releases.map((r: any) => <div key={r.id} className="absolute top-9 bottom-8 border-l border-dashed border-slate-400" style={{ left: x(r.release_date) }}><span className="absolute top-0 left-1 text-[10px] font-bold text-slate-500">{r.code}</span></div>)}
@@ -93,7 +148,7 @@ export default function ProgramRoadmapView() {
                 return (
                   <div key={it.id} className="absolute z-10" style={{ left: bx, top: by }}
                     draggable onDragStart={e => e.dataTransfer.setData('text/plain', 'ITEM:' + it.id)}
-                    onClick={() => linkMode ? (linkSrc ? (api('/roadmap/dependencies/save', 'POST', { program_id: d.program_id, source_item_id: linkSrc, target_item_id: it.id, dependency_type: 'FS' }).then(() => { setLinkSrc(null); setLinkMode(false); load(); toast.push('success', 'Dependency linked ✓'); })) : setLinkSrc(it.id)) : setInsp(it)}>
+                    onClick={() => linkMode ? (linkSrc ? (linkSrc === it.id ? setLinkSrc(null) : (api('/roadmap/dependencies/save', 'POST', { program_id: d.program_id, source_item_id: linkSrc, target_item_id: it.id, dependency_type: 'FS' }).then(() => { setLinkSrc(null); setLinkMode(false); load(); toast.push('success', 'Dependency linked ✓'); }))) : setLinkSrc(it.id)) : setInsp(it)}>
                     {it.item_type === 'wave' ? (
                       <div className="rounded-xl border-2 border-dashed border-[#2563EB]/70 bg-blue-500/10 p-1.5" style={{ width: bw }}>
                         <div className="mb-1 rounded-md bg-navy px-2 py-0.5 text-[10px] font-bold text-white">{it.title}</div>
@@ -132,27 +187,90 @@ export default function ProgramRoadmapView() {
         </div>
       </Card>
       </div>
+      {paletteOpen && (
+        <div className="fixed inset-0 z-[90] xl:hidden">
+          <div className="absolute inset-0 bg-navy/40 backdrop-blur-sm" onClick={() => setPaletteOpen(false)} />
+          <div className="glass-panel absolute bottom-0 left-0 top-0 w-[264px] overflow-y-auto p-3 shadow-2xl">
+            <div className="mb-2 flex items-center justify-between">
+              <span className="text-xs font-bold text-navy">Palette</span>
+              <button onClick={() => setPaletteOpen(false)} aria-label="Close palette" className="flex h-6 w-6 items-center justify-center rounded-full text-slate-500 hover:bg-white/80"><X size={13} /></button>
+            </div>
+            {palette}
+          </div>
+        </div>
+      )}
       {insp && (
         <Modal title={`${insp.item_type}: ${insp.title}`} onClose={() => setInsp(null)} footer={<button onClick={() => setInsp(null)} className="rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-semibold text-slate-600">Close</button>}>
           <div className="space-y-1 text-xs"><div><b>Track:</b> {d.tracks.find((t: any) => t.id === insp.track_id)?.name}</div><div><b>Dates:</b> {insp.start_date} → {insp.end_date}</div>{insp.project_id && <button onClick={() => { setInsp(null); dispatch({ type: 'openProject', projectId: insp.project_id }); }} className="btn-glass-primary px-3 py-1.5 text-xs font-bold">Open Project Dashboard →</button>}</div>
         </Modal>
       )}
-      <div className="flex flex-wrap gap-3 text-[10px] text-slate-500"><span>◆ coral = Go-Live</span><span>◆ navy = Template Complete</span><span>┆ dotted red = Today</span><span>L01_2026… = releases</span></div>
-      {waveModal && (
-        <Modal wide title="Consolidate Wave" onClose={() => setWaveModal(false)} footer={<><button onClick={() => setWaveModal(false)} className="rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-semibold text-slate-600">Cancel</button><button onClick={saveWave} disabled={!wave.name || !wave.track_id || wave.project_ids.length < 1} className="rounded-lg bg-navy px-3 py-1.5 text-xs font-semibold text-white disabled:opacity-40">Save Wave</button></>}>
-          <FormField label="Wave Name *"><input autoFocus value={wave.name} onChange={e => setWave({ ...wave, name: e.target.value })} className={inputCls + ' w-full py-1.5 text-xs'} /></FormField>
+      <div className="flex flex-wrap gap-3 text-[10px] text-slate-500"><span>◆ coral = Go-Live</span><span>◆ navy = Milestone</span><span>┆ dotted red = Today</span><span>L01_2026… = releases</span><span>blue arrow = dependency (red dashed = conflict)</span></div>
+      {settingsOpen && settingsForm && (
+        <Modal title="Roadmap Years & Length" onClose={() => setSettingsOpen(false)} footer={<>
+          <button onClick={() => setSettingsOpen(false)} className="rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-semibold text-slate-600">Cancel</button>
+          <button onClick={async () => { await api('/roadmap/settings', 'POST', { program_id: d.program_id, start_year: +settingsForm.start_year, length_years: +settingsForm.length_years, snap_unit: settingsForm.snap_unit }); setSettingsOpen(false); toast.push('success', 'Roadmap years saved ✓'); load(); }} className="rounded-lg bg-navy px-3 py-1.5 text-xs font-semibold text-white">Save</button>
+        </>}>
           <div className="grid grid-cols-2 gap-2">
-            <FormField label="Track *"><select value={wave.track_id} onChange={e => setWave({ ...wave, track_id: e.target.value })} className={inputCls + ' w-full py-1.5 text-xs'}><option value="">—</option>{d.tracks.map((t: any) => <option key={t.id} value={t.id}>{t.name}</option>)}</select></FormField>
-            <FormField label="Release"><select value={wave.release_id} onChange={e => setWave({ ...wave, release_id: e.target.value })} className={inputCls + ' w-full py-1.5 text-xs'}><option value="">—</option>{d.releases.map((r: any) => <option key={r.id} value={r.id}>{r.code} · {r.release_date}</option>)}</select></FormField>
-            <FormField label="Milestone"><select value={wave.milestone_type} onChange={e => setWave({ ...wave, milestone_type: e.target.value })} className={inputCls + ' w-full py-1.5 text-xs'}><option value="go_live">Go-Live (coral ◆)</option><option value="template_complete">Template Complete (navy ◆)</option><option value="none">None</option></select></FormField>
+            <FormField label="Start year"><select value={settingsForm.start_year} onChange={e => setSettingsForm({ ...settingsForm, start_year: +e.target.value })} className={inputCls + ' w-full py-1.5 text-xs'}>{Array.from({ length: 16 }, (_, i) => 2020 + i).map(y => <option key={y} value={y}>{y}</option>)}</select></FormField>
+            <FormField label="Length"><select value={settingsForm.length_years} onChange={e => setSettingsForm({ ...settingsForm, length_years: +e.target.value })} className={inputCls + ' w-full py-1.5 text-xs'}>{[2, 3, 4, 5, 6, 8, 10].map(n => <option key={n} value={n}>{n} yrs</option>)}</select></FormField>
           </div>
-          <FormField label="Projects to consolidate">
-            <div className="max-h-40 space-y-1 overflow-y-auto rounded-lg border border-slate-200 p-2">
-              {(d.bars || []).filter((b: any) => b.kind === 'project').map((b: any) => (
-                <label key={b.project_id} className="flex items-center gap-2 text-[11px]"><input type="checkbox" checked={wave.project_ids.includes(b.project_id)} onChange={e => setWave({ ...wave, project_ids: e.target.checked ? [...wave.project_ids, b.project_id] : wave.project_ids.filter((x: string) => x !== b.project_id) })} /> {b.project_id} · {b.title} <span className="text-slate-400">{b.start_date} → {b.end_date}</span></label>
-              ))}
-            </div>
-          </FormField>
+          <div className="mt-1 text-[11px] text-slate-500">Timeline: {settingsForm.start_year}–{+settingsForm.start_year + +settingsForm.length_years - 1}</div>
+        </Modal>
+      )}
+      {tracksOpen && (
+        <Modal title="Manage Tracks / Swimlanes" onClose={() => { setTracksOpen(false); setTrackDel(null); }} footer={<button onClick={() => { setTracksOpen(false); setTrackDel(null); }} className="rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-semibold text-slate-600">Done</button>}>
+          <div className="space-y-1.5">
+            {(d.tracks || []).map((t: any) => (
+              <div key={t.id} className="flex items-center gap-2 rounded-lg border border-white/70 bg-white/60 px-2 py-1.5">
+                <span className="h-3 w-3 rounded-full" style={{ background: t.color }} />
+                <span className="flex-1 text-xs font-bold text-slate-700">{t.name}</span>
+                <RowActionMenu actions={[{ label: 'Delete Track', destructive: true, onClick: () => setTrackDel(t) }]} />
+              </div>
+            ))}
+          </div>
+          <div className="mt-2 flex gap-2">
+            <input value={newTrack} onChange={e => setNewTrack(e.target.value)} placeholder="New swimlane name…" className={inputCls + ' flex-1 py-1.5 text-xs'} />
+            <button onClick={async () => { if (!newTrack.trim()) return; await api('/roadmap/tracks/save', 'POST', { program_id: d.program_id, name: newTrack.trim(), position: (d.tracks || []).length }); setNewTrack(''); toast.push('success', 'Track added ✓'); load(); }} className="btn-glass-primary px-3 py-1.5 text-xs font-bold">+ Add</button>
+          </div>
+          {trackDel && (
+            <ConfirmDialog title={`Delete swimlane “${trackDel.name}”?`} message="Items on this lane are not deleted." destructive confirmLabel="Delete"
+              onCancel={() => setTrackDel(null)}
+              onConfirm={async () => { await api('/roadmap/tracks/delete', 'POST', { id: trackDel.id }); setTrackDel(null); toast.push('success', 'Track deleted ✓'); load(); }} />
+          )}
+        </Modal>
+      )}
+      {addType && (
+        <Modal title={addType === 'wave' ? 'Add Wave Group' : addType === 'milestone' ? 'Add Milestone' : 'Add Go-Live'} onClose={() => setAddType(null)} footer={<>
+          <button onClick={() => setAddType(null)} className="rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-semibold text-slate-600">Cancel</button>
+          <button onClick={saveNewItem} disabled={!newItem.title || !newItem.track_id || !newItem.start_date || (addType === 'wave' && !newItem.end_date)} className="rounded-lg bg-navy px-3 py-1.5 text-xs font-semibold text-white disabled:opacity-40">Add to Roadmap</button>
+        </>}>
+          <FormField label="Title *"><input autoFocus value={newItem.title} onChange={e => setNewItem({ ...newItem, title: e.target.value })} className={inputCls + ' w-full py-1.5 text-xs'} /></FormField>
+          <div className="grid grid-cols-2 gap-2">
+            <FormField label="Swimlane *"><select value={newItem.track_id} onChange={e => setNewItem({ ...newItem, track_id: e.target.value })} className={inputCls + ' w-full py-1.5 text-xs'}><option value="">—</option>{d.tracks.map((t: any) => <option key={t.id} value={t.id}>{t.name}</option>)}</select></FormField>
+            <FormField label={addType === 'wave' ? 'Start date *' : 'Date *'}><input type="date" value={newItem.start_date} onChange={e => setNewItem({ ...newItem, start_date: e.target.value, end_date: addType === 'wave' ? newItem.end_date : e.target.value })} className={inputCls + ' w-full py-1.5 text-xs'} /></FormField>
+            {addType === 'wave' && <FormField label="End date *"><input type="date" value={newItem.end_date} onChange={e => setNewItem({ ...newItem, end_date: e.target.value })} className={inputCls + ' w-full py-1.5 text-xs'} /></FormField>}
+          </div>
+        </Modal>
+      )}
+      {assignFor && (
+        <Modal title={`Add ${assignFor} to Wave…`} onClose={() => setAssignFor(null)} footer={<button onClick={() => setAssignFor(null)} className="rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-semibold text-slate-600">Cancel</button>}>
+          <div className="space-y-1.5">
+            {(d.items || []).filter((i: any) => i.item_type === 'wave').map((w: any) => (
+              <button key={w.id} onClick={async () => { await api('/roadmap/waves/assign-project', 'POST', { wave_item_id: w.id, project_id: assignFor, program_id: d.program_id }); setAssignFor(null); toast.push('success', `${assignFor} added to “${w.title}” ✓`); load(); }}
+                className="block w-full rounded-lg border border-white/70 bg-white/60 px-3 py-2 text-left text-xs font-bold text-slate-700 hover:bg-white/90 hover:text-[#2563EB]">
+                {w.title} <span className="text-slate-400">· {(w.projects || []).length} projects</span>
+              </button>
+            ))}
+            {!(d.items || []).some((i: any) => i.item_type === 'wave') && <div className="text-xs text-slate-400">No wave groups yet — add one from the ⋮ menu.</div>}
+          </div>
+        </Modal>
+      )}
+      {placeFor && (
+        <Modal title={`Place ${placeFor} on Lane…`} onClose={() => setPlaceFor(null)} footer={<>
+          <button onClick={() => setPlaceFor(null)} className="rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-semibold text-slate-600">Cancel</button>
+          <button onClick={async () => { await api('/roadmap/items/save', 'POST', { program_id: d.program_id, track_id: placeTrack, item_type: 'project', title: placeFor, project_id: placeFor, start_date: d.today, end_date: d.today }); setPlaceFor(null); toast.push('success', `${placeFor} placed on roadmap ✓`); load(); }} disabled={!placeTrack} className="rounded-lg bg-navy px-3 py-1.5 text-xs font-semibold text-white disabled:opacity-40">Place as Individual Project</button>
+        </>}>
+          <FormField label="Swimlane *"><select value={placeTrack} onChange={e => setPlaceTrack(e.target.value)} className={inputCls + ' w-full py-1.5 text-xs'}><option value="">—</option>{d.tracks.map((t: any) => <option key={t.id} value={t.id}>{t.name}</option>)}</select></FormField>
         </Modal>
       )}
       {waveDel && (
