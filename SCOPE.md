@@ -1,6 +1,6 @@
 # The Hub — complete scope document
 
-For any new chat: read `PROJECT_CONTEXT.md`, `CHAT_MEMORY.md`, `VIBES_TIMEREPORTING.md`, and this file. Repo `hormar0/thehub`, PR #1, branch `vibe/milestone-hub-c4557a`. One app: Python backend `app/` on port **8080** + React UI `ui/` (served from `ui/dist` when built). Current version **v34.3** (tags v0.1…v34.3). Tablet update: `update`.
+For any new chat: read `PROJECT_CONTEXT.md`, `CHAT_MEMORY.md`, `VIBES_TIMEREPORTING.md`, and this file. Repo `hormar0/thehub`, PR #1, branch `vibe/milestone-hub-c4557a`. One app: Python backend `app/` on port **8080** + React UI `ui/` (served from `ui/dist` when built). Current version **v34.4** (tags v0.1…v34.4). Tablet update: `update`.
 
 ## Architecture
 - `app/server.py` — stdlib HTTP server + JSON API + static serving (serves `ui/dist` if built, else `app/static/index.html` with no-store). Migrations run on every start.
@@ -10,7 +10,7 @@ For any new chat: read `PROJECT_CONTEXT.md`, `CHAT_MEMORY.md`, `VIBES_TIMEREPORT
 - `update.sh` / `install.sh` / `install-pack.sh` — tablet pull/restart, version print (`git describe --tags`), kills stale vite, installs `~/bin/update`.
 
 ## Functions / modules
-1. **Dashboard (home)**: program KPIs (readiness %, open risks, RAID, conditions, decisions, blocked), vertical RAG light, projects swimlane table (description, completion bar, RAG/time/quality/cost/trend, dates, PM), Ask-The-Hub chat (Mistral-grounded, local fallback).
+1. **Dashboard (home)**: program KPIs (readiness %, open risks, RAID, conditions, decisions, blocked), vertical RAG light, projects swimlane table (description, completion bar, RAG/time/quality/cost/trend, dates, PM), Ask-The-Hub chat (Mistral AI with authenticated live SQLite context).
 2. **Program roadmap**: phase bands (5 program phases, draggable) + month-ruler timeline, one swimlane per project with 7 SAP Activate phase bars each (Discover…Closed; colors: done dark blue, current gradient, future light, Closed grey; draggable/resizable), gates row, project name click → detail.
 3. **Projects tab + detail/charter page**: swimlane table; detail has scope/description/PM (user dropdown)/time/quality/cost/trend editors with Save, Teams link, Visio-style org chart (PM top, staff sides, streams bottom, elbow SVG lines, touch-drag saved positions), deliverables, WBS, hours.
 4. **Gates**: gate decisions with evidence contracts + conditions, MRF-computed readiness (verified/stale/unmeasured → score/band/outcome), gate reports (`/report/<id>`), briefing pack.

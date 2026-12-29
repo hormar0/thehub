@@ -6,6 +6,7 @@ import hmac
 import io
 import ipaddress
 import json
+import math
 import uuid
 import os
 import re
@@ -688,6 +689,8 @@ def init_db():
         if c not in [r[1] for r in db.execute(f"PRAGMA table_info({t})")]: db.execute(ddl)
     for t, c, ddl in [("contracts","contract_role","ALTER TABLE contracts ADD COLUMN contract_role TEXT NOT NULL DEFAULT ''"),("contracts","billing_email","ALTER TABLE contracts ADD COLUMN billing_email TEXT NOT NULL DEFAULT ''"),("time_reports","invoiced_at","ALTER TABLE time_reports ADD COLUMN invoiced_at TEXT"),("time_reports","paid_at","ALTER TABLE time_reports ADD COLUMN paid_at TEXT"),("time_reports","invoice_basis_ref","ALTER TABLE time_reports ADD COLUMN invoice_basis_ref TEXT"),("time_reports","invoice_basis_sent_at","ALTER TABLE time_reports ADD COLUMN invoice_basis_sent_at TEXT"),("time_reports","invoice_basis_sent_to","ALTER TABLE time_reports ADD COLUMN invoice_basis_sent_to TEXT")]:
         if c not in [r[1] for r in db.execute(f"PRAGMA table_info({t})")]: db.execute(ddl)
+    for c, ddl in [("weekly_hours","ALTER TABLE contracts ADD COLUMN weekly_hours REAL NOT NULL DEFAULT 40"),("budget_manual_override","ALTER TABLE contracts ADD COLUMN budget_manual_override INTEGER NOT NULL DEFAULT 0")]:
+        if c not in [r[1] for r in db.execute("PRAGMA table_info(contracts)")]: db.execute(ddl)
     for c, ddl in [("user_type","ALTER TABLE users ADD COLUMN user_type TEXT NOT NULL DEFAULT 'consultant'"),("can_time_report","ALTER TABLE users ADD COLUMN can_time_report INTEGER NOT NULL DEFAULT 1"),("can_approve_time","ALTER TABLE users ADD COLUMN can_approve_time INTEGER NOT NULL DEFAULT 0"),("can_expenses","ALTER TABLE users ADD COLUMN can_expenses INTEGER NOT NULL DEFAULT 1"),("can_manage_contracts","ALTER TABLE users ADD COLUMN can_manage_contracts INTEGER NOT NULL DEFAULT 0"),("can_manage_customers","ALTER TABLE users ADD COLUMN can_manage_customers INTEGER NOT NULL DEFAULT 0"),("can_edit_work","ALTER TABLE users ADD COLUMN can_edit_work INTEGER NOT NULL DEFAULT 1")]:
         if c not in [r[1] for r in db.execute("PRAGMA table_info(users)")]: db.execute(ddl)
     db.execute("UPDATE users SET user_type='admin', can_time_report=1, can_approve_time=1, can_expenses=1, can_manage_contracts=1, can_manage_customers=1, can_edit_work=1 WHERE role='admin'")
@@ -907,7 +910,7 @@ def mrf_compute(db, gate_id, stale_days=7):
 
 
 import urllib.request as _urlreq
-UA = {"User-Agent": "TheHub/34.2 (MilestoneHub; contact@thehub.local)"}
+UA = {"User-Agent": "TheHub/34.4 (MilestoneHub; contact@thehub.local)"}
 def _fetch_json(url, timeout=6):
     try:
         req = _urlreq.Request(url, headers=UA)
@@ -1811,10 +1814,22 @@ def _http_json(method, url, token, payload):
 
 
 
-def build_chat_context(db, me, program_id=""):
-    today_date = date.today()
+def resolve_chat_program(db, requested_program_id=""):
+    requested = str(requested_program_id or "").strip()
+    if requested:
+        program = db.execute("SELECT id,name,code,status FROM programs WHERE id=? AND status='active'", (requested,)).fetchone()
+    else:
+        program = db.execute("SELECT id,name,code,status FROM programs WHERE status='active' ORDER BY CASE id WHEN 'PRG-01' THEN 0 ELSE 1 END,name LIMIT 1").fetchone()
+    if not program:
+        raise ValueError("Active program not found")
+    return program
+
+
+def build_chat_context(db, me, program_id="", today=None):
+    today_date = date.fromisoformat(today) if today else date.today()
     today = today_date.isoformat()
     program_id = str(program_id or "").strip()
+    program = db.execute("SELECT id,name,code,status FROM programs WHERE id=?", (program_id,)).fetchone() if program_id else None
     username = (me["username"] or "").lower()
     display_name = (me["name"] or "").lower()
     owner_names = {username, display_name}
@@ -1826,8 +1841,9 @@ def build_chat_context(db, me, program_id=""):
         project_args = [program_id, program_id]
     projects = rows(db.execute(project_sql + " ORDER BY p.start_date, p.id", project_args))
     project_ids = [p["id"] for p in projects]
+    active_projects = [p for p in projects if p["status"] == "active"]
 
-    deliverable_fields = "id, title, state, due_date, gate_id, project_id, priority, evidence_ref, owner, responsible_user"
+    deliverable_fields = "id, title, state, due_date, gate_id, project_id, priority, evidence_ref, owner, responsible_user, dtype"
     if program_id:
         deliverables = rows(db.execute(
             f"SELECT {deliverable_fields} FROM deliverables WHERE project_id IN (%s) ORDER BY due_date, id" % ",".join("?" * len(project_ids)),
@@ -1835,6 +1851,7 @@ def build_chat_context(db, me, program_id=""):
     else:
         deliverables = rows(db.execute(f"SELECT {deliverable_fields} FROM deliverables ORDER BY due_date, id"))
     my_deliverables = [d for d in deliverables if (d.get("responsible_user") or "").lower() == username or (d.get("owner") or "").lower() in owner_names]
+    assigned_deliverables = [d for d in deliverables if (d.get("responsible_user") or "").lower() == username or (d.get("owner") or "").lower() == display_name]
 
     done_states = {"completed", "accepted", "approved", "verified"}
     by_state = {}
@@ -1865,6 +1882,10 @@ def build_chat_context(db, me, program_id=""):
         gate_ids = {d["gate_id"] for d in deliverables if d.get("gate_id")}
         gate_ids.update(r["gate_id"] for r in roadmap_rows if r.get("gate_id"))
         gate_rows = [g for g in gate_rows if g["id"] in gate_ids]
+
+    upcoming_gate_rows = [g for g in gate_rows if g["scheduled_date"] >= today and g["status"] in ("upcoming", "in_progress")]
+    upcoming_roadmap_rows = [item for item in roadmap_rows if (item.get("start_date") or "") >= today]
+    upcoming_deliverable_milestones = [d for d in deliverables if d.get("dtype") == "milestone" and (d.get("due_date") or "") >= today]
 
     mrf_scores = {}
     for gate in gate_rows:
@@ -1951,16 +1972,22 @@ def build_chat_context(db, me, program_id=""):
     attention.extend(f"{d['id']} escalated: {d['title']}" for d in open_decisions if d["status"] == "escalated")
 
     return {
-        "user": {"username": me["username"], "name": me["name"], "role": me["role"]},
+        "user": {"username": me["username"], "name": me["name"], "role": me["role"], "user_type": me["user_type"] if "user_type" in me.keys() else ""},
+        "program": dict(program) if program else None,
         "program_id": program_id or None,
         "today": today,
         "next_milestone": next_milestone,
         "upcoming_milestones": upcoming,
+        "upcoming_gates": [{"id": g["id"], "name": g["name"], "scheduled_date": g["scheduled_date"], "status": g["status"]} for g in upcoming_gate_rows],
+        "upcoming_roadmap_milestones": upcoming_roadmap_rows,
+        "upcoming_deliverable_milestones": upcoming_deliverable_milestones,
         "my_deliverables": my_deliverables,
+        "assigned_deliverables": assigned_deliverables,
         "deliverables_summary": deliverables_summary,
         "my_risks": my_risks,
         "open_raid": open_raid,
         "open_decisions": open_decisions,
+        "active_projects": active_projects,
         "projects": projects,
         "program_phases": rows(db.execute("SELECT id, name, start_date, end_date, position FROM program_phases ORDER BY position")),
         "program_light": program_light["light"] if program_light else "green",
@@ -1972,86 +1999,30 @@ def build_chat_context(db, me, program_id=""):
     }
 
 
-def _chat_timing(item):
-    days = item.get("days_remaining")
-    if days is None:
-        return "timing unavailable"
-    if days > 0:
-        return f"in {days} days"
-    if days == 0:
-        return "today"
-    return f"{-days} days overdue"
-
-
-def _chat_milestone_line(item):
-    mrf = f"; MRF {item['mrf_score']}/100" if item.get("mrf_score") is not None else ""
-    return f"- **{item['id']}** — {item['title']}: **{item['date']}** ({item['status']}; {_chat_timing(item)}{mrf})"
-
-
-def local_chat_answer(ctx, msg):
-    m = msg.lower()
-    if "my" in m and "deliverable" in m:
-        items = ctx["my_deliverables"]
-        if not items:
-            return f"No deliverables are assigned to {ctx['user']['name']} ({ctx['user']['username']}) in this scope."
-        lines = [f"You have {len(items)} deliverable{'s' if len(items) != 1 else ''}:"]
-        lines.extend(f"- **{d['id']}** — {d['title']}; status: {d['state']}; due: {d['due_date'] or 'not set'}; gate: {d['gate_id'] or 'not set'}; project: {d.get('project_id') or 'not set'}; priority: {d.get('priority') or 'not set'}." for d in items)
-        return "\n".join(lines)
-    if ("milestone" in m or "gate" in m) and any(word in m for word in ("next", "when", "upcoming", "schedule")):
-        upcoming = ctx["upcoming_milestones"]
-        next_item = ctx["next_milestone"]
-        if not next_item:
-            return "No upcoming or in-progress milestones or gates were found in this scope."
-        lines = [f"Next milestone/gate: **{next_item['id']}** — {next_item['title']}.", _chat_milestone_line(next_item)]
-        future_item = next((item for item in upcoming if item.get("days_remaining") is not None and item["days_remaining"] >= 0 and item["id"] != next_item["id"]), None)
-        if next_item.get("days_remaining") is not None and next_item["days_remaining"] < 0 and future_item:
-            lines.append("Next future-dated item:")
-            lines.append(_chat_milestone_line(future_item))
-        lines.append("Upcoming milestones/gates:")
-        lines.extend(_chat_milestone_line(item) for item in upcoming if item["id"] != next_item["id"])
-        return "\n".join(lines)
-    if "my" in m and ("risk" in m or "raid" in m):
-        items = ctx["my_risks"]
-        if not items:
-            return "No RAID items are assigned to you in this scope."
-        return "Your RAID items:\n" + "\n".join(f"- **{r['id']}** — {r['title']}; type: {r['type']}; severity: {r['severity']}; status: {r['status']}; owner: {r['owner']}." for r in items)
-    if "risk" in m or "raid" in m or "attention" in m:
-        items = ctx["open_raid"]
-        if not items:
-            return "No open RAID items need attention in this scope."
-        rank = {"critical": 0, "very_high": 1, "high": 2, "medium": 3, "low": 4}
-        items = sorted(items, key=lambda r: (rank.get(r["severity"], 9), r["raised_date"] or "", r["id"]))
-        return f"{len(items)} open RAID items, ordered by severity:\n" + "\n".join(f"- **{r['id']}** — {r['title']}; severity: {r['severity']}; status: {r['status']}; owner: {r['owner']}." for r in items)
-    if "decision" in m:
-        items = ctx["open_decisions"]
-        if not items:
-            return "No open or escalated decisions were found in this scope."
-        return f"{len(items)} open decisions:\n" + "\n".join(f"- **{d['id']}** — {d['title']}; status: {d['status']}; owner: {d['owner']}; needed by: {d['needed_by'] or 'not set'}." for d in items)
-    if "project" in m and not any(word in m for word in ("status", "summar")):
-        items = ctx["projects"]
-        if not items:
-            return "No projects were found in this scope."
-        return f"{len(items)} projects:\n" + "\n".join(f"- **{p['id']}** — {p['name']}; status: {p['status']}; light: {p['light']}; SAP phase: {p['sap_phase']}; dates: {p['start_date']} to {p['end_date']}." for p in items)
-    if "phase" in m:
-        items = ctx["program_phases"]
-        return "Program phases:\n" + "\n".join(f"- **{p['id']}** — {p['name']}: {p['start_date']} to {p['end_date']}." for p in items) if items else "No program phases were found."
-    if "deliver" in m and "status" not in m and "summar" not in m:
-        summary = ctx["deliverables_summary"]
-        states = ", ".join(f"{state}: {count}" for state, count in sorted(summary["by_state"].items())) or "none"
-        return f"Deliverables: {summary['total']} total; {summary['completed']} completed; {summary['open']} open; {summary['overdue']} overdue; {summary['blocked']} blocked. By state: {states}."
-
-    summary = ctx["deliverables_summary"]
-    next_item = ctx["next_milestone"]
-    next_text = f"**{next_item['id']}** — {next_item['title']} on **{next_item['date']}** ({next_item['status']}; {_chat_timing(next_item)})" if next_item else "No upcoming or in-progress milestone/gate found"
-    high_risks = sum(1 for r in ctx["open_raid"] if r["severity"] in ("critical", "very_high", "high"))
-    lines = [
-        f"Program status as of {ctx['today']}:",
-        f"- Next milestone/gate: {next_text}.",
-        f"- Deliverables: {summary['total']} total, {summary['completed']} completed, {summary['overdue']} overdue, {summary['blocked']} blocked.",
-        f"- RAID: {len(ctx['open_raid'])} open items, including {high_risks} high/critical; decisions: {len(ctx['open_decisions'])} open.",
-        f"- Projects: {len(ctx['projects'])}; program light: {ctx['program_light']}; open gate conditions: {ctx['counts']['open_conditions']}.",
-    ]
-    return "\n".join(lines)
+def format_chat_system_prompt(context):
+    bounded = dict(context)
+    limits = {
+        "upcoming_milestones": 12, "upcoming_gates": 12, "upcoming_roadmap_milestones": 12,
+        "upcoming_deliverable_milestones": 12, "my_deliverables": 30, "assigned_deliverables": 30,
+        "open_raid": 20, "open_decisions": 20, "active_projects": 30, "projects": 30,
+        "gates": 12, "program_phases": 20,
+    }
+    for key, limit in limits.items():
+        if isinstance(bounded.get(key), list):
+            bounded[key] = bounded[key][:limit]
+    if isinstance(bounded.get("mrf_scores"), dict):
+        bounded["mrf_scores"] = dict(list(bounded["mrf_scores"].items())[:12])
+    instructions = (
+        "You are Mistral AI answering as Ask The Hub for an authenticated program user. "
+        "Use only the supplied live SQLite context; never invent facts or IDs and say when data is unavailable. "
+        "Ground answers in real DEL-*, M-*, RAID-*, DEC-*, PRJ-* and roadmap IDs, using clean Markdown. "
+        "For assigned work use assigned_deliverables, matching responsible_user to the signed-in username or owner to the signed-in display name. "
+        "For current project status use active_projects and their light/RAG values. "
+        "For upcoming milestones use upcoming_gates, upcoming_roadmap_milestones, and upcoming_deliverable_milestones, whose dates are today or later and sorted earliest first; do not present overdue items as upcoming. "
+        "Use open_raid and open_decisions for unresolved registers. Never request or reveal API keys, passwords, session tokens, or reset tokens. "
+        "LIVE DATABASE CONTEXT:\n"
+    )
+    return instructions + json.dumps(bounded, ensure_ascii=False, separators=(",", ":"))
 
 
 def _mistral_chat(api_key, base_url, model, system, user, history=None):
@@ -2070,6 +2041,35 @@ def _mistral_chat(api_key, base_url, model, system, user, history=None):
     with urllib.request.urlopen(req, timeout=60) as r:
         res = json.loads(r.read().decode())
     return res["choices"][0]["message"]["content"]
+
+
+def calculate_contract_budget(start_date, end_date, hourly_rate, weekly_hours=40):
+    try:
+        start = date.fromisoformat(str(start_date))
+        end = date.fromisoformat(str(end_date))
+        rate = float(hourly_rate)
+        hours_per_week = float(weekly_hours)
+    except (TypeError, ValueError) as exc:
+        raise ValueError("Valid ISO dates, hourly rate, and weekly hours are required") from exc
+    if end < start:
+        raise ValueError("End date must be on or after start date")
+    if not math.isfinite(rate) or rate < 0:
+        raise ValueError("Hourly rate must be a finite non-negative number")
+    if not math.isfinite(hours_per_week) or hours_per_week <= 0:
+        raise ValueError("Weekly hours must be greater than zero")
+    inclusive_days = (end - start).days + 1
+    weeks = inclusive_days / 7
+    working_hours = weeks * hours_per_week
+    return {
+        "start_date": start.isoformat(),
+        "end_date": end.isoformat(),
+        "inclusive_days": inclusive_days,
+        "weeks": weeks,
+        "weekly_hours": hours_per_week,
+        "working_hours": working_hours,
+        "hourly_rate": rate,
+        "calculated_budget": round(rate * working_hours, 2),
+    }
 
 
 def _gdrive_upload(token, filename, text):
@@ -3199,6 +3199,10 @@ async function go(){const m=document.getElementById('m');m.className='';
             if not db.execute("SELECT id FROM gates WHERE id=?", (gid,)).fetchone():
                 return self._send(404, {"error": "gate not found"})
             return self._send(200, mrf_compute(db, gid))
+        if path == "/api/chat":
+            cfg = db.execute("SELECT api_key,model,enabled FROM mistral_config WHERE id=1").fetchone()
+            configured = bool((cfg and cfg["enabled"] == 1 and (cfg["api_key"] or "").strip()) or (os.environ.get("MISTRAL_API_KEY") or "").strip())
+            return self._send(200, {"configured": configured, "model": (cfg["model"] if cfg else "") or "mistral-large-latest"})
         if path == "/api/mistral":
             me = self._user()
             if not me:
@@ -3659,6 +3663,8 @@ async function go(){const m=document.getElementById('m');m.className='';
             msg = raw_message.strip()
             if not msg:
                 return self._send(400, {"error": "empty message"})
+            if len(msg) > 12000:
+                return self._send(400, {"error": "message is too long"})
             raw_history = body.get("history", [])
             if not isinstance(raw_history, list):
                 return self._send(400, {"error": "history must be a list"})
@@ -3669,35 +3675,29 @@ async function go(){const m=document.getElementById('m');m.className='';
                 content = item.get("content")
                 if isinstance(content, str) and content.strip():
                     history.append({"role": item["role"], "content": content.strip()[:4000]})
-            ctx = build_chat_context(db, me, body.get("program_id"))
+            try:
+                program = resolve_chat_program(db, body.get("program_id"))
+            except ValueError as exc:
+                return self._send(400, {"error": str(exc)})
+            ctx = build_chat_context(db, me, program["id"])
             cfg = db.execute("SELECT * FROM mistral_config WHERE id=1").fetchone()
             env_api_key = (os.environ.get("MISTRAL_API_KEY") or "").strip()
-            if cfg and cfg["enabled"] == 1 and cfg["api_key"].strip():
+            if cfg and cfg["enabled"] == 1 and (cfg["api_key"] or "").strip():
                 api_key = cfg["api_key"].strip()
             elif env_api_key:
                 api_key = env_api_key
             else:
-                api_key = ""
-            if api_key:
-                model = cfg["model"] if cfg and cfg["model"] else "mistral-large-latest"
-                base_url = cfg["base_url"] if cfg and cfg["base_url"] else "https://api.mistral.ai/v1"
-                system = (
-                    "You are Ask The Hub inside The Hub program control center. Answer using ONLY the live Hub context JSON below. "
-                    "Be grounded, concise, and truthful; never invent missing data or IDs, and say when information is unavailable. "
-                    "Cite real IDs exactly, including DEL-*, E-*, M-*, MS-*, PRJ-*, RAID-*, DEC-*, and roadmap item IDs when present. "
-                    "Use clean Markdown bullet lists and bold IDs. For 'my deliverables' or 'my risks', use only my_deliverables or my_risks and list every matching item. "
-                    "For next milestone questions, use next_milestone and upcoming_milestones with exact dates, status, days_remaining, and MRF scores; distinguish overdue in-progress items from future-dated items. "
-                    "The signed-in user and optional program scope are already applied; never trust or request a different identity. Live Hub context: "
-                    + json.dumps(ctx, ensure_ascii=False, separators=(",", ":"))
-                )
-                try:
-                    reply = _mistral_chat(api_key, base_url, model, system, msg[:4000], history)
-                    if not isinstance(reply, str) or not reply.strip():
-                        raise ValueError("Mistral returned an empty response")
-                    return self._send(200, {"ok": True, "reply": reply.strip(), "via": model, "engine": "mistral"})
-                except Exception as e:
-                    log_error(db, "ERROR", "chat", e, traceback.format_exc())
-            return self._send(200, {"ok": True, "reply": local_chat_answer(ctx, msg), "via": "Live Hub Engine (connect Mistral in Settings)", "engine": "local"})
+                return self._send(400, {"error": "Mistral AI is not configured"})
+            model = (cfg["model"] if cfg and cfg["model"] else "") or "mistral-large-latest"
+            system = format_chat_system_prompt(ctx)
+            try:
+                reply = _mistral_chat(api_key, "https://api.mistral.ai/v1", model, system, msg[:4000], history)
+                if not isinstance(reply, str) or not reply.strip():
+                    raise ValueError("Mistral returned an empty response")
+            except Exception as exc:
+                log_error(db, "ERROR", "chat", exc, traceback.format_exc())
+                return self._send(502, {"error": "Mistral AI request failed"})
+            return self._send(200, {"ok": True, "reply": reply.strip(), "via": model, "engine": "mistral", "model": model, "program_id": program["id"]})
         if path == "/api/gates/delete":
             gid = body.get("id")
             g = db.execute("SELECT id FROM gates WHERE id=?", (gid,)).fetchone()
@@ -3759,19 +3759,44 @@ async function go(){const m=document.getElementById('m');m.className='';
         if path == "/api/users/add":
             un = (body.get("username") or "").strip().lower()
             name = (body.get("name") or "").strip()
-            pw = body.get("password") or ""
+            email = (body.get("email") or "").strip()
+            invite = body.get("invite") is True
+            pw = _sec.token_urlsafe(32) if invite else (body.get("password") or "")
             ut = body.get("user_type", "consultant")
-            if not re.match(r"^[a-z0-9][a-z0-9_.-]{2,63}$", un) or not name or len(pw) < 4:
-                return self._send(400, {"error": "Valid username, name, and password (min 4 chars) required"})
+            if not re.match(r"^[a-z0-9][a-z0-9_.-]{2,63}$", un) or not name or (not invite and len(pw) < 4):
+                message = "Valid username and name required" if invite else "Valid username, name, and password (min 4 chars) required"
+                return self._send(400, {"error": message})
             if ut not in USER_TYPE_DEFAULTS:
                 return self._send(400, {"error": "invalid user_type"})
             if db.execute("SELECT username FROM users WHERE username=?", (un,)).fetchone():
                 return self._send(400, {"error": "username taken"})
             d = USER_TYPE_DEFAULTS[ut]
             db.execute("INSERT INTO users (username, name, email, phone, project_id, skills, password, role, user_type, labels, can_time_report, can_approve_time, can_expenses, can_manage_contracts, can_manage_customers, can_edit_work) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-                       (un, name, body.get("email", ""), body.get("phone", ""), body.get("project_id", ""), body.get("skills", ""), hash_pw(pw), "admin" if ut == "admin" else "user", ut, body.get("labels", ""), body.get("can_time_report", d["can_time_report"]), body.get("can_approve_time", d["can_approve_time"]), body.get("can_expenses", d["can_expenses"]), body.get("can_manage_contracts", d["can_manage_contracts"]), body.get("can_manage_customers", d["can_manage_customers"]), body.get("can_edit_work", d["can_edit_work"])))
+                       (un, name, email, body.get("phone", ""), body.get("project_id", ""), body.get("skills", ""), hash_pw(pw), "admin" if ut == "admin" else "user", ut, body.get("labels", ""), body.get("can_time_report", d["can_time_report"]), body.get("can_approve_time", d["can_approve_time"]), body.get("can_expenses", d["can_expenses"]), body.get("can_manage_contracts", d["can_manage_contracts"]), body.get("can_manage_customers", d["can_manage_customers"]), body.get("can_edit_work", d["can_edit_work"])))
             db.commit()
-            return self._send(200, {"ok": True, "username": un})
+            result = {"ok": True, "username": un}
+            if invite:
+                result.update({"invite": True, "reset_email_sent": False})
+                if email:
+                    token = _sec.token_hex(32)
+                    expires = (datetime.now(timezone.utc) + timedelta(hours=1)).isoformat()
+                    db.execute("INSERT INTO password_resets VALUES (?,?,?,?)", (token, un, expires, "0"))
+                    db.commit()
+                    base_url = os.environ.get("HUB_PUBLIC_BASE_URL", "http://127.0.0.1:8080").rstrip("/")
+                    if not base_url.startswith(("https://", "http://")):
+                        raise ValueError("HUB_PUBLIC_BASE_URL must use http or https")
+                    link = f"{base_url}/reset?token={token}"
+                    mail_body = (f"Hello {name},\n\nYour The Hub account is ready. Set your password:\n{link}\n\n"
+                                 "The link is valid for 1 hour. If you did not expect this account, ignore this email.\n\n— The Hub")
+                    try:
+                        via = send_mail(db, email, "The Hub — set your password", mail_body)
+                    except Exception as exc:
+                        log_error(db, "ERROR", "mail", "invite", exc, traceback.format_exc())
+                        result["reset_email_error"] = "Account created, but the reset email could not be sent"
+                    else:
+                        result["reset_email_sent"] = True
+                        result["reset_delivery"] = via
+            return self._send(200, result)
         if path == "/api/users/update":
             me0 = self._user()
             if not me0: return self._send(401, {"error": "Not logged in"})
@@ -3921,35 +3946,107 @@ async function go(){const m=document.getElementById('m');m.className='';
         if path == "/api/logout":
             db.execute("DELETE FROM sessions WHERE token=?", (self.headers.get("X-Auth-Token",""),))
             db.commit(); return self._send(200, {"ok": True})
+        if path == "/api/contracts/calculate":
+            me = self._user()
+            if not me:
+                return self._send(401, {"error": "Not logged in"})
+            if not _perms(me)["can_manage_contracts"] and me["role"] != "admin":
+                return self._send(403, {"error": "Contract management not enabled for your user type"})
+            calculation = calculate_contract_budget(body.get("start_date"), body.get("end_date"), body.get("default_hourly_rate", body.get("hourly_rate")), body.get("weekly_hours", 40))
+            return self._send(200, calculation)
         if path == "/api/contracts":
             me = self._user()
             if not me: return self._send(401, {"error": "Not logged in"})
             if not (me["can_manage_contracts"] if "can_manage_contracts" in me.keys() else 0) and me["role"] != "admin": return self._send(403, {"error": "Contract management not enabled for your user type"})
+            body = dict(body)
             cid = body.get("id") or ("CTR-" + uuid.uuid4().hex[:6].upper())
-            exists = db.execute("SELECT id FROM contracts WHERE id=?", (cid,)).fetchone()
+            existing = db.execute("SELECT * FROM contracts WHERE id=?", (cid,)).fetchone()
+            exists = bool(existing)
+            if body.get("customer_id"):
+                customer = db.execute("SELECT id,name,status FROM customers WHERE id=?", (body["customer_id"],)).fetchone()
+                if not customer or customer["status"] != "active":
+                    return self._send(400, {"error": "Active customer not found"})
+                body["client_name"] = customer["name"]
+            effective = dict(existing) if existing else {}
+            effective.update({key: value for key, value in body.items() if value is not None})
+            for field in ("start_date", "end_date"):
+                if effective.get(field):
+                    try:
+                        date.fromisoformat(str(effective[field]))
+                    except ValueError:
+                        return self._send(400, {"error": f"{field} must be a valid ISO date"})
+            weekly_value = effective.get("weekly_hours")
+            if weekly_value in (None, ""):
+                weekly_hours = 40.0
+            else:
+                try:
+                    weekly_hours = float(weekly_value)
+                except (TypeError, ValueError):
+                    return self._send(400, {"error": "weekly_hours must be a number"})
+            if not math.isfinite(weekly_hours) or weekly_hours <= 0:
+                return self._send(400, {"error": "weekly_hours must be greater than zero"})
+            body["weekly_hours"] = weekly_hours
+            if "budget_manual_override" in body:
+                raw_override = body["budget_manual_override"]
+                manual = raw_override.strip().lower() in ("1", "true", "yes", "on") if isinstance(raw_override, str) else bool(raw_override)
+            elif not exists:
+                manual = bool(body.get("total_budget"))
+            else:
+                manual = bool(existing["budget_manual_override"])
+                if not manual and body.get("total_budget") not in (None, ""):
+                    try:
+                        manual = bool(float(body["total_budget"]))
+                    except (TypeError, ValueError):
+                        return self._send(400, {"error": "total_budget must be a number"})
+            body["budget_manual_override"] = 1 if manual else 0
+            try:
+                rate = float(effective.get("default_hourly_rate") or 0)
+            except (TypeError, ValueError):
+                return self._send(400, {"error": "default_hourly_rate must be a number"})
+            if not math.isfinite(rate) or rate < 0:
+                return self._send(400, {"error": "default_hourly_rate must be finite and non-negative"})
+            calculation = None
+            if effective.get("start_date") and effective.get("end_date"):
+                calculation = calculate_contract_budget(effective["start_date"], effective["end_date"], rate, weekly_hours)
+            if calculation and not manual:
+                body["total_budget"] = calculation["calculated_budget"]
+            elif exists and manual and body.get("total_budget") in (None, ""):
+                body["total_budget"] = existing["total_budget"]
             cols = "name, supplier_contract_id, client_name, supplier_entity, start_date, end_date, currency, total_budget, opening_remaining_budget, default_hourly_rate, default_task_label, default_period_hours, overtime_rate, standby_rate, travel_rate, worker_name, worker_email, worker_phone, worker_color, client_contact_name, client_contact_email, client_contact_phone, client_contact_color, supplier_contact_name, supplier_contact_email, supplier_contact_phone, supplier_contact_color, time_reporter_name, time_reporter_email, time_reporter_phone, time_reporter_color, time_reporter_same_as_worker, notice_text, allow_pdf_attachment, status, is_default"
-            extra_cols = [c for c in ("customer_id", "billing_email") if not exists or c in body]
+            extra_cols = [c for c in ("customer_id", "billing_email", "weekly_hours", "budget_manual_override") if not exists or c in body]
             if extra_cols:
                 cols += ", " + ", ".join(extra_cols)
-            clist = cols.replace(", ",",").split(",")
+            clist = cols.replace(", ", ",").split(",")
             vals = []
             for c in clist:
                 v = body.get(c)
                 if v is None or v == "":
-                    if c.endswith(("budget","rate","hours")): v = 0 if c != "opening_remaining_budget" else None
+                    if c.endswith(("budget", "rate", "hours")): v = 0 if c != "opening_remaining_budget" else None
                     elif c in ("status",): v = "active"
-                    elif c in ("allow_pdf_attachment","is_default","time_reporter_same_as_worker"): v = 1 if c != "is_default" else 0
+                    elif c in ("allow_pdf_attachment", "is_default", "time_reporter_same_as_worker"): v = 1 if c != "is_default" else 0
                     elif c == "currency": v = "SEK"
                     else: v = ""
-                elif c.endswith(("budget","rate","hours")):
-                    v = float(v)
+                elif c.endswith(("budget", "rate", "hours")):
+                    try:
+                        v = float(v)
+                    except (TypeError, ValueError):
+                        return self._send(400, {"error": f"{c} must be a number"})
+                    if not math.isfinite(v):
+                        return self._send(400, {"error": f"{c} must be finite"})
+                    if c in ("total_budget", "default_hourly_rate") and v < 0:
+                        return self._send(400, {"error": f"{c} must be non-negative"})
                 vals.append(v)
             if body.get("is_default"): db.execute("UPDATE contracts SET is_default=0")
             if exists:
-                db.execute(f"UPDATE contracts SET {', '.join(c+'=?' for c in cols.replace(', ',',').split(','))}, updated_at=datetime('now') WHERE id=?", vals + [cid])
+                db.execute(f"UPDATE contracts SET {', '.join(c+'=?' for c in clist)}, updated_at=datetime('now') WHERE id=?", vals + [cid])
             else:
-                db.execute(f"INSERT INTO contracts (id, {cols}, created_at, updated_at) VALUES (?, {', '.join('?'*len(cols.split(', ')))}, datetime('now'), datetime('now'))", [cid] + vals)
-            db.commit(); return self._send(200, {"ok": True, "id": cid})
+                db.execute(f"INSERT INTO contracts (id, {cols}, created_at, updated_at) VALUES (?, {', '.join('?'*len(clist))}, datetime('now'), datetime('now'))", [cid] + vals)
+            db.commit()
+            stored = db.execute("SELECT total_budget,weekly_hours,budget_manual_override FROM contracts WHERE id=?", (cid,)).fetchone()
+            budget_calculation = dict(calculation) if calculation else None
+            if budget_calculation:
+                budget_calculation.update({"manual_override": manual, "applied_budget": stored["total_budget"]})
+            return self._send(200, {"ok": True, "id": cid, "total_budget": stored["total_budget"], "weekly_hours": stored["weekly_hours"], "budget_manual_override": bool(stored["budget_manual_override"]), "budget_calculation": budget_calculation})
         if path.endswith("/status") and path.startswith("/api/contracts/"):
             me = self._user()
             if not me: return self._send(401, {"error": "Not logged in"})

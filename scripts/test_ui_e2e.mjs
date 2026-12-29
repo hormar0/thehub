@@ -219,7 +219,7 @@ async function crawlApis() {
   check('shell menu shape', arrayFields(menu.sidebar_items, ['id', 'label', 'visible', 'pinned']) && arrayFields(menu.settings_submenus, ['id', 'label', 'visible']) && menu.is_admin === true);
   const menuIds = menu.sidebar_items.map(item => item.id);
   check('DB catalog menu is canonical with Roadmap + App Store and no duplicate Home/legacy entries', menuIds.includes('roadmap') && menuIds.includes('app_store') && menuIds.filter(id => id === 'home').length === 1 && new Set(menuIds).size === menuIds.length && !menuIds.includes('dashboard') && !menuIds.includes('list'));
-  check('Settings API supplies catalog metadata for every tile', menu.settings_submenus.length === 10 && menu.settings_submenus.every(tile => fields(tile, ['group_name', 'label', 'subtitle', 'icon_key', 'position'])));
+  check('Settings API supplies catalog metadata for every tile', menu.settings_submenus.length === 11 && menu.settings_submenus.some(tile => tile.id === 'mistral') && menu.settings_submenus.every(tile => fields(tile, ['group_name', 'label', 'subtitle', 'icon_key', 'position'])));
   const users = await api('/users');
   check('UserSelect payload has no password columns', arrayFields(users, ['username', 'name', 'user_type']) && users.every(user => !('password' in user)));
 

@@ -11,6 +11,7 @@ import CustomerSelect from '../CustomerSelect';
 import CustomerCardView from './CustomerCardView';
 import MailSettings from './MailSettings';
 import MistralSettings from './MistralSettings';
+import ContractSettings from './ContractSettings';
 
 const errorText = (reason: unknown) => reason instanceof ApiError ? String(reason.data?.error || reason.message) : String(reason);
 const buttonCls = 'rounded-lg bg-navy px-3 py-1.5 text-xs font-semibold text-white disabled:opacity-40';
@@ -180,12 +181,6 @@ function ProgramsTab({ onManageMapping }: { onManageMapping: () => void }) {
   );
 }
 
-const CONTRACT_FIELDS: Array<[string, string, string]> = [
-  ['name', 'Contract name', 'text'], ['supplier_contract_id', 'Supplier contract ID', 'text'], ['client_name', 'Client name', 'text'], ['supplier_entity', 'Supplier / entity', 'text'],
-  ['start_date', 'Start date', 'date'], ['end_date', 'End date', 'date'], ['currency', 'Currency', 'text'], ['total_budget', 'Total budget', 'number'],
-  ['default_hourly_rate', 'Default hourly rate', 'number'], ['default_period_hours', 'Default period hours', 'number'], ['overtime_rate', 'Overtime rate', 'number'], ['standby_rate', 'Standby rate', 'number'],
-];
-
 function ContractsTab() {
   const toast = useToast();
   const [rows, setRows] = useState<any[] | null>(null);
@@ -193,17 +188,9 @@ function ContractsTab() {
   const [error, setError] = useState('');
   const load = useCallback(() => api<any[]>('/contracts').then(setRows).catch(reason => setError(errorText(reason))), []);
   useEffect(() => { load(); }, [load]);
-  const save = async () => {
-    try {
-      await api('/contracts', 'POST', edit);
-      setEdit(null);
-      toast.push('success', 'Contract saved');
-      load();
-    } catch (reason) { setError(errorText(reason)); }
-  };
   return (
     <Card className="p-4"><div className="mb-3 flex items-center gap-2"><h3 className="text-sm font-bold text-navy">Contracts</h3><span className="flex-1" /><button type="button" className={buttonCls} onClick={() => setEdit({ name: '', currency: 'SEK', status: 'active', allow_pdf_attachment: 1, is_default: 0, customer_id: '', worker_name: '', client_contact_name: '', supplier_contact_name: '', time_reporter_name: '' })}>+ New Contract</button></div>{error && <div className="mb-3"><ErrorState message={error} /></div>}{!rows ? <LoadingState /> : rows.length === 0 ? <EmptyState>No contracts yet.</EmptyState> : <div className="overflow-x-auto"><table className="w-full min-w-[700px] text-xs"><thead><tr className="border-b text-left text-[10px] uppercase text-slate-400"><th className="px-2 py-2">Contract</th><th>Client</th><th>Rate</th><th>Budget</th><th>Status</th><th /></tr></thead><tbody>{rows.map(row => <tr key={row.id} className="border-b border-slate-100"><td className="px-2 py-2 font-bold">{row.name}<div className="text-[10px] font-normal text-slate-400">{row.id}</div></td><td>{row.client_name || '—'}</td><td>{row.default_hourly_rate} {row.currency}/h</td><td>{Number(row.total_budget || 0).toLocaleString()} {row.currency}</td><td>{row.status}</td><td className="text-right"><RowActionMenu label={`Actions for ${row.name}`} actions={[{ label: 'Edit', icon: Pencil, onClick: () => setEdit({ ...row }) }, { label: row.status === 'active' ? 'Archive' : 'Restore', icon: Archive, onClick: () => api(`/contracts/${row.id}/status`, 'POST', { status: row.status === 'active' ? 'archived' : 'active' }).then(load).catch(reason => setError(errorText(reason))) }]} /></td></tr>)}</tbody></table></div>}
-      {edit && <Modal title={edit.id ? 'Edit contract' : 'New contract'} onClose={() => setEdit(null)} wide footer={<><button type="button" className={secondaryCls} onClick={() => setEdit(null)}>Cancel</button><button type="button" className={buttonCls} disabled={!edit.name?.trim()} onClick={save}>Save</button></>}><div className="grid gap-3 sm:grid-cols-2">{CONTRACT_FIELDS.map(([key, label, type]) => <TextField key={key} label={label} type={type} required={key === 'name'} value={String(edit[key] ?? '')} onChange={value => setEdit({ ...edit, [key]: value })} />)}<FormField label="Customer"><CustomerSelect value={edit.customer_id || ''} onChange={value => setEdit({ ...edit, customer_id: value })} onCustomerChange={customer => setEdit((current: any) => ({ ...current, customer_id: customer?.id || '', client_name: customer?.name || current.client_name }))} /></FormField><FormField label="Worker"><UserSelect value={edit.worker_name || ''} onChange={value => setEdit({ ...edit, worker_name: value })} /></FormField><FormField label="Client contact"><UserSelect value={edit.client_contact_name || ''} onChange={value => setEdit({ ...edit, client_contact_name: value })} /></FormField><FormField label="Supplier contact"><UserSelect value={edit.supplier_contact_name || ''} onChange={value => setEdit({ ...edit, supplier_contact_name: value })} /></FormField><FormField label="Time reporter"><UserSelect onlyTimeReporters value={edit.time_reporter_name || ''} onChange={value => setEdit({ ...edit, time_reporter_name: value })} /></FormField></div><FormField label="Self-billing notice"><textarea rows={3} value={edit.notice_text || ''} onChange={event => setEdit({ ...edit, notice_text: event.target.value })} className={inputCls + ' mt-3'} /></FormField></Modal>}
+      {edit && <ContractSettings key={edit.id || 'new'} contract={edit} onClose={() => setEdit(null)} onSaved={() => { setEdit(null); toast.push('success', 'Contract saved'); load(); }} />}
     </Card>
   );
 }

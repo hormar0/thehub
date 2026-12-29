@@ -145,21 +145,8 @@ try:
     mistral_tile = admin_tiles.get("mistral", {})
     chk("Mistral Settings tile is DB-driven, visible, and admin-only", mistral_tile.get("group_name") == "Display & System" and mistral_tile.get("label") == "Mistral AI" and mistral_tile.get("subtitle") == "API key, model & Hub chat" and mistral_tile.get("visible") is True and mistral_tile.get("admin_only") == 1 and "mistral" not in consultant_tiles)
     chk("POST /api/chat 401 unauthenticated", call("/chat", {"message": "status"})[0] == 401)
-    s, my_chat = call("/chat", {"message": "give me a list of my deliverables", "program_id": "PRG-01", "user": "areinhart"}, tok=tok)
-    chk("chat uses session identity and returns DEL-003", s == 200 and my_chat.get("engine") == "local" and "DEL-003" in my_chat.get("reply", "") and "DEL-001" not in my_chat.get("reply", ""))
     import sqlite3 as _chat_sqlite
     chat_db = _chat_sqlite.connect(os.environ["HUB_DB_PATH"])
-    today = __import__("datetime").date.today()
-    today_text = today.isoformat()
-    milestone_candidates = [(row[1], 0, row[0]) for row in chat_db.execute("SELECT id, scheduled_date FROM gates WHERE scheduled_date>=? OR status IN ('upcoming','in_progress')", (today_text,))]
-    milestone_candidates += [(row[1], 1, row[0]) for row in chat_db.execute("SELECT id, start_date FROM roadmap_items WHERE item_type IN ('milestone','go_live') AND (start_date>=? OR end_date>=?)", (today_text, today_text))]
-    milestone_candidates += [(row[1], 2, row[0]) for row in chat_db.execute("SELECT id, sort_key FROM milestones WHERE sort_key>=?", (today_text,))]
-    expected_day, _source, expected_id = min(milestone_candidates) if milestone_candidates else ("", 0, "")
-    s, milestone_chat = call("/chat", {"message": "when is the next milestone"}, tok=tok)
-    reply_lines = milestone_chat.get("reply", "").splitlines()
-    expected_days = (__import__("datetime").date.fromisoformat(expected_day) - today).days if expected_day else None
-    expected_timing = f"in {expected_days} days" if expected_days is not None and expected_days > 0 else ("today" if expected_days == 0 else f"{-expected_days} days overdue" if expected_days is not None else "")
-    chk("chat next milestone has exact live date, ID, and days remaining", s == 200 and len(reply_lines) > 1 and expected_day in reply_lines[1] and expected_id in reply_lines[1] and expected_timing in reply_lines[1])
     chk("GET /api/mistral 401 unauthenticated", call("/mistral")[0] == 401)
     s, nonadmin_mistral = call("/mistral", tok=tok)
     chk("GET /api/mistral allows authenticated non-admin with masked status", s == 200 and nonadmin_mistral.get("configured") is False and not nonadmin_mistral.get("api_key"))
@@ -804,6 +791,107 @@ try:
     chk('P0 MANUAL_SPOTCHECK forces NO-GO', nightly_module.verdict_for(p0_manual, []) == 'NO-GO')
     chk('P1 MANUAL_SPOTCHECK remains CONDITIONAL', nightly_module.verdict_for(p1_manual, []) == 'CONDITIONAL')
     chk('all PASS returns GO', nightly_module.verdict_for([{'id': 'BE-001', 'priority': 'P0', 'status': 'PASS'}], []) == 'GO')
+    server_path = os.path.join(root_dir, 'app', 'server.py')
+    server_spec = _importlib_util.spec_from_file_location('thehub_server_contract_test', server_path)
+    server_module = _importlib_util.module_from_spec(server_spec)
+    sys.modules[server_spec.name] = server_module
+    server_spec.loader.exec_module(server_module)
+    chk('chat status 401 unauthenticated', call('/chat')[0] == 401)
+    s, chat_status = call('/chat', tok=atok)
+    chk('chat status reports unconfigured without secrets', s == 200 and chat_status.get('configured') is False and chat_status.get('model') == 'mistral-large-latest' and 'api_key' not in chat_status)
+    chk('chat unconfigured returns 400', call('/chat', {'message': 'Status?'}, tok=atok)[0] == 400)
+    context_db = _catalog_sqlite.connect(os.environ['HUB_DB_PATH'])
+    context_db.row_factory = _catalog_sqlite.Row
+    context_db.execute("INSERT INTO deliverables (id,title,description,workstream_id,owner,gate_id,state,due_date,responsible_user,project_id,dtype) VALUES ('DEL-QA-CHAT-MINE','Chat mine','','WS-CORE','Someone Else','M-MID','not_started','2026-05-01','mokafor','PRJ-R1','task')")
+    context_db.execute("INSERT INTO deliverables (id,title,description,workstream_id,owner,gate_id,state,due_date,responsible_user,project_id,dtype) VALUES ('DEL-QA-CHAT-OTHER','Chat other','','WS-CORE','A. Reinhart','M-MID','not_started','2026-05-02','areinhart','PRJ-R1','task')")
+    context_db.commit()
+    mokafor_me = context_db.execute("SELECT * FROM users WHERE username='mokafor'").fetchone()
+    chat_context = server_module.build_chat_context(context_db, mokafor_me, 'PRG-01', '2026-01-01')
+    assigned_ids = {item['id'] for item in chat_context['assigned_deliverables']}
+    active_project_ids = {item['id'] for item in chat_context['active_projects']}
+    gate_dates = [item['scheduled_date'] for item in chat_context['upcoming_gates']]
+    chk('chat context uses authenticated profile and assigned deliverables', chat_context['user']['username'] == 'mokafor' and chat_context['user']['name'] == 'M. Okafor' and 'DEL-QA-CHAT-MINE' in assigned_ids and 'DEL-QA-CHAT-OTHER' not in assigned_ids)
+    chk('chat context filters active projects and sorts upcoming gates', 'PRJ-R1' in active_project_ids and 'PRJ-R3' not in active_project_ids and gate_dates == sorted(gate_dates) and all(item >= '2026-01-01' for item in gate_dates))
+    chat_prompt = server_module.format_chat_system_prompt(chat_context)
+    chk('chat prompt is bounded and grounded in real IDs', all(token in chat_prompt for token in ('DEL-QA-CHAT-MINE', 'M-', 'RAID-', 'DEC-', 'PRJ-')) and mokafor_me['password'] not in chat_prompt and 'api_key' not in chat_prompt)
+    context_db.execute("DELETE FROM deliverables WHERE id IN ('DEL-QA-CHAT-MINE','DEL-QA-CHAT-OTHER')")
+    context_db.commit()
+    context_db.execute("UPDATE mistral_config SET api_key='unit-test-key',model='mistral-large-latest',base_url='https://api.mistral.ai/v1',enabled=1 WHERE id=1")
+    context_db.commit()
+    admin_me = context_db.execute("SELECT * FROM users WHERE username='areinhart'").fetchone()
+    class ChatHandlerHarness:
+        def __init__(self, user):
+            self.user = user
+            self.response = None
+        def _user(self):
+            return self.user
+        def _send(self, code, body, content_type='application/json'):
+            self.response = (code, body)
+    chat_handler = ChatHandlerHarness(admin_me)
+    captured_chat = {}
+    original_urlopen = urllib.request.urlopen
+    class MockMistralResponse:
+        def __enter__(self):
+            return self
+        def __exit__(self, *args):
+            return False
+        def read(self):
+            return json.dumps({'choices': [{'message': {'content': 'Mocked Mistral reply'}}]}).encode()
+    def mock_urlopen(request, timeout):
+        captured_chat['url'] = request.full_url
+        captured_chat['payload'] = json.loads(request.data.decode())
+        captured_chat['authorization'] = request.get_header('Authorization')
+        return MockMistralResponse()
+    try:
+        urllib.request.urlopen = mock_urlopen
+        server_module.Handler._do_post(chat_handler, '/api/chat', {'message': 'Summarize status', 'program_id': 'PRG-01', 'user': 'mokafor'}, context_db)
+    finally:
+        urllib.request.urlopen = original_urlopen
+    s, chat_reply = chat_handler.response
+    mock_payload = captured_chat.get('payload', {})
+    mock_system = mock_payload.get('messages', [{}])[0].get('content', '')
+    chk('chat route uses official Mistral URL and model', s == 200 and chat_reply.get('engine') == 'mistral' and chat_reply.get('via') == 'mistral-large-latest' and chat_reply.get('reply') == 'Mocked Mistral reply' and captured_chat.get('url') == 'https://api.mistral.ai/v1/chat/completions' and mock_payload.get('model') == 'mistral-large-latest')
+    chk('chat route ignores impersonated user and never sends key in prompt', '"username":"areinhart"' in mock_system and '"username":"mokafor"' not in mock_system and 'unit-test-key' not in mock_system and captured_chat.get('authorization') == 'Bearer unit-test-key')
+    context_db.execute("UPDATE mistral_config SET api_key='',enabled=0 WHERE id=1")
+    context_db.commit()
+    context_db.close()
+    s, consultant_login = call('/login', {'username': 'mokafor', 'password': 'newpass123'})
+    consultant_tok = consultant_login.get('token', '')
+    chk('quick invite forbidden for non-admin', call('/users/add', {'username': 'quick_denied', 'name': 'Quick Denied', 'invite': True}, tok=consultant_tok)[0] == 403)
+    s, invited = call('/users/add', {'username': 'quick_invite', 'name': 'Quick Invite', 'email': 'quick.invite@example.com', 'user_type': 'consultant', 'invite': True}, tok=atok)
+    invite_db = _catalog_sqlite.connect(os.environ['HUB_DB_PATH'])
+    invite_row = invite_db.execute("SELECT password,user_type FROM users WHERE username='quick_invite'").fetchone()
+    invite_db.close()
+    chk('quick invite creates PBKDF2 user without returning credentials', s == 200 and invited.get('username') == 'quick_invite' and invited.get('reset_email_sent') is True and not {'password', 'token', 'reset_token'} & set(invited) and invite_row and invite_row[0].startswith('pbkdf2$') and invite_row[1] == 'consultant' and not server_module.verify_pw('', invite_row[0]) and not server_module.verify_pw('hub123', invite_row[0]))
+    chk('quick invite blank password cannot sign in', call('/login', {'username': 'quick_invite', 'password': ''})[0] == 401)
+    direct_budget = server_module.calculate_contract_budget('2026-01-01', '2026-01-31', 1200, 40)
+    chk('contract budget helper uses inclusive period math', direct_budget['inclusive_days'] == 31 and abs(direct_budget['weeks'] - 31 / 7) < 1e-9 and abs(direct_budget['working_hours'] - (31 / 7 * 40)) < 1e-9 and direct_budget['calculated_budget'] == 212571.43)
+    chk('contract calculate 401 unauthenticated', call('/contracts/calculate', {'start_date': '2026-01-01', 'end_date': '2026-01-31', 'default_hourly_rate': 1200, 'weekly_hours': 40})[0] == 401)
+    chk('contract calculate 403 without permission', call('/contracts/calculate', {'start_date': '2026-01-01', 'end_date': '2026-01-31', 'default_hourly_rate': 1200, 'weekly_hours': 40}, tok=consultant_tok)[0] == 403)
+    s, calculated = call('/contracts/calculate', {'start_date': '2026-01-01', 'end_date': '2026-01-31', 'default_hourly_rate': 1200, 'weekly_hours': 40}, tok=atok)
+    chk('contract calculate API returns derived hours and budget', s == 200 and calculated.get('working_hours') == direct_budget['working_hours'] and calculated.get('calculated_budget') == 212571.43)
+    chk('contract calculate rejects inverted period', call('/contracts/calculate', {'start_date': '2026-02-01', 'end_date': '2026-01-01', 'default_hourly_rate': 1200, 'weekly_hours': 40}, tok=atok)[0] == 400)
+    s, quick_customer = call('/customers', {'name': 'Budget Customer', 'country': 'Sweden', 'auto_enrich': False}, tok=atok)
+    customer_id = quick_customer.get('id', '')
+    contract_body = {'name': 'Budget Contract', 'customer_id': customer_id, 'start_date': '2026-01-01', 'end_date': '2026-01-31', 'default_hourly_rate': 1200, 'weekly_hours': 40, 'budget_manual_override': False}
+    s, created_budget_contract = call('/contracts', contract_body, tok=atok)
+    contract_id = created_budget_contract.get('id', '')
+    budget_db = _catalog_sqlite.connect(os.environ['HUB_DB_PATH'])
+    budget_db.row_factory = _catalog_sqlite.Row
+    stored_contract = budget_db.execute('SELECT client_name,total_budget,weekly_hours,budget_manual_override FROM contracts WHERE id=?', (contract_id,)).fetchone()
+    chk('quick customer creation is offline-safe', s == 200 and customer_id and budget_db.execute('SELECT country FROM customers WHERE id=?', (customer_id,)).fetchone()[0] == 'Sweden')
+    chk('contract customer dropdown synchronizes client name and auto budget', s == 200 and stored_contract and stored_contract['client_name'] == 'Budget Customer' and stored_contract['total_budget'] == 212571.43 and stored_contract['weekly_hours'] == 40 and stored_contract['budget_manual_override'] == 0 and created_budget_contract.get('budget_calculation', {}).get('applied_budget') == 212571.43)
+    s, updated_budget_contract = call('/contracts', {**contract_body, 'id': contract_id, 'default_hourly_rate': 1450}, tok=atok)
+    expected_1450 = server_module.calculate_contract_budget('2026-01-01', '2026-01-31', 1450, 40)['calculated_budget']
+    chk('automatic contract budget follows rate changes', s == 200 and updated_budget_contract.get('total_budget') == expected_1450 and updated_budget_contract.get('budget_manual_override') is False)
+    s, manual_budget_contract = call('/contracts', {**contract_body, 'id': contract_id, 'default_hourly_rate': 1600, 'total_budget': 50000, 'budget_manual_override': True}, tok=atok)
+    chk('manual contract cap overrides derived budget', s == 200 and manual_budget_contract.get('total_budget') == 50000 and manual_budget_contract.get('budget_manual_override') is True and manual_budget_contract.get('budget_calculation', {}).get('manual_override') is True)
+    s, preserved_budget_contract = call('/contracts', {**contract_body, 'id': contract_id, 'default_hourly_rate': 1700, 'budget_manual_override': True}, tok=atok)
+    chk('manual contract cap survives rate-only updates', s == 200 and preserved_budget_contract.get('total_budget') == 50000)
+    s, reset_budget_contract = call('/contracts', {**contract_body, 'id': contract_id, 'default_hourly_rate': 1600, 'budget_manual_override': False}, tok=atok)
+    expected_1600 = server_module.calculate_contract_budget('2026-01-01', '2026-01-31', 1600, 40)['calculated_budget']
+    chk('recalculate from period clears manual cap', s == 200 and reset_budget_contract.get('total_budget') == expected_1600 and reset_budget_contract.get('budget_manual_override') is False)
+    budget_db.close()
     migration_db = _catalog_sqlite.connect(os.environ["HUB_DB_PATH"])
     migration_db.execute("UPDATE role_menu_configs SET updated_at=NULL WHERE user_type='admin'")
     legacy_items = [{"id": "home", "visible": True, "pinned": True}, {"id": "home", "visible": True, "pinned": False}, {"id": "dashboard", "visible": True, "pinned": True}, {"id": "list", "visible": True, "pinned": False}, {"id": "time", "visible": True, "pinned": False}]
