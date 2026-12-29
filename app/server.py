@@ -633,6 +633,27 @@ AGENTS_SEED += [
     ("Kit Version Guardian", "kit_guardian", "Wave Accelerator", "Component", "WA", 0, "Checks K-series kit version compliance & re-authoring.", "Rollout Lead", "Is this wave kit compliant?", "Compliance report.", "Rollout Lead rules on exceptions.", "Kit baseline", "Compliance report", "package", "#0D9488", "#0F766E", 0),
 ]
 
+
+UNSPLASH = {
+    "nordic": ["photo-1506905925346-21bda4d32df4", "photo-1470770841072-f978cf4d019e", "photo-1441974231531-c6227db76b6e", "photo-1472214103451-9374bd1c798e", "photo-1501785888041-af3ef285b470", "photo-1476514525535-07fb3b4ae5f1"],
+    "coastal": ["photo-1507525428034-b723cf961d3e", "photo-1519046904884-53103b34b206", "photo-1505142468610-359e7d316be0", "photo-1502680390469-be75c86b636f"],
+    "mountains": ["photo-1464822759023-fed622ff2c3b", "photo-1454496522488-7a8e488e8606", "photo-1486870591958-9b9d0d1dda99", "photo-1458668383970-8ddd3927deed"],
+    "architecture": ["photo-1487958449943-2429e8be8625", "photo-1449157291145-7efd050a4d0e", "photo-1486718448742-163732cd1544", "photo-1493397212122-2b85dda8106b"],
+    "minimal": ["photo-1494438639946-1ebd1d20bf85", "photo-1493723843671-1d655e66ac1c", "photo-1518005020951-eccb494ad742", "photo-1524758631624-e2822e304c36"],
+}
+UNSPLASH_PHOTOGRAPHERS = {"photo-1506905925346-21bda4d32df4": "Zetong Li", "photo-1470770841072-f978cf4d019e": "eberhard grossgasteiger", "photo-1441974231531-c6227db76b6e": "Casey Horner", "photo-1507525428034-b723cf961d3e": "Sean O.", "photo-1464822759023-fed622ff2c3b": "Rohit Tandon", "photo-1487958449943-2429e8be8625": "Joel Filipe", "photo-1494438639946-1ebd1d20bf85": "Annie Spratt"}
+
+def _daily_unsplash(cfg, category):
+    import datetime as _dt
+    photos = UNSPLASH.get(category, UNSPLASH["nordic"])
+    today = _dt.date.today()
+    idx = (today.toordinal() + (cfg.get("unsplash_pinned_index") or 0)) % len(photos)
+    pid = photos[idx]
+    return {"url": f"https://images.unsplash.com/{pid}?auto=format&fit=crop&w=1920&q=85", "photographer": UNSPLASH_PHOTOGRAPHERS.get(pid, "Unsplash"), "category": category, "date_key": today.isoformat(), "id": pid}
+
+DEFAULT_DASHBOARD_CFG = {"show_welcome_hero": True, "welcome_message": "", "unsplash_enabled": True, "unsplash_daily_rotate": True, "unsplash_category": "nordic", "unsplash_pinned_index": 0, "unsplash_custom_url": "", "widgets": [
+    {"id": "kpis", "visible": True}, {"id": "program_phases", "visible": True}, {"id": "burndown", "visible": True}, {"id": "projects_overview", "visible": True}, {"id": "project_status", "visible": True}, {"id": "risk_summary", "visible": True}, {"id": "by_workstream", "visible": True}]}
+
 def seed_appstore(db):
     for m in MODULES_SEED:
         mid, name, tagline, cat, icon, af, at, feat, avail, en, ver, route, hl, so = m
@@ -1424,6 +1445,30 @@ async function go(){const m=document.getElementById('m');m.className='';
                 placed = {i.get("project_id") for i in items if i["item_type"] == "project"}
                 unplaced = [p["id"] for p in projs if p["id"] not in in_waves and p["id"] not in placed]
                 return self._send(200, {"program_id": program_id, "settings": settings, "tracks": tracks, "releases": releases, "bars": bars, "items": items, "dependencies": deps, "unassigned_projects": unassigned, "unplaced_projects": unplaced, "all_program_projects": [{"id": p["id"], "name": p["name"]} for p in projs], "today": date.today().isoformat(), "programs": [{"id": p["id"], "name": p["name"]} for p in rows(db.execute("SELECT id, name FROM programs WHERE status='active'"))], "view_mode": view_mode})
+            if path == "/api/preferences":
+                me = self._user()
+                if not me: return self._send(401, {"error": "Not logged in"})
+                if True:
+                    r = db.execute("SELECT * FROM user_preferences WHERE username=?", (me["username"],)).fetchone()
+                    if r:
+                        out = dict(r); out["dashboard_config"] = json.loads(r["dashboard_config_json"] or "{}")
+                    else:
+                        out = {"username": me["username"], "theme_mode": "light", "background_preset": "icy_blue", "glass_intensity": "balanced", "accent_color": "#2563EB", "dashboard_config": {}}
+                    dc = {**DEFAULT_DASHBOARD_CFG, **(out.get("dashboard_config") or {})}
+                    out["dashboard_config"] = dc
+                    out["unsplash_photo"] = _daily_unsplash(dc, dc.get("unsplash_category", "nordic")) if dc.get("unsplash_enabled", True) and not dc.get("unsplash_custom_url") else ({"url": dc["unsplash_custom_url"], "photographer": "Custom", "category": "custom", "date_key": date.today().isoformat(), "id": "custom"} if dc.get("unsplash_custom_url") else None)
+                    return self._send(200, out)
+                else:
+                    cols = [c for c in ("theme_mode", "background_preset", "glass_intensity", "accent_color") if body.get(c) is not None]
+                    vals = [body.get(c) for c in cols]
+                    if body.get("dashboard_config") is not None:
+                        cols.append("dashboard_config_json"); vals.append(json.dumps(body["dashboard_config"]))
+                    if db.execute("SELECT 1 FROM user_preferences WHERE username=?", (me["username"],)).fetchone():
+                        if cols: db.execute(f"UPDATE user_preferences SET {', '.join(c+'=?' for c in cols)}, updated_at=datetime('now') WHERE username=?", vals + [me["username"]])
+                    else:
+                        db.execute("INSERT INTO user_preferences (username, " + ", ".join(cols or ["theme_mode"]) + ", dashboard_config_json, updated_at) VALUES (?, " + ", ".join("?" * len(cols or ["theme_mode"])) + ", ?, datetime('now'))", [me["username"]] + (vals or ["light"]) + [json.dumps(body.get("dashboard_config") or {})])
+                    db.commit()
+                    return self._send(200, {"ok": True})
             if path == "/api/menu-config":
                 me = self._user()
                 if not me: return self._send(401, {"error": "Not logged in"})
@@ -2783,6 +2828,19 @@ async function go(){const m=document.getElementById('m');m.className='';
                     r = prepopulate_program_roadmap(db, body.get("program_id") or "PRG-01", body.get("mode", "from_existing"))
                     db.commit(); return self._send(200, {"ok": True, **r})
                 return self._send(404, {"error": "not found"})
+            if path == "/api/preferences":
+                me = self._user()
+                if not me: return self._send(401, {"error": "Not logged in"})
+                cols = [c for c in ("theme_mode", "background_preset", "glass_intensity", "accent_color") if body.get(c) is not None]
+                vals = [body.get(c) for c in cols]
+                if body.get("dashboard_config") is not None:
+                    cols.append("dashboard_config_json"); vals.append(json.dumps(body["dashboard_config"]))
+                if db.execute("SELECT 1 FROM user_preferences WHERE username=?", (me["username"],)).fetchone():
+                    if cols: db.execute(f"UPDATE user_preferences SET {', '.join(c+'=?' for c in cols)}, updated_at=datetime('now') WHERE username=?", vals + [me["username"]])
+                else:
+                    db.execute("INSERT INTO user_preferences (username, " + ", ".join(cols or ["theme_mode"]) + ", dashboard_config_json, updated_at) VALUES (?, " + ", ".join("?" * len(cols or ["theme_mode"])) + ", ?, datetime('now'))", [me["username"]] + (vals or ["light"]) + [json.dumps(body.get("dashboard_config") or {})])
+                db.commit()
+                return self._send(200, {"ok": True})
             if path == "/api/menu-config":
                 me = self._user()
                 if not me: return self._send(401, {"error": "Not logged in"})

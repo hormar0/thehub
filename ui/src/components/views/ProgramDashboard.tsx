@@ -4,6 +4,9 @@ import { Card, inputCls } from '../ui';
 import { cn } from '../../utils';
 import { useHub } from '../../store/HubContext';
 import CopyChartButton from '../CopyChartButton';
+import RowActionMenu from '../RowActionMenu';
+import { Modal, FormField, useToast } from '../Dialog';
+import { Settings2, Image, Eye, EyeOff, ArrowUp, ArrowDown, RotateCw } from 'lucide-react';
 import { useRef } from 'react';
 
 const RAG_COLORS: Record<string, string> = { on_track: '#10B981', completed: '#0EA5E9', at_risk: '#F59E0B', delayed: '#EF4444' };
@@ -40,8 +43,19 @@ function Donut({ counts, total, colors, svgRef }: { counts: Record<string, numbe
   );
 }
 
+const WIDGETS = [
+  { id: 'kpis', label: 'KPI Strip' }, { id: 'program_phases', label: 'Program Phases' }, { id: 'burndown', label: 'Deliverables Burndown' },
+  { id: 'projects_overview', label: 'Projects Overview' }, { id: 'project_status', label: 'Project Status Donut' }, { id: 'risk_summary', label: 'Risk Summary Donut' }, { id: 'by_workstream', label: 'By Workstream' },
+];
+
 export default function ProgramDashboard() {
-  const { dispatch } = useHub();
+  const { dispatch, state } = useHub();
+  const toast = useToast();
+  const [prefs, setPrefs] = useState<any>(null);
+  const [cfg, setCfg] = useState<any>(null);
+  const [customize, setCustomize] = useState(false);
+  useEffect(() => { api<any>('/preferences').then(x => { setPrefs(x); setCfg(x.dashboard_config || {}); }).catch(() => {}); }, []);
+  const vis = (id: string) => { const w = (cfg?.widgets || []).find((x: any) => x.id === id); return !w || w.visible !== false; };
   const [d, setD] = useState<any>(null);
   const [f, setF] = useState({ program_id: '', region: '', lead: '', phase_id: '', department: '', date_from: '', date_to: '', strict: '0' });
   const [view, setView] = useState<'flow' | 'geo'>('flow');
@@ -68,15 +82,37 @@ export default function ProgramDashboard() {
   const maxB = Math.max(...series.map((s: any) => Math.max(s.ideal_remaining, s.actual_remaining ?? 0)), 1);
   return (
     <div className="space-y-4">
-      {/* header */}
-      <div className="flex flex-wrap items-center gap-2">
-        <div>
-          <h1 className="text-lg font-extrabold text-navy">Program Overview</h1>
-          <div className="text-[11px] text-slate-500">{d.meta.program_name} · Data current as of {d.meta.as_of}</div>
+      {(!cfg || cfg.show_welcome_hero !== false) && (
+        <div className="relative overflow-hidden rounded-[24px] text-white shadow-lg" style={{ background: prefs?.unsplash_photo ? `linear-gradient(100deg, rgba(7,17,36,0.88) 30%, rgba(7,17,36,0.25)), url(${prefs.unsplash_photo.url}) center/cover` : 'linear-gradient(120deg,#0B2249,#2563EB)' }}>
+          <div className="p-5">
+            <div className="flex items-center gap-2 text-[10px] font-bold uppercase tracking-widest text-white/70">
+              {new Date().toLocaleDateString('en-GB', { weekday: 'short', day: '2-digit', month: 'short' })} · W{(() => { const t = new Date(); const d0 = new Date(Date.UTC(t.getFullYear(), 0, 4)); return Math.ceil((((t.getTime() - d0.getTime()) / 86400000) + d0.getUTCDay() + 1) / 7); })()}
+              {cfg?.unsplash_enabled !== false && <span className="rounded-full bg-white/15 px-2 py-0.5 normal-case">· Daily Photo</span>}
+            </div>
+            <div className="mt-1 text-2xl font-extrabold">{(() => { const h = new Date().getHours(); return h < 12 ? 'Good morning' : h < 18 ? 'Good afternoon' : 'Good evening'; })()}, {(state.me?.name || '').split(' ')[0] || 'there'}</div>
+            <div className="mt-0.5 max-w-xl text-xs text-white/80">{cfg?.welcome_message || `Welcome back to The Hub — ${d?.meta?.program_name || 'Program'} is ${d?.meta?.calculated_status || 'ON TRACK'} · ${d?.kpis?.active_projects ?? 0} active projects · ${d?.kpis?.delayed_items ?? 0} delayed`}</div>
+            <span className={cn('mt-2 inline-block rounded-full px-2.5 py-1 text-[10px] font-bold', d?.meta?.calculated_status === 'ON TRACK' ? 'bg-emerald-400/90 text-emerald-950' : 'bg-rose-400/90 text-rose-950')}>{d?.meta?.calculated_status || 'ON TRACK'}</span>
+            {prefs?.unsplash_photo?.photographer && <div className="mt-2 text-[9px] text-white/50">Photo by {prefs.unsplash_photo.photographer} · Unsplash</div>}
+          </div>
+          <div className="absolute right-3 top-3">
+            <RowActionMenu actions={[
+              { label: 'Customize Dashboard', icon: Settings2, onClick: () => setCustomize(true) },
+              { label: 'Next Photo', icon: RotateCw, onClick: () => { const n = { ...(cfg || {}), unsplash_pinned_index: ((cfg?.unsplash_pinned_index || 0) + 1) }; api('/preferences', 'POST', { dashboard_config: n }).then(() => api<any>('/preferences')).then(x => { setPrefs(x); setCfg(x.dashboard_config); }); } },
+              { label: cfg?.unsplash_daily_rotate === false ? 'Enable Daily Auto-Change' : 'Disable Daily Auto-Change', active: cfg?.unsplash_daily_rotate !== false, icon: Image, onClick: () => { const n = { ...(cfg || {}), unsplash_daily_rotate: cfg?.unsplash_daily_rotate === false }; api('/preferences', 'POST', { dashboard_config: n }).then(() => api<any>('/preferences')).then(x => { setPrefs(x); setCfg(x.dashboard_config); toast.push('success', 'Saved'); }); } },
+              { divider: true, label: '', onClick: () => {} },
+              { label: 'Hide Welcome Banner', icon: EyeOff, onClick: () => { const n = { ...(cfg || {}), show_welcome_hero: false }; api('/preferences', 'POST', { dashboard_config: n }).then(() => setCfg(n)); } },
+            ]} />
+          </div>
         </div>
-        <span className={cn('rounded-full px-2.5 py-1 text-[10px] font-bold', d.meta.calculated_status === 'ON TRACK' ? 'bg-emerald-100 text-emerald-700' : 'bg-rose-100 text-rose-700')}>{d.meta.calculated_status}</span>
-        <span className="flex-1" />
-                      </div>
+      )}
+      {cfg && cfg.show_welcome_hero === false && (
+        <div className="flex items-center gap-2">
+          <h1 className="text-lg font-extrabold text-navy">Program Overview</h1>
+          <span className="text-[11px] text-slate-500">{d?.meta?.program_name} · As of {d?.meta?.as_of}</span>
+          <span className="flex-1" />
+          <RowActionMenu actions={[{ label: 'Customize Dashboard', icon: Settings2, onClick: () => setCustomize(true) }, { label: 'Show Welcome Banner', icon: Eye, onClick: () => { const n = { ...(cfg || {}), show_welcome_hero: true }; api('/preferences', 'POST', { dashboard_config: n }).then(() => setCfg(n)); } }]} />
+        </div>
+      )}
       {/* filters */}
       <Card className="p-3">
         <div className="flex flex-wrap items-center gap-2">
@@ -94,6 +130,7 @@ export default function ProgramDashboard() {
           </div>
         </div>
       </Card>
+      {vis('kpis') && <>
       {/* KPI rows */}
       <div className="grid grid-cols-2 gap-2 md:grid-cols-5">
         <KpiCard label="Total Programs" value={k.total_programs} color="#3B82F6" onClick={() => goto('program')} />
@@ -113,6 +150,8 @@ export default function ProgramDashboard() {
         <KpiCard label="Actual Hours" value={k.actual_hours + 'h'} color="#64748B" onClick={() => goto('time')} />
         <KpiCard label="Hours Variance" value={(k.hours_variance > 0 ? '+' : '') + k.hours_variance + 'h'} color={k.hours_variance > 0 ? '#EF4444' : '#10B981'} sub="+ = over plan" />
       </div>
+      </>}
+      {vis('program_phases') && vis('burndown') && <>
       {/* upper row */}
       <div className="grid gap-4 lg:grid-cols-[55%_45%]">
         <Card className="p-4">
@@ -184,6 +223,8 @@ export default function ProgramDashboard() {
           )}
         </Card>
       </div>
+      </>}
+      {vis('projects_overview') && vis('project_status') && vis('risk_summary') && <>
       {/* middle row */}
       <div className="grid gap-4 lg:grid-cols-2 xl:grid-cols-[50%_25%_25%]">
         <Card className="overflow-x-auto -mx-2 px-2 p-0">
@@ -204,6 +245,8 @@ export default function ProgramDashboard() {
         <Card className="p-4"><div className="mb-2 flex items-center"><div className="text-sm font-bold text-navy">Risk Summary</div><span className="flex-1" /><CopyChartButton svgRef={refRisk} title="Risk Summary" slug="risk" /></div>
           <Donut svgRef={refRisk} counts={d.risk_summary.counts} total={d.risk_summary.total} colors={{ critical: '#EF4444', high: '#F97316', medium: '#F59E0B', low: '#10B981' }} /></Card>
       </div>
+      </>}
+      {vis('by_workstream') && <>
       {/* bottom row */}
       <div className="grid gap-4 md:grid-cols-2">
         <Card className="p-4">
@@ -225,6 +268,33 @@ export default function ProgramDashboard() {
           </svg>
         </Card>
               </div>
+      </>}
+      {customize && cfg && (
+        <Modal wide title="Customize Dashboard" onClose={() => setCustomize(false)} footer={<>
+          <button onClick={() => setCustomize(false)} className="rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-semibold text-slate-600">Cancel</button>
+          <button onClick={async () => { await api('/preferences', 'POST', { dashboard_config: cfg }); setCustomize(false); toast.push('success', 'Dashboard saved ✓'); }} className="btn-glass-primary px-3 py-1.5 text-xs font-bold">Save</button>
+        </>}>
+          <div className="space-y-3 text-xs">
+            <label className="flex items-center gap-2 font-semibold"><input type="checkbox" checked={cfg.show_welcome_hero !== false} onChange={e => setCfg({ ...cfg, show_welcome_hero: e.target.checked })} /> Show Welcome Hero banner</label>
+            <FormField label="Welcome message (blank = smart default)"><input value={cfg.welcome_message || ''} onChange={e => setCfg({ ...cfg, welcome_message: e.target.value })} className={inputCls + ' w-full py-1.5 text-xs'} /></FormField>
+            <label className="flex items-center gap-2 font-semibold"><input type="checkbox" checked={cfg.unsplash_enabled !== false} onChange={e => setCfg({ ...cfg, unsplash_enabled: e.target.checked })} /> Daily Unsplash photo</label>
+            <label className="flex items-center gap-2 font-semibold"><input type="checkbox" checked={cfg.unsplash_daily_rotate !== false} onChange={e => setCfg({ ...cfg, unsplash_daily_rotate: e.target.checked })} /> Change photo automatically each day</label>
+            <FormField label="Photo collection"><select value={cfg.unsplash_category || 'nordic'} onChange={e => setCfg({ ...cfg, unsplash_category: e.target.value })} className={inputCls + ' w-full py-1.5 text-xs'}>{['nordic', 'coastal', 'mountains', 'architecture', 'minimal'].map(c => <option key={c}>{c}</option>)}</select></FormField>
+            <FormField label="Custom photo URL (optional https)"><input value={cfg.unsplash_custom_url || ''} onChange={e => setCfg({ ...cfg, unsplash_custom_url: e.target.value })} className={inputCls + ' w-full py-1.5 text-xs'} /></FormField>
+            <div>
+              <div className="mb-1 text-[10px] font-bold uppercase text-slate-400">Dashboard widgets (show / reorder)</div>
+              {(cfg.widgets || WIDGETS).map((w: any, i: number) => (
+                <div key={w.id} className="mb-1 flex items-center gap-2 rounded-lg border border-slate-100 px-2 py-1.5">
+                  <input type="checkbox" checked={w.visible !== false} onChange={e => { const ws = (cfg.widgets || WIDGETS).map((x: any, j: number) => j === i ? { ...x, visible: e.target.checked } : x); setCfg({ ...cfg, widgets: ws }); }} />
+                  <span className="flex-1 font-semibold">{(WIDGETS.find(x => x.id === w.id)?.label) || w.id}</span>
+                  <button onClick={() => { const ws = [...(cfg.widgets || WIDGETS)]; const [x] = ws.splice(i, 1); ws.splice(Math.max(0, i - 1), 0, x); setCfg({ ...cfg, widgets: ws }); }} className="rounded p-1 hover:bg-white"><ArrowUp size={12} /></button>
+                  <button onClick={() => { const ws = [...(cfg.widgets || WIDGETS)]; const [x] = ws.splice(i, 1); ws.splice(Math.min(ws.length, i + 1), 0, x); setCfg({ ...cfg, widgets: ws }); }} className="rounded p-1 hover:bg-white"><ArrowDown size={12} /></button>
+                </div>
+              ))}
+            </div>
+          </div>
+        </Modal>
+      )}
     </div>
   );
 }

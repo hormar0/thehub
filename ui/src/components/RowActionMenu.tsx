@@ -40,7 +40,7 @@ export default function RowActionMenu({ actions }: { actions: RowAction[] }) {
             <div key={i}>
               {a.divider && <div className="my-1 border-t border-slate-200/70" />}
               <button disabled={a.disabled} onClick={(e) => { e.stopPropagation(); setOpen(false); a.onClick(); }}
-                className={cn('flex w-full items-center gap-2 rounded-xl px-3 py-2 text-xs font-medium transition hover:bg-blue-500/10 hover:text-[#2563EB] disabled:opacity-40', a.destructive && 'text-rose-600 hover:bg-rose-500/10 hover:text-rose-600')}>
+                className={cn('flex w-full items-center gap-2 rounded-xl px-3 py-2 text-xs font-medium transition hover:bg-blue-500/10 hover:text-[#2563EB] disabled:opacity-40', a.destructive && 'text-rose-600 hover:bg-rose-500/10 hover:text-rose-600', a.active && 'bg-blue-500/10 text-[#2563EB]')}>
                 {a.icon && <a.icon size={15} />}{a.label}
               </button>
             </div>

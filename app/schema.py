@@ -395,6 +395,16 @@ CREATE TABLE IF NOT EXISTS roadmap_dependencies (
 CREATE INDEX IF NOT EXISTS idx_ri ON roadmap_items(program_id, track_id);
 CREATE INDEX IF NOT EXISTS idx_rdep ON roadmap_dependencies(program_id, source_item_id, target_item_id);
 
+CREATE TABLE IF NOT EXISTS user_preferences (
+    username TEXT PRIMARY KEY REFERENCES users(username) ON DELETE CASCADE,
+    theme_mode TEXT NOT NULL DEFAULT 'light' CHECK (theme_mode IN ('light','dark','system')),
+    background_preset TEXT NOT NULL DEFAULT 'icy_blue',
+    glass_intensity TEXT NOT NULL DEFAULT 'balanced' CHECK (glass_intensity IN ('subtle','balanced','deep')),
+    accent_color TEXT NOT NULL DEFAULT '#2563EB',
+    dashboard_config_json TEXT NOT NULL DEFAULT '{}',
+    updated_at TEXT
+);
+
 CREATE TABLE IF NOT EXISTS app_settings (
     key TEXT PRIMARY KEY,
     value TEXT NOT NULL DEFAULT ''
