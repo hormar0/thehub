@@ -1345,7 +1345,7 @@ async function go(){const m=document.getElementById('m');m.className='';
         self.send_response(code)
         self.send_header("Content-Type", content_type)
         if content_type == "text/html":
-            self.send_header("Cache-Control", "no-store, must-revalidate")
+            self.send_header("Cache-Control", "no-store, no-cache, must-revalidate")
         self.send_header("Content-Length", str(len(data)))
         self.end_headers()
         self.wfile.write(data)
