@@ -223,7 +223,7 @@ async function crawlApis() {
   check('shell menu shape', arrayFields(menu.sidebar_items, ['id', 'label', 'visible', 'pinned']) && arrayFields(menu.settings_submenus, ['id', 'label', 'visible']) && menu.is_admin === true);
   const menuIds = menu.sidebar_items.map(item => item.id);
   check('DB catalog menu is canonical with Roadmap + App Store and no duplicate Home/legacy/footer entries', menuIds.includes('roadmap') && menuIds.includes('app_store') && menuIds.filter(id => id === 'home').length === 1 && new Set(menuIds).size === menuIds.length && !menuIds.includes('dashboard') && !menuIds.includes('list') && !menuIds.includes('settings'));
-  check('Settings API supplies catalog metadata for every tile', menu.settings_submenus.length === 11 && menu.settings_submenus.some(tile => tile.id === 'mistral') && menu.settings_submenus.every(tile => fields(tile, ['group_name', 'label', 'subtitle', 'icon_key', 'position'])));
+  check('Settings API supplies catalog metadata for every tile', menu.settings_submenus.length === 12 && menu.settings_submenus.some(tile => tile.id === 'mistral') && menu.settings_submenus.some(tile => tile.id === 'industries') && menu.settings_submenus.every(tile => fields(tile, ['group_name', 'label', 'subtitle', 'icon_key', 'position'])));
   const users = await api('/users');
   check('UserSelect payload has no password columns', arrayFields(users, ['username', 'name', 'user_type']) && users.every(user => !('password' in user)));
   check('Workspace plan seat usage equals the live user count', workspacePlan.seats_used === users.length);
@@ -356,6 +356,8 @@ async function crawlApis() {
 
   const customers = await api('/customers');
   check('Settings Customers payload shape', arrayFields(customers, ['id', 'name', 'code', 'primary_contact_name', 'contract_count', 'program_count', 'status']));
+  const industries = await api('/industries?include_inactive=1');
+  check('Settings Industries payload has seeded rows and usage counts', arrayFields(industries.items, ['id', 'name', 'sort_order', 'active', 'usage_count']) && industries.items.length >= 16 && industries.items.some(item => item.name === 'Life Sciences & Pharmaceuticals'));
   const entities = await api('/entities');
   check('Settings Entities payload shape', arrayFields(entities, ['id', 'name', 'parent_id', 'lead_username', 'project_count', 'child_count', 'status']));
   check('Settings Programs payload shape', arrayFields(programs, ['id', 'name', 'owner', 'project_count', 'status']));
@@ -380,10 +382,15 @@ async function crawlApis() {
   check('Settings renders API catalog metadata with no hardcoded tile metadata or App Store tile', settingsLabels.every(label => menu.settings_submenus.some(tile => tile.label === label)) && settingsGroups.size === 3 && !settingsSource.includes('TILE_META') && settingsSource.includes('tile.group_name') && settingsSource.includes('tile.subtitle') && settingsSource.includes('TILE_ICONS[tile.icon_key]') && !settingsSource.includes('app_store'));
   const customerSelectSource = fs.readFileSync(path.join(UI, 'src/components/CustomerSelect.tsx'), 'utf8');
   const customerCardSource = fs.readFileSync(path.join(UI, 'src/components/views/CustomerCardView.tsx'), 'utf8');
+  const industrySelectSource = fs.readFileSync(path.join(UI, 'src/components/IndustrySelect.tsx'), 'utf8');
   const hubContextSource = fs.readFileSync(path.join(UI, 'src/store/HubContext.tsx'), 'utf8');
   const accountSource = fs.readFileSync(path.join(UI, 'src/components/AccountMenu.tsx'), 'utf8');
   const normalizedCustomerGate = "me?.role === 'admin' || me?.user_type === 'admin' || me?.permissions?.can_manage_customers";
   check('Customer list selector and card all use the same normalized permission gate', [settingsSource, customerSelectSource, customerCardSource].every(source => source.includes(normalizedCustomerGate)));
+  const quickCreateSource = settingsSource.split('{showNew && canManageCustomers && <Modal')[1]?.split('{edit && canManageCustomers')[0] || '';
+  check('Customer industry editors use the live selector and Step 1 stays two fields', [settingsSource, customerCardSource].every(source => source.includes('<IndustrySelect') && !source.includes('TextField label="Industry"')) && (quickCreateSource.match(/<FormField/g) || []).length === 2 && quickCreateSource.includes('Customer Name *') && quickCreateSource.includes('Country *') && !quickCreateSource.includes('Industry'));
+  check('IndustrySelect preserves legacy values and broadcasts admin creates', industrySelectSource.includes("api<{ items: IndustryItem[] }>('/industries')") && industrySelectSource.includes("hub:industries-changed") && industrySelectSource.includes('— Select industry —') && industrySelectSource.includes('(not in list)') && industrySelectSource.includes('<Modal') && industrySelectSource.includes('+ Add'));
+  check('Settings Industries has responsive management and portal confirmations', settingsSource.includes('function IndustriesTab()') && settingsSource.includes('Search industries') && settingsSource.includes('statusFilter') && settingsSource.includes('Linked Customers') && settingsSource.includes('sm:hidden') && settingsSource.includes('<RowActionMenu') && settingsSource.includes('<ConfirmDialog') && settingsSource.includes('ArrowUp') && settingsSource.includes('ArrowDown'));
   check('Read-only Customer UX hides mutation controls and closes protected modals', settingsSource.includes('CUSTOMER_READ_ONLY_MESSAGE') && settingsSource.includes('...(canManageCustomers ? [') && settingsSource.includes('showNew && canManageCustomers') && customerSelectSource.includes('showNew && canManageCustomers') && customerCardSource.includes('canManageCustomers && <ActionMenu') && customerCardSource.includes('personEdit && canManageCustomers') && customerCardSource.includes('archiveConfirm && canManageCustomers'));
   check('Current-user saves refresh /api/me and Settings without logout', hubContextSource.includes("api<Me>('/me')") && hubContextSource.includes("window.addEventListener('hub:me-changed', refresh)") && settingsSource.includes("window.dispatchEvent(new Event('hub:me-changed'))") && settingsSource.includes("window.addEventListener('hub:me-changed', load)"));
   const dashboardSource = fs.readFileSync(path.join(UI, 'src/components/views/ProgramDashboard.tsx'), 'utf8');
@@ -454,6 +461,7 @@ async function renderSmoke() {
       ['Readiness', '/src/components/ModuleView.tsx', { endpoint: '/readiness', title: 'Readiness', columns: [] }],
       ['Resources', '/src/components/views/ResourcesView.tsx', {}],
       ['Settings', '/src/components/views/SettingsView.tsx', {}],
+      ['Industry Select', '/src/components/IndustrySelect.tsx', { value: 'Legacy Industry', onChange() {} }],
       ['Sidebar', '/src/components/Sidebar.tsx', {}],
       ['Account Menu expanded', '/src/components/AccountMenu.tsx', { collapsed: false, onNavigate() {} }],
       ['Account Menu collapsed', '/src/components/AccountMenu.tsx', { collapsed: true, onNavigate() {} }],

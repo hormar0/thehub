@@ -1,4 +1,5 @@
 """Database schema and seed data for the Milestone Hub control center."""
+import hashlib
 import json
 import sqlite3
 
@@ -666,6 +667,41 @@ CREATE TABLE IF NOT EXISTS evidence (
 
 MOKAFOR_ADMIN_MIGRATION = "001_promote_mokafor_to_admin"
 ADMIN_SIDEBAR_MIGRATION = "002_align_admin_sidebar_menu"
+INDUSTRIES_SEED_MIGRATION = "003_seed_industries"
+INDUSTRIES_MENU_MIGRATION = "004_register_industries_settings"
+
+INDUSTRIES_SEED = [
+    "Life Sciences & Pharmaceuticals",
+    "Manufacturing & Industrial",
+    "Energy & Utilities",
+    "Retail & Consumer Goods",
+    "Financial Services",
+    "Technology & Software",
+    "Telecom & Media",
+    "Logistics & Transport",
+    "Healthcare",
+    "Chemicals",
+    "Automotive",
+    "Aerospace & Defense",
+    "Construction & Engineering",
+    "Food & Beverage",
+    "Professional Services",
+    "Public Sector",
+]
+
+INDUSTRIES_TABLE_SQL = """CREATE TABLE IF NOT EXISTS industries (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL UNIQUE COLLATE NOCASE,
+    sort_order INTEGER NOT NULL DEFAULT 0,
+    active INTEGER NOT NULL DEFAULT 1,
+    created_at TEXT,
+    updated_at TEXT
+)"""
+
+
+def _industry_id(name):
+    digest = hashlib.md5(name.casefold().encode("utf-8"), usedforsecurity=False).hexdigest()[:10].upper()
+    return "IND-" + digest
 
 
 def migrate_mokafor_admin(db: sqlite3.Connection):
@@ -712,16 +748,17 @@ NAV_CATALOG_SEED = [
 
 SETTINGS_CATALOG_SEED = [
     ("customers", "Organization", "Customers", "Accounts & web lookup", "customers", 0, 0),
-    ("entities", "Organization", "Entities", "Markets & plants", "entities", 1, 0),
-    ("programs", "Organization", "Programs", "Portfolios & types", "programs", 2, 0),
-    ("contracts", "Organization", "Contracts", "Rates & budgets", "contracts", 3, 0),
-    ("mapping", "Organization", "Mapping", "Program-project links", "mapping", 4, 0),
-    ("users", "Access & Navigation", "Users & Roles", "User types & capabilities", "users", 5, 1),
-    ("role_menus", "Access & Navigation", "Role Menus & Sub-Menus", "Sidebar & tiles per role", "role_menus", 6, 1),
-    ("display", "Display & System", "Display & Theme", "Light, Dark, background & Unsplash", "display", 7, 0),
-    ("billing", "Display & System", "Billing Defaults", "Currency & notices", "billing", 8, 0),
-    ("mail", "Display & System", "Mail SMTP", "Email server setup", "mail", 9, 1),
-    ("mistral", "Display & System", "Mistral AI", "API key, model & Hub chat", "mistral", 10, 1),
+    ("industries", "Organization", "Industries", "Shared customer classifications", "industries", 1, 0),
+    ("entities", "Organization", "Entities", "Markets & plants", "entities", 2, 0),
+    ("programs", "Organization", "Programs", "Portfolios & types", "programs", 3, 0),
+    ("contracts", "Organization", "Contracts", "Rates & budgets", "contracts", 4, 0),
+    ("mapping", "Organization", "Mapping", "Program-project links", "mapping", 5, 0),
+    ("users", "Access & Navigation", "Users & Roles", "User types & capabilities", "users", 6, 1),
+    ("role_menus", "Access & Navigation", "Role Menus & Sub-Menus", "Sidebar & tiles per role", "role_menus", 7, 1),
+    ("display", "Display & System", "Display & Theme", "Light, Dark, background & Unsplash", "display", 8, 0),
+    ("billing", "Display & System", "Billing Defaults", "Currency & notices", "billing", 9, 0),
+    ("mail", "Display & System", "Mail SMTP", "Email server setup", "mail", 10, 1),
+    ("mistral", "Display & System", "Mistral AI", "API key, model & Hub chat", "mistral", 11, 1),
 ]
 
 ROLE_MENU_SEEDS = {
@@ -797,6 +834,52 @@ def migrate_admin_sidebar(db: sqlite3.Connection):
         normalized.append(item)
     db.execute("UPDATE role_menu_configs SET sidebar_items_json=?, updated_at=CURRENT_TIMESTAMP WHERE user_type='admin'", (json.dumps(normalized),))
     db.execute("INSERT OR IGNORE INTO schema_migrations (name) VALUES (?)", (ADMIN_SIDEBAR_MIGRATION,))
+    return True
+
+
+def migrate_industries(db: sqlite3.Connection):
+    db.execute(INDUSTRIES_TABLE_SQL)
+    db.execute("""CREATE TABLE IF NOT EXISTS schema_migrations (
+        name TEXT PRIMARY KEY,
+        applied_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+    )""")
+    if not db.execute("SELECT 1 FROM schema_migrations WHERE name=?", (INDUSTRIES_SEED_MIGRATION,)).fetchone():
+        if not db.execute("SELECT 1 FROM industries LIMIT 1").fetchone():
+            db.executemany("""INSERT OR IGNORE INTO industries (id, name, sort_order, active, created_at, updated_at)
+                VALUES (?,?,?,1,datetime('now'),datetime('now'))""",
+                [(_industry_id(name), name, position) for position, name in enumerate(INDUSTRIES_SEED)])
+        db.execute("INSERT OR IGNORE INTO schema_migrations (name) VALUES (?)", (INDUSTRIES_SEED_MIGRATION,))
+    next_order = db.execute("SELECT COALESCE(MAX(sort_order), -1) + 1 FROM industries").fetchone()[0]
+    legacy_names = db.execute("""SELECT DISTINCT industry FROM customers
+        WHERE industry IS NOT NULL AND TRIM(industry)<>'' ORDER BY industry COLLATE NOCASE""").fetchall()
+    for row in legacy_names:
+        name = str(row[0])
+        cursor = db.execute("""INSERT OR IGNORE INTO industries (id, name, sort_order, active, created_at, updated_at)
+            VALUES (?,?,?,1,datetime('now'),datetime('now'))""", (_industry_id(name), name, next_order))
+        if cursor.rowcount:
+            next_order += 1
+    db.executemany("INSERT OR IGNORE INTO settings_catalog (id, group_name, label, subtitle, icon_key, position, admin_only) VALUES (?,?,?,?,?,?,?)", SETTINGS_CATALOG_SEED)
+    for item_id, group_name, label, subtitle, icon_key, position, admin_only in SETTINGS_CATALOG_SEED:
+        db.execute("""UPDATE settings_catalog SET group_name=?, label=?, subtitle=?, icon_key=?, position=?, admin_only=?
+            WHERE id=?""", (group_name, label, subtitle, icon_key, position, admin_only, item_id))
+    if db.execute("SELECT 1 FROM schema_migrations WHERE name=?", (INDUSTRIES_MENU_MIGRATION,)).fetchone():
+        return False
+    role = db.execute("SELECT settings_submenus_json FROM role_menu_configs WHERE user_type='admin'").fetchone()
+    if not role:
+        return False
+    stored = [dict(item) for item in _stored_items(role[0]) if item.get("id") != "industries"]
+    stored_ids = {item["id"] for item in stored}
+    for item_id, _group, _label, _subtitle, _icon, _position, _admin_only in SETTINGS_CATALOG_SEED:
+        if item_id != "industries" and item_id not in stored_ids:
+            stored.append({"id": item_id, "visible": item_id in ROLE_MENU_SEEDS["admin"]["settings"]})
+    insert_at = next((index + 1 for index, item in enumerate(stored) if item.get("id") == "customers"), len(stored))
+    stored.insert(insert_at, {"id": "industries", "visible": True})
+    for position, item in enumerate(stored):
+        item["position"] = position
+        if item.get("id") == "industries":
+            item["visible"] = True
+    db.execute("UPDATE role_menu_configs SET settings_submenus_json=?, updated_at=CURRENT_TIMESTAMP WHERE user_type='admin'", (json.dumps(stored),))
+    db.execute("INSERT OR IGNORE INTO schema_migrations (name) VALUES (?)", (INDUSTRIES_MENU_MIGRATION,))
     return True
 
 
@@ -912,6 +995,7 @@ def migrate_menu_configs(db):
     legacy_items = _stored_items(legacy_row[0]) if legacy_row else []
     admin_row = db.execute("SELECT updated_at FROM role_menu_configs WHERE user_type='admin'").fetchone()
     admin_sidebar_current = bool(admin_row and admin_row["updated_at"] and db.execute("SELECT 1 FROM schema_migrations WHERE name=?", (ADMIN_SIDEBAR_MIGRATION,)).fetchone())
+    admin_settings_current = bool(admin_row and admin_row["updated_at"] and db.execute("SELECT 1 FROM schema_migrations WHERE name=?", (INDUSTRIES_MENU_MIGRATION,)).fetchone())
     for user_type in ROLE_MENU_SEEDS:
         row = db.execute("SELECT * FROM role_menu_configs WHERE user_type=?", (user_type,)).fetchone()
         if not row:
@@ -920,7 +1004,8 @@ def migrate_menu_configs(db):
         if user_type == "admin" and legacy_items and not row["updated_at"]:
             stored_sidebar = legacy_items
         sidebar = stored_sidebar if user_type == "admin" and admin_sidebar_current else _migrate_role_items(_catalog_rows(db, "nav_catalog"), stored_sidebar, user_type, "sidebar")
-        settings = _migrate_role_items(_catalog_rows(db, "settings_catalog"), _stored_items(row["settings_submenus_json"]), user_type, "settings")
+        stored_settings = _stored_items(row["settings_submenus_json"])
+        settings = stored_settings if user_type == "admin" and admin_settings_current else _migrate_role_items(_catalog_rows(db, "settings_catalog"), stored_settings, user_type, "settings")
         db.execute("UPDATE role_menu_configs SET sidebar_items_json=?, settings_submenus_json=? WHERE user_type=?", (json.dumps(sidebar), json.dumps(settings), user_type))
     db.execute("DELETE FROM app_settings WHERE key='sidebar_menu_config'")
 

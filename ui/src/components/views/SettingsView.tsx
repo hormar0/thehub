@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
-import { Building2, Map, Layers, FileText, Link2, Users, SlidersHorizontal, Palette, Coins, Mail, ArrowUp, ArrowDown, Pencil, Archive, Trash2, FolderInput, RefreshCw, Sparkles, UserPlus } from 'lucide-react';
+import { Building2, Factory, Map, Layers, FileText, Link2, Users, SlidersHorizontal, Palette, Coins, Mail, ArrowUp, ArrowDown, Pencil, Archive, RotateCcw, Trash2, FolderInput, RefreshCw, Sparkles, UserPlus } from 'lucide-react';
 import { api, ApiError } from '../../lib/api';
 import { useHub } from '../../store/HubContext';
 import { applyPreferences, type Preferences } from '../../lib/preferences';
@@ -8,6 +8,7 @@ import { Card, EmptyState, ErrorState, LoadingState, inputCls } from '../ui';
 import { ConfirmDialog, FormField, Modal, useToast } from '../Dialog';
 import RowActionMenu from '../RowActionMenu';
 import UserSelect from '../UserSelect';
+import IndustrySelect, { type IndustryItem } from '../IndustrySelect';
 import CustomerSelect from '../CustomerSelect';
 import CustomerCardView from './CustomerCardView';
 import MailSettings from './MailSettings';
@@ -124,11 +125,161 @@ function CustomersTab({ onOpenCustomer }: { onOpenCustomer: (id: string, addPers
         <FormField label="Country *"><input required value={newCustomer.country} onChange={event => setNewCustomer({ ...newCustomer, country: event.target.value })} className={inputCls + ' py-1.5 text-xs'} /></FormField>
       </Modal>}
       {edit && canManageCustomers && <Modal title="Edit Company Profile" onClose={() => setEdit(null)} wide footer={<><button type="button" className={secondaryCls} onClick={() => setEdit(null)}>Cancel</button><button type="button" className={secondaryCls} disabled={busy} onClick={() => enrich(edit)}>Refresh Logo & Info</button><button type="button" className={buttonCls} disabled={busy || !edit.name?.trim()} onClick={save}>{busy ? 'Saving…' : 'Save'}</button></>}>
-        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2"><TextField label="Customer Name *" required value={edit.name || ''} onChange={value => setEdit({ ...edit, name: value })} /><TextField label="Legal name" value={edit.legal_name || ''} onChange={value => setEdit({ ...edit, legal_name: value })} /><TextField label="Code" value={edit.code || ''} onChange={value => setEdit({ ...edit, code: value })} /><TextField label="Country" value={edit.country || ''} onChange={value => setEdit({ ...edit, country: value })} /><TextField label="Country code" value={edit.country_code || ''} onChange={value => setEdit({ ...edit, country_code: value })} /><TextField label="City" value={edit.city || ''} onChange={value => setEdit({ ...edit, city: value })} /><TextField label="Website" type="url" value={edit.website || ''} onChange={value => setEdit({ ...edit, website: value })} /><TextField label="Industry" value={edit.industry || ''} onChange={value => setEdit({ ...edit, industry: value })} /></div>
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2"><TextField label="Customer Name *" required value={edit.name || ''} onChange={value => setEdit({ ...edit, name: value })} /><TextField label="Legal name" value={edit.legal_name || ''} onChange={value => setEdit({ ...edit, legal_name: value })} /><TextField label="Code" value={edit.code || ''} onChange={value => setEdit({ ...edit, code: value })} /><TextField label="Country" value={edit.country || ''} onChange={value => setEdit({ ...edit, country: value })} /><TextField label="Country code" value={edit.country_code || ''} onChange={value => setEdit({ ...edit, country_code: value })} /><TextField label="City" value={edit.city || ''} onChange={value => setEdit({ ...edit, city: value })} /><TextField label="Website" type="url" value={edit.website || ''} onChange={value => setEdit({ ...edit, website: value })} /><FormField label="Industry"><IndustrySelect value={edit.industry || ''} onChange={value => setEdit({ ...edit, industry: value })} /></FormField></div>
         <FormField label="Summary"><textarea rows={3} value={edit.summary || ''} onChange={event => setEdit({ ...edit, summary: event.target.value })} className={inputCls + ' mt-3'} /></FormField>
         <FormField label="Notes"><textarea rows={3} value={edit.notes || ''} onChange={event => setEdit({ ...edit, notes: event.target.value })} className={inputCls} /></FormField>
       </Modal>}
       {remove && canManageCustomers && <ConfirmDialog title="Delete customer?" destructive confirmLabel="Delete" message={`Delete ${remove.name}? Linked customers cannot be deleted.`} onCancel={() => setRemove(null)} onConfirm={async () => { try { await api('/customers/delete', 'POST', { id: remove.id }); setRemove(null); load(); } catch (reason) { setError(errorText(reason)); setRemove(null); } }} />}
+    </Card>
+  );
+}
+
+type IndustryForm = { id: string; name: string; sort_order: string; active: boolean; sync_customers: boolean };
+
+function IndustriesTab() {
+  const toast = useToast();
+  const { state } = useHub();
+  const isAdmin = state.me?.role === 'admin';
+  const [rows, setRows] = useState<IndustryItem[] | null>(null);
+  const [query, setQuery] = useState('');
+  const [statusFilter, setStatusFilter] = useState<'active' | 'archived' | 'all'>('active');
+  const [edit, setEdit] = useState<IndustryForm | null>(null);
+  const [remove, setRemove] = useState<IndustryItem | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const [editError, setEditError] = useState('');
+
+  const load = useCallback(async () => {
+    try {
+      const result = await api<{ items: IndustryItem[] }>('/industries?include_inactive=1');
+      setRows(result.items);
+      setError('');
+    } catch (reason) {
+      setError(errorText(reason));
+    }
+  }, []);
+
+  useEffect(() => {
+    void load();
+    const refresh = () => { void load(); };
+    window.addEventListener('hub:industries-changed', refresh);
+    return () => window.removeEventListener('hub:industries-changed', refresh);
+  }, [load]);
+
+  const changed = () => window.dispatchEvent(new Event('hub:industries-changed'));
+  const openCreate = () => {
+    setEditError('');
+    setEdit({ id: '', name: '', sort_order: String(rows?.length || 0), active: true, sync_customers: true });
+  };
+  const openEdit = (row: IndustryItem) => {
+    setEditError('');
+    setEdit({ id: row.id, name: row.name, sort_order: String(row.sort_order), active: Boolean(row.active), sync_customers: true });
+  };
+  const save = async () => {
+    if (!edit) return;
+    const sortOrder = Number(edit.sort_order);
+    if (!edit.name.trim() || !Number.isInteger(sortOrder)) {
+      setEditError('Enter a name and a whole-number sort order.');
+      return;
+    }
+    setBusy(true);
+    setEditError('');
+    try {
+      await api('/industries', 'POST', { id: edit.id || undefined, name: edit.name.trim(), sort_order: sortOrder, active: edit.active ? 1 : 0, sync_customers: edit.sync_customers });
+      changed();
+      setEdit(null);
+      toast.push('success', edit.id ? 'Industry saved' : 'Industry added');
+    } catch (reason) {
+      setEditError(errorText(reason));
+    } finally {
+      setBusy(false);
+    }
+  };
+  const setStatus = async (row: IndustryItem) => {
+    setBusy(true);
+    setError('');
+    try {
+      await api(`/industries/${encodeURIComponent(row.id)}/status`, 'POST', { active: row.active ? 0 : 1 });
+      changed();
+      toast.push('success', row.active ? 'Industry archived; customer values preserved' : 'Industry restored');
+    } catch (reason) {
+      setError(errorText(reason));
+    } finally {
+      setBusy(false);
+    }
+  };
+  const move = async (row: IndustryItem, offset: number) => {
+    if (!rows) return;
+    const from = rows.findIndex(item => item.id === row.id);
+    const to = from + offset;
+    if (from < 0 || to < 0 || to >= rows.length) return;
+    const reordered = [...rows];
+    [reordered[from], reordered[to]] = [reordered[to], reordered[from]];
+    setBusy(true);
+    setError('');
+    try {
+      const updates = reordered.map((item, index) => ({ item, index })).filter(({ item, index }) => item.sort_order !== index);
+      for (const { item, index } of updates) await api('/industries', 'POST', { id: item.id, name: item.name, sort_order: index, active: item.active });
+      changed();
+      toast.push('success', 'Industry order updated');
+    } catch (reason) {
+      setError(errorText(reason));
+    } finally {
+      setBusy(false);
+    }
+  };
+  const removeIndustry = async () => {
+    if (!remove) return;
+    setBusy(true);
+    setError('');
+    try {
+      await api('/industries/delete', 'POST', { id: remove.id });
+      changed();
+      setRemove(null);
+      toast.push('success', 'Industry deleted');
+    } catch (reason) {
+      setError(errorText(reason));
+      setRemove(null);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const visibleRows = (rows || []).filter(row => {
+    const matchesStatus = statusFilter === 'all' || (statusFilter === 'active' ? Boolean(row.active) : !row.active);
+    return matchesStatus && (!query.trim() || row.name.toLowerCase().includes(query.trim().toLowerCase()));
+  });
+  const statusPill = (row: IndustryItem) => <span className={cn('inline-flex rounded-full px-2 py-0.5 text-[10px] font-bold', row.active ? 'bg-emerald-100 text-emerald-700' : 'bg-slate-200 text-slate-600')}>{row.active ? 'Active' : 'Archived'}</span>;
+  const reorderButtons = (row: IndustryItem) => {
+    const index = (rows || []).findIndex(item => item.id === row.id);
+    return <div className="flex shrink-0 items-center gap-1"><button type="button" aria-label={`Move ${row.name} up`} title="Move up" disabled={!isAdmin || busy || index <= 0} onClick={() => void move(row, -1)} className="rounded-lg border border-slate-200 p-1.5 text-slate-600 hover:bg-blue-500/10 disabled:opacity-30"><ArrowUp size={13} /></button><button type="button" aria-label={`Move ${row.name} down`} title="Move down" disabled={!isAdmin || busy || index < 0 || index >= (rows?.length || 0) - 1} onClick={() => void move(row, 1)} className="rounded-lg border border-slate-200 p-1.5 text-slate-600 hover:bg-blue-500/10 disabled:opacity-30"><ArrowDown size={13} /></button></div>;
+  };
+  const actions = (row: IndustryItem) => [
+    { label: 'Edit', icon: Pencil, onClick: () => openEdit(row) },
+    { label: row.active ? 'Archive' : 'Restore', icon: row.active ? Archive : RotateCcw, onClick: () => { void setStatus(row); } },
+    ...(row.usage_count === 0 ? [{ label: 'Delete', icon: Trash2, destructive: true, divider: true, onClick: () => setRemove(row) }] : []),
+  ];
+
+  return (
+    <Card className="p-4">
+      <div className="mb-4 flex flex-col gap-2 lg:flex-row lg:flex-wrap lg:items-center">
+        <input aria-label="Search industries" value={query} onChange={event => setQuery(event.target.value)} placeholder="Search industries…" className={inputCls + ' input-glass w-full rounded-xl py-1.5 text-xs lg:max-w-xs'} />
+        <div className="flex flex-wrap gap-1" aria-label="Industry status filter">{(['active', 'archived', 'all'] as const).map(filter => <button type="button" key={filter} aria-pressed={statusFilter === filter} onClick={() => setStatusFilter(filter)} className={cn('rounded-full border px-3 py-1.5 text-[11px] font-bold capitalize', statusFilter === filter ? 'border-blue-600 bg-blue-600 text-white' : 'border-slate-200 bg-[var(--surface-soft)] text-slate-600')}>{filter}</button>)}</div>
+        <span className="flex-1" />{isAdmin && <button type="button" disabled={busy} onClick={openCreate} className={buttonCls + ' w-full sm:w-auto'}>+ Add Industry</button>}
+      </div>
+      {error && <div className="mb-3"><ErrorState message={error} /></div>}
+      {!rows ? <LoadingState label="Loading industries…" /> : visibleRows.length === 0 ? <EmptyState>No industries match this view.</EmptyState> : <>
+        <div className="hidden overflow-x-auto sm:block"><table className="w-full min-w-[680px] text-xs"><thead><tr className="border-b text-left text-[10px] uppercase text-slate-400"><th className="px-2 py-2">Name</th><th>Linked Customers</th><th>Status</th><th>Order</th><th><span className="sr-only">Actions</span></th></tr></thead><tbody>{visibleRows.map(row => <tr key={row.id} className="border-b border-slate-100"><td className="max-w-0 px-2 py-2"><div className="break-words font-bold text-navy">{row.name}</div><div className="text-[10px] font-normal text-slate-400">{row.id}</div></td><td>{row.usage_count}</td><td>{statusPill(row)}</td><td>{reorderButtons(row)}</td><td className="text-right">{isAdmin && <RowActionMenu label={`Actions for industry ${row.name}`} actions={actions(row)} />}</td></tr>)}</tbody></table></div>
+        <div className="space-y-2 sm:hidden">{visibleRows.map(row => <article key={row.id} className="min-w-0 rounded-xl border border-slate-200 bg-[var(--surface-soft)] p-3"><div className="flex items-start gap-2"><div className="min-w-0 flex-1"><h4 className="break-words text-sm font-bold text-navy">{row.name}</h4><div className="mt-0.5 break-all text-[10px] text-slate-400">{row.id}</div></div>{isAdmin && <RowActionMenu label={`Actions for industry ${row.name}`} actions={actions(row)} />}</div><div className="mt-3 flex flex-wrap items-center gap-2 text-[11px] text-slate-500"><span>Linked Customers: <strong className="text-navy">{row.usage_count}</strong></span>{statusPill(row)}</div><div className="mt-3 flex items-center justify-between gap-2"><span className="text-[10px] font-bold uppercase text-slate-400">Order</span>{reorderButtons(row)}</div></article>)}</div>
+      </>}
+      {edit && isAdmin && <Modal title={edit.id ? 'Edit Industry' : 'Add Industry'} onClose={() => setEdit(null)} footer={<><button type="button" className={secondaryCls} onClick={() => setEdit(null)}>Cancel</button><button type="button" className={buttonCls} disabled={busy || !edit.name.trim()} onClick={() => void save()}>{busy ? 'Saving…' : 'Save Industry'}</button></>}>
+        {editError && <div className="mb-3"><ErrorState message={editError} /></div>}
+        <FormField label="Name *"><input autoFocus required aria-label="Industry name" value={edit.name} onChange={event => setEdit({ ...edit, name: event.target.value })} className={inputCls + ' input-glass rounded-xl py-1.5 text-xs'} /></FormField>
+        <FormField label="Sort order"><input aria-label="Industry sort order" type="number" step={1} value={edit.sort_order} onChange={event => setEdit({ ...edit, sort_order: event.target.value })} className={inputCls + ' input-glass rounded-xl py-1.5 text-xs'} /></FormField>
+        <label className="mb-3 flex items-center gap-2 text-xs font-semibold text-slate-600"><input type="checkbox" checked={edit.active} onChange={event => setEdit({ ...edit, active: event.target.checked })} />Active</label>
+        {edit.id && <label className="flex items-start gap-2 text-xs font-semibold text-slate-600"><input type="checkbox" className="mt-0.5" checked={edit.sync_customers} onChange={event => setEdit({ ...edit, sync_customers: event.target.checked })} /><span>Update matching customers when renaming<span className="mt-1 block text-[11px] font-normal text-slate-500">Existing customer values are otherwise preserved.</span></span></label>}
+      </Modal>}
+      {remove && isAdmin && <ConfirmDialog title="Delete industry?" destructive confirmLabel="Delete" message={`Delete ${remove.name}? This is only allowed while no customers reference it.`} onCancel={() => setRemove(null)} onConfirm={() => void removeIndustry()} />}
     </Card>
   );
 }
@@ -380,6 +531,7 @@ function DisplayTab() {
 
 const TILE_ICONS: Record<string, React.ElementType> = {
   customers: Building2,
+  industries: Factory,
   entities: Map,
   programs: Layers,
   contracts: FileText,
@@ -438,7 +590,7 @@ export default function SettingsView() {
     return <div className="w-full min-w-0">
       <div className="mb-4 flex flex-wrap items-center gap-2"><button type="button" onClick={() => customerRoute ? setCustomerRoute(null) : setSub(null)} className={secondaryCls}>{customerRoute ? '← Customers' : '← Settings'}</button><h2 className="text-lg font-bold text-navy">{customerRoute ? 'Customer Card' : selected?.label || sub}</h2></div>
       {sub === 'customers' && (customerRoute ? <CustomerCardView key={`${customerRoute.id}:${customerRoute.addPerson ? 'add' : 'view'}`} customerId={customerRoute.id} initialAddPerson={customerRoute.addPerson} onBack={() => setCustomerRoute(null)} /> : <CustomersTab onOpenCustomer={(id, addPerson = false) => setCustomerRoute({ id, addPerson })} />)}
-      {sub === 'entities' && <EntitiesTab />}{sub === 'programs' && <ProgramsTab onManageMapping={() => setSub('mapping')} />}{sub === 'contracts' && <ContractsTab />}{sub === 'mapping' && <MappingTab />}{sub === 'users' && <UsersTab />}{sub === 'role_menus' && <RoleMenusTab />}{sub === 'display' && <DisplayTab />}{sub === 'billing' && <BillingDefaults />}{sub === 'mail' && <MailSettings />}{sub === 'mistral' && <MistralSettings />}
+      {sub === 'industries' && <IndustriesTab />}{sub === 'entities' && <EntitiesTab />}{sub === 'programs' && <ProgramsTab onManageMapping={() => setSub('mapping')} />}{sub === 'contracts' && <ContractsTab />}{sub === 'mapping' && <MappingTab />}{sub === 'users' && <UsersTab />}{sub === 'role_menus' && <RoleMenusTab />}{sub === 'display' && <DisplayTab />}{sub === 'billing' && <BillingDefaults />}{sub === 'mail' && <MailSettings />}{sub === 'mistral' && <MistralSettings />}
     </div>;
   }
   const visible = (submenus || []).filter(tile => tile.visible !== false && (!query || `${tile.label} ${tile.subtitle} ${tile.group_name}`.toLowerCase().includes(query.toLowerCase())));

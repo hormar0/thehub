@@ -31,7 +31,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse, parse_qs
 from xml.etree import ElementTree as ET
 
-from schema import SCHEMA, seed, seed_columns, seed_menu_catalogs, migrate_menu_configs, reset_role_menu, seed_starter_entities, seed_workspace_plan, WORKSPACE_PLAN_DEFAULTS, MOKAFOR_ADMIN_MIGRATION, migrate_mokafor_admin, ADMIN_SIDEBAR_MIGRATION, migrate_admin_sidebar
+from schema import SCHEMA, seed, seed_columns, seed_menu_catalogs, migrate_menu_configs, reset_role_menu, seed_starter_entities, seed_workspace_plan, WORKSPACE_PLAN_DEFAULTS, MOKAFOR_ADMIN_MIGRATION, migrate_mokafor_admin, ADMIN_SIDEBAR_MIGRATION, migrate_admin_sidebar, INDUSTRIES_SEED_MIGRATION, INDUSTRIES_MENU_MIGRATION, migrate_industries
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 PROJECT_ROOT = os.path.dirname(BASE_DIR)
@@ -40,7 +40,7 @@ NIGHTLY_SCRIPT = os.path.join(PROJECT_ROOT, "scripts", "nightly_test_agent.py")
 NIGHTLY_RUN_LOCK = threading.Lock()
 MAX_BODY_BYTES = 12 * 1024 * 1024
 LOGO_MAX_BYTES = 200 * 1024
-APP_VERSION = "34.8.0"
+APP_VERSION = "34.9.0"
 WORKSPACE_PLAN_STATUSES = {"trial", "active", "past_due", "enterprise"}
 USER_TYPE_LABELS = {
     "admin": "Administrator",
@@ -894,6 +894,7 @@ def init_db():
     seed_workspace_plan(db)
     migrate_menu_configs(db)
     migrate_admin_sidebar(db)
+    migrate_industries(db)
     seed_starter_entities(db)
     db.commit()
 
@@ -1269,6 +1270,22 @@ def _enrich_warning(out, source, exc=None):
         out["warning"] = " | ".join(part for part in (existing, message) if part)
 
 
+def _canonical_active_industry(value):
+    candidate = _enrich_text(value)
+    if not candidate:
+        return ""
+    db = None
+    try:
+        db = get_db()
+        match = db.execute("SELECT name FROM industries WHERE active=1 AND name=? COLLATE NOCASE", (candidate,)).fetchone()
+        return match["name"] if match else candidate
+    except Exception:
+        return candidate
+    finally:
+        if db is not None:
+            db.close()
+
+
 def enrich_customer_from_web(name, country="", country_code=""):
     name = _enrich_text(name)
     country = _enrich_text(country)
@@ -1403,7 +1420,8 @@ def enrich_customer_from_web(name, country="", country_code=""):
 
                     e2 = out["enriched"]
                     e2["website"] = _enrich_text(e2.get("website")) or pval("P856")
-                    e2["industry"] = _enrich_text(e2.get("industry")) or label(pval("P452"))
+                    wikidata_industry = label(pval("P452"))
+                    e2["industry"] = _enrich_text(e2.get("industry")) or _canonical_active_industry(wikidata_industry)
                     e2["city"] = _enrich_text(e2.get("city")) or label(pval("P159"))
                     descriptions = _enrich_dict(entity.get("descriptions"))
                     english = _enrich_dict(descriptions.get("en"))
@@ -1630,6 +1648,16 @@ def merged_dashboard_config(value):
     widgets.extend(w for w in DEFAULT_DASHBOARD_CFG["widgets"] if w["id"] not in seen)
     merged["widgets"] = widgets
     return merged
+
+
+def _industry_items(db, include_inactive=False):
+    where = "" if include_inactive else "WHERE i.active=1"
+    return rows(db.execute(f"""SELECT i.id, i.name, i.sort_order, i.active, COUNT(c.id) AS usage_count
+        FROM industries i
+        LEFT JOIN customers c ON c.industry COLLATE NOCASE = i.name COLLATE NOCASE
+        {where}
+        GROUP BY i.id, i.name, i.sort_order, i.active
+        ORDER BY i.sort_order ASC, i.name ASC"""))
 
 
 def _role_user_types(db):
@@ -3232,6 +3260,11 @@ async function go(){const m=document.getElementById('m');m.className='';
                 "plan": _workspace_plan(db),
                 "version": APP_VERSION,
             })
+        if path == "/api/industries":
+            me = self._user()
+            if not me: return self._send(401, {"error": "Not logged in"})
+            include_inactive = _bool_value(query_value(query_params(self.path), "include_inactive"))
+            return self._send(200, {"items": _industry_items(db, include_inactive)})
         customer_match = re.fullmatch(r"/api/customers/([^/]+)", path)
         if customer_match:
             me = self._user()
@@ -3795,6 +3828,74 @@ async function go(){const m=document.getElementById('m');m.className='';
             db.close()
 
     def _do_post(self, path, body, db):
+        if path == "/api/industries":
+            me = self._user()
+            if not me: return self._send(401, {"error": "Not logged in"})
+            if not _is_admin(me): return self._send(403, {"error": "admin only"})
+            raw_name = body.get("name")
+            name = raw_name.strip() if isinstance(raw_name, str) else ""
+            if not name: return self._send(400, {"error": "name must not be empty"})
+            industry_id = str(body.get("id") or "").strip()
+            existing = db.execute("SELECT * FROM industries WHERE id=?", (industry_id,)).fetchone() if industry_id else None
+            if industry_id and not existing: return self._send(404, {"error": "industry not found"})
+            if db.execute("SELECT 1 FROM industries WHERE name=? COLLATE NOCASE AND id<>?", (name, industry_id)).fetchone():
+                return self._send(409, {"error": "industry name already exists"})
+            industry_id = industry_id or ("IND-" + uuid.uuid4().hex[:10].upper())
+            raw_sort_order = body.get("sort_order")
+            if raw_sort_order is None:
+                sort_order = existing["sort_order"] if existing else db.execute("SELECT COALESCE(MAX(sort_order), -1) + 1 FROM industries").fetchone()[0]
+            else:
+                if isinstance(raw_sort_order, bool) or (isinstance(raw_sort_order, float) and not raw_sort_order.is_integer()) or (isinstance(raw_sort_order, str) and not re.fullmatch(r"[-+]?\d+", raw_sort_order.strip())):
+                    return self._send(400, {"error": "sort_order must be an integer"})
+                try:
+                    sort_order = int(raw_sort_order)
+                except (TypeError, ValueError):
+                    return self._send(400, {"error": "sort_order must be an integer"})
+            raw_active = body.get("active", existing["active"] if existing else 1)
+            normalized_active = raw_active.strip().lower() if isinstance(raw_active, str) else raw_active
+            if normalized_active not in (0, 1, True, False, "0", "1", "true", "false"):
+                return self._send(400, {"error": "active must be 0 or 1"})
+            active = 1 if _bool_value(raw_active) else 0
+            if existing:
+                old_name = existing["name"]
+                db.execute("UPDATE industries SET name=?, sort_order=?, active=?, updated_at=datetime('now') WHERE id=?", (name, sort_order, active, industry_id))
+                if old_name != name and _bool_value(body.get("sync_customers", True)):
+                    db.execute("UPDATE customers SET industry=?, updated_at=datetime('now') WHERE industry COLLATE NOCASE=?", (name, old_name))
+            else:
+                db.execute("INSERT INTO industries (id, name, sort_order, active, created_at, updated_at) VALUES (?,?,?,?,datetime('now'),datetime('now'))", (industry_id, name, sort_order, active))
+            db.commit()
+            item = next(item for item in _industry_items(db, True) if item["id"] == industry_id)
+            return self._send(200, {"ok": True, "item": item})
+        industry_status_match = re.fullmatch(r"/api/industries/([^/]+)/status", path)
+        if industry_status_match:
+            me = self._user()
+            if not me: return self._send(401, {"error": "Not logged in"})
+            if not _is_admin(me): return self._send(403, {"error": "admin only"})
+            raw_active = body.get("active")
+            normalized_active = raw_active.strip().lower() if isinstance(raw_active, str) else raw_active
+            if normalized_active not in (0, 1, True, False, "0", "1", "true", "false"):
+                return self._send(400, {"error": "active must be 0 or 1"})
+            active = 1 if _bool_value(raw_active) else 0
+            industry_id = industry_status_match.group(1)
+            if not db.execute("SELECT 1 FROM industries WHERE id=?", (industry_id,)).fetchone():
+                return self._send(404, {"error": "industry not found"})
+            db.execute("UPDATE industries SET active=?, updated_at=datetime('now') WHERE id=?", (active, industry_id))
+            db.commit()
+            item = next(item for item in _industry_items(db, True) if item["id"] == industry_id)
+            return self._send(200, {"ok": True, "item": item})
+        if path == "/api/industries/delete":
+            me = self._user()
+            if not me: return self._send(401, {"error": "Not logged in"})
+            if not _is_admin(me): return self._send(403, {"error": "admin only"})
+            industry_id = str(body.get("id") or "").strip()
+            existing = db.execute("SELECT * FROM industries WHERE id=?", (industry_id,)).fetchone()
+            if not existing: return self._send(404, {"error": "industry not found"})
+            usage_count = db.execute("SELECT COUNT(*) FROM customers WHERE industry COLLATE NOCASE=?", (existing["name"],)).fetchone()[0]
+            if usage_count:
+                return self._send(409, {"error": "industry is linked to customers; archive it instead", "usage_count": usage_count})
+            db.execute("DELETE FROM industries WHERE id=?", (industry_id,))
+            db.commit()
+            return self._send(200, {"ok": True, "id": industry_id})
         if path == "/api/workspace-plan":
             current = _workspace_plan(db)
             value = lambda key, current_value: str(body.get(key) if body.get(key) is not None else current_value).strip()

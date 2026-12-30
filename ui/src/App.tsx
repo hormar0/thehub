@@ -7,7 +7,6 @@ import Login from './components/Login';
 import { ToastProvider } from './components/Dialog';
 import ModuleView from './components/ModuleView';
 import ProjectsView from './components/views/ProjectsView';
-import SettingsView from './components/views/SettingsView';
 import DecisionsView from './components/views/DecisionsView';
 import ProgramFlowView from './components/views/ProgramFlowView';
 import TimeView from './components/views/TimeView';
@@ -21,6 +20,7 @@ import { LoadingState } from './components/ui';
 import type { ViewType } from './types';
 
 const AppStoreView = lazy(() => import('./components/views/AppStoreView'));
+const SettingsView = lazy(() => import('./components/views/SettingsView'));
 
 export default function App() {
   const { state, dispatch } = useHub();
@@ -87,7 +87,7 @@ export default function App() {
                 {state.view === 'raid' && <ModuleView endpoint="/raid" title="RAID" columns={[{ key: 'id', label: 'ID' }, { key: 'type', label: 'Type' }, { key: 'title', label: 'Title' }, { key: 'severity', label: 'Severity' }, { key: 'status', label: 'Status' }]} />}
                 {state.view === 'expenses' && <ModuleView endpoint="/expenses" title="Expenses" columns={[{ key: 'id', label: 'ID' }, { key: 'date', label: 'Date' }, { key: 'project_id', label: 'Project' }, { key: 'category', label: 'Category' }, { key: 'amount', label: 'Amount' }, { key: 'description', label: 'Description' }]} />}
                 {state.view === 'readiness' && <ModuleView endpoint="/readiness" title="Readiness" columns={[{ key: 'gate_id', label: 'Gate' }, { key: 'score', label: 'Score' }, { key: 'band', label: 'Band' }, { key: 'outcome', label: 'Outcome' }]} />}
-                {state.view === 'settings' && <SettingsView />}
+                {state.view === 'settings' && <Suspense fallback={<LoadingState label="Loading Settings…" />}><SettingsView /></Suspense>}
               </div>
             </main>
           </div>

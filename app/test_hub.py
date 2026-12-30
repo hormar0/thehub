@@ -242,9 +242,68 @@ try:
     migration_marker_count = sidebar_db.execute("SELECT COUNT(*) FROM schema_migrations WHERE name=?", (_hub_server.ADMIN_SIDEBAR_MIGRATION,)).fetchone()[0]
     chk("admin sidebar migration is idempotent and preserves future admin edits", reapplied_sidebar is False and preserved_admin_json == edited_json and migration_marker_count == 1)
     sidebar_db.close()
+    industry_db = _sidebar_sqlite.connect(":memory:")
+    industry_db.row_factory = _sidebar_sqlite.Row
+    industry_db.executescript(_hub_server.SCHEMA)
+    _hub_schema.seed_menu_catalogs(industry_db)
+    industry_db.execute("INSERT INTO customers (id,name,industry) VALUES ('CUST-LEGACY-1','Legacy One','Legacy Industry')")
+    industry_db.execute("INSERT INTO customers (id,name,industry) VALUES ('CUST-LEGACY-2','Legacy Two','legacy industry')")
+    industry_db.execute("INSERT INTO customers (id,name,industry) VALUES ('CUST-LEGACY-3','Legacy Three',' Legacy Industry ')")
+    first_industry_migration = _hub_server.migrate_industries(industry_db)
+    migrated_industry_rows = list(industry_db.execute("SELECT * FROM industries"))
+    migrated_admin_settings = json.loads(industry_db.execute("SELECT settings_submenus_json FROM role_menu_configs WHERE user_type='admin'").fetchone()[0])
+    migrated_industry_tile = next(item for item in migrated_admin_settings if item["id"] == "industries")
+    chk("industry migration seeds once and backfills distinct customer values", first_industry_migration is True and len(migrated_industry_rows) == 18 and industry_db.execute("SELECT COUNT(*) FROM industries WHERE name='legacy industry' COLLATE NOCASE").fetchone()[0] == 1 and industry_db.execute("SELECT 1 FROM industries WHERE name=' Legacy Industry '").fetchone() is not None and migrated_admin_settings[1]["id"] == "industries" and migrated_industry_tile["visible"] is True and industry_db.execute("SELECT 1 FROM settings_catalog WHERE id='industries'").fetchone() is not None)
+    industry_db.execute("DELETE FROM industries WHERE name='Life Sciences & Pharmaceuticals'")
+    for item in migrated_admin_settings:
+        if item["id"] == "industries":
+            item["visible"] = False
+            item["position"] = 99
+    industry_db.execute("UPDATE role_menu_configs SET settings_submenus_json=?, updated_at=CURRENT_TIMESTAMP WHERE user_type='admin'", (json.dumps(migrated_admin_settings),))
+    _hub_schema.migrate_menu_configs(industry_db)
+    second_industry_migration = _hub_server.migrate_industries(industry_db)
+    preserved_industry_tile = next(item for item in json.loads(industry_db.execute("SELECT settings_submenus_json FROM role_menu_configs WHERE user_type='admin'").fetchone()[0]) if item["id"] == "industries")
+    chk("industry seed and Settings migrations preserve deletions and later admin edits", second_industry_migration is False and industry_db.execute("SELECT 1 FROM industries WHERE name='Life Sciences & Pharmaceuticals'").fetchone() is None and industry_db.execute("SELECT 1 FROM industries WHERE name='Legacy Industry' COLLATE NOCASE").fetchone() is not None and preserved_industry_tile["visible"] is False and preserved_industry_tile["position"] == 99)
+    industry_db.close()
     admin_tiles = {item["id"]: item for item in admin_menu.get("settings_submenus", [])}
     mistral_tile = admin_tiles.get("mistral", {})
     chk("Mistral Settings tile is DB-driven, visible, and admin-only", mistral_tile.get("group_name") == "Display & System" and mistral_tile.get("label") == "Mistral AI" and mistral_tile.get("subtitle") == "API key, model & Hub chat" and mistral_tile.get("visible") is True and mistral_tile.get("admin_only") == 1 and "mistral" not in consultant_tiles)
+    industry_tile = admin_tiles.get("industries", {})
+    chk("Industries Settings tile is DB-driven and visible to admin", industry_tile.get("group_name") == "Organization" and industry_tile.get("label") == "Industries" and industry_tile.get("visible") is True and "industries" not in consultant_tiles)
+    chk("GET /api/industries 401 unauthenticated", call("/industries")[0] == 401)
+    s, industry_payload = call("/industries", tok=atok)
+    industry_items = industry_payload.get("items", []) if isinstance(industry_payload, dict) else []
+    industry_names = [item.get("name") for item in industry_items]
+    chk("GET /api/industries returns seeded rows and usage counts", s == 200 and len(industry_items) == 16 and industry_names[0] == "Life Sciences & Pharmaceuticals" and "Public Sector" in industry_names and all({"id", "name", "sort_order", "active", "usage_count"} <= set(item) for item in industry_items) and industry_items == sorted(industry_items, key=lambda item: (item["sort_order"], item["name"])))
+    chk("enrichment industry matching uses active canonical names and preserves unmatched labels", _hub_server._canonical_active_industry("life sciences & pharmaceuticals") == "Life Sciences & Pharmaceuticals" and _hub_server._canonical_active_industry("Unlisted Industry") == "Unlisted Industry")
+    seed_industry_id = industry_items[0]["id"]
+    chk("industry mutations return 403 for non-admin", call("/industries", {"name": "Forbidden Industry"}, tok=tok)[0] == 403 and call(f"/industries/{seed_industry_id}/status", {"active": 0}, tok=tok)[0] == 403 and call("/industries/delete", {"id": seed_industry_id}, tok=tok)[0] == 403)
+    chk("industry create rejects a blank name", call("/industries", {"name": "   "}, tok=atok)[0] == 400)
+    s, created_industry = call("/industries", {"name": "  Industry API Test  ", "sort_order": 90}, tok=atok)
+    industry_id = created_industry.get("item", {}).get("id", "")
+    chk("admin creates a trimmed industry", s == 200 and bool(industry_id) and created_industry.get("item", {}).get("name") == "Industry API Test" and created_industry.get("item", {}).get("sort_order") == 90)
+    duplicate_create_status = call("/industries", {"name": "industry api test"}, tok=atok)[0]
+    s, linked_industry_customer = call("/customers", {"name": "Industry Linked Customer", "industry": "industry api test", "auto_enrich": False}, tok=atok)
+    linked_customer_id = linked_industry_customer.get("id", "")
+    s, linked_industry_payload = call("/industries?include_inactive=1", tok=atok)
+    linked_industry = next((item for item in linked_industry_payload.get("items", []) if item.get("id") == industry_id), {})
+    chk("industry usage_count matches customers case-insensitively", s == 200 and bool(linked_customer_id) and linked_industry.get("usage_count") == 1)
+    chk("linked industry cannot be deleted", call("/industries/delete", {"id": industry_id}, tok=atok)[0] == 409)
+    s, renamed_industry = call("/industries", {"id": industry_id, "name": "Industry API Renamed", "sort_order": 42, "active": 1}, tok=atok)
+    s, renamed_customer = call(f"/customers/{linked_customer_id}", tok=atok)
+    duplicate_update_status = call("/industries", {"id": seed_industry_id, "name": "industry api renamed"}, tok=atok)[0]
+    chk("admin rename syncs customers and rejects case-insensitive duplicates", s == 200 and renamed_industry.get("item", {}).get("name") == "Industry API Renamed" and renamed_customer.get("industry") == "Industry API Renamed" and duplicate_create_status in (400, 409) and duplicate_update_status in (400, 409))
+    s, archived_industry = call(f"/industries/{industry_id}/status", {"active": 0}, tok=atok)
+    s, archived_customer = call(f"/customers/{linked_customer_id}", tok=atok)
+    s, active_industry_payload = call("/industries", tok=atok)
+    s, all_industry_payload = call("/industries?include_inactive=1", tok=atok)
+    archived_item = next((item for item in all_industry_payload.get("items", []) if item.get("id") == industry_id), {})
+    chk("archiving preserves customer industry and filters the active list", s == 200 and archived_industry.get("item", {}).get("active") == 0 and archived_customer.get("industry") == "Industry API Renamed" and industry_id not in {item.get("id") for item in active_industry_payload.get("items", [])} and archived_item.get("active") == 0 and archived_item.get("usage_count") == 1)
+    s, restored_industry = call(f"/industries/{industry_id}/status", {"active": 1}, tok=atok)
+    chk("archived industry can be restored", s == 200 and restored_industry.get("item", {}).get("active") == 1 and call(f"/customers/{linked_customer_id}", tok=atok)[1].get("industry") == "Industry API Renamed")
+    call("/customers/delete", {"id": linked_customer_id}, tok=atok)
+    s, deleted_industry = call("/industries/delete", {"id": industry_id}, tok=atok)
+    chk("admin deletes an industry after it becomes unused", s == 200 and deleted_industry.get("ok") is True and industry_id not in {item.get("id") for item in call("/industries?include_inactive=1", tok=atok)[1].get("items", [])})
     chk("POST /api/chat 401 unauthenticated", call("/chat", {"message": "status"})[0] == 401)
     import sqlite3 as _chat_sqlite
     chat_db = _chat_sqlite.connect(os.environ["HUB_DB_PATH"])
@@ -283,11 +342,11 @@ try:
     catalog_db = _catalog_sqlite.connect(os.environ["HUB_DB_PATH"])
     catalog_db.row_factory = _catalog_sqlite.Row
     expected_nav = {"home", "roadmap", "program", "projects", "work", "gates", "time", "status_reports", "app_store", "ledger", "raid", "expenses", "resources", "readiness", "files", "settings"}
-    expected_settings = {"customers", "entities", "programs", "contracts", "mapping", "users", "role_menus", "display", "billing", "mail", "mistral"}
+    expected_settings = {"customers", "industries", "entities", "programs", "contracts", "mapping", "users", "role_menus", "display", "billing", "mail", "mistral"}
     nav_ids = {row[0] for row in catalog_db.execute("SELECT id FROM nav_catalog")}
     settings_ids = {row[0] for row in catalog_db.execute("SELECT id FROM settings_catalog")}
     chk("nav_catalog seeds exactly 16 canonical views", len(nav_ids) == 16 and nav_ids == expected_nav)
-    chk("settings_catalog seeds all 11 tiles in three groups", len(settings_ids) == 11 and settings_ids == expected_settings and {row[0] for row in catalog_db.execute("SELECT DISTINCT group_name FROM settings_catalog")} == {"Organization", "Access & Navigation", "Display & System"})
+    chk("settings_catalog seeds all 12 tiles in three groups", len(settings_ids) == 12 and settings_ids == expected_settings and {row[0] for row in catalog_db.execute("SELECT DISTINCT group_name FROM settings_catalog")} == {"Organization", "Access & Navigation", "Display & System"})
     role_rows = list(catalog_db.execute("SELECT * FROM role_menu_configs"))
     role_configs_valid = len(role_rows) == 5 and {row["user_type"] for row in role_rows} == expected_roles
     for row in role_rows:
@@ -1225,7 +1284,7 @@ try:
     account_db.close()
     chk('workspace plan GET returns seeded defaults and live usage', s == 200 and account_plan.get('name') == 'Self-Hosted · Pro' and account_plan.get('status') == 'active' and account_plan.get('billing_cycle') == 'Annual' and account_plan.get('seat_limit') == 25 and account_plan.get('seats_used') == live_seats and account_plan.get('modules_installed') == live_modules and account_plan.get('agents_installed') == live_agents and account_plan.get('notes') == 'Includes Milestone Hub & Implex AI Fabric')
     s, account_me = call('/me', tok=account_tok)
-    chk('GET me returns safe identity role label plan and version', s == 200 and account_me.get('username') == 'account_qa' and account_me.get('email') == 'account.qa@example.com' and account_me.get('user_type_label') == 'Executive / Viewer' and account_me.get('plan', {}).get('seats_used') == live_seats and account_me.get('version') == '34.8.0' and not {'password', 'password_hash'} & set(account_me) and 'pbkdf2$' not in json.dumps(account_me))
+    chk('GET me returns safe identity role label plan and version', s == 200 and account_me.get('username') == 'account_qa' and account_me.get('email') == 'account.qa@example.com' and account_me.get('user_type_label') == 'Executive / Viewer' and account_me.get('plan', {}).get('seats_used') == live_seats and account_me.get('version') == '34.9.0' and not {'password', 'password_hash'} & set(account_me) and 'pbkdf2$' not in json.dumps(account_me))
     expected_type_labels = {'admin': 'Administrator', 'program_manager': 'Program / Project Manager', 'consultant': 'Consultant / Delivery', 'client_stakeholder': 'Client / Stakeholder', 'viewer': 'Executive / Viewer'}
     chk('all five user type labels are explicit', _hub_server.USER_TYPE_LABELS == expected_type_labels)
     plan_update = {'name': 'Self-Hosted · Enterprise', 'status': 'enterprise', 'billing_cycle': 'Monthly', 'seat_limit': 42, 'renewal_date': '2027-12-31', 'notes': 'Account menu contract test'}
@@ -1260,7 +1319,7 @@ try:
     persisted_commerce = restart_db.execute("SELECT owned,enabled FROM app_modules WHERE name='sap_sync'").fetchone()
     persisted_purchases = restart_db.execute("SELECT COUNT(*) FROM app_purchases").fetchone()[0]
     restart_db.close()
-    chk("catalog and role seeds are idempotent after restart", restart_counts == [16, 11, 5] and legacy_after_restart == 0)
+    chk("catalog and role seeds are idempotent after restart", restart_counts == [16, 12, 5] and legacy_after_restart == 0)
     chk("restart preserves ownership enabled state and purchase history", tuple(persisted_commerce) == (1, 1) and persisted_purchases >= 3)
     s, restarted_plan = call('/workspace-plan', tok=atok)
     chk('additive workspace plan seed preserves customized values after restart', s == 200 and restarted_plan.get('name') == 'Self-Hosted · Enterprise' and restarted_plan.get('status') == 'enterprise' and restarted_plan.get('seat_limit') == 42 and restarted_plan.get('renewal_date') == '2027-12-31')
