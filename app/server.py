@@ -1187,75 +1187,230 @@ def fetch_company_logo(name, website, wikidata_entity, wiki_summary):
         return "", ""
 
 
+def _enrich_dict(value):
+    return value if isinstance(value, dict) else {}
+
+
+def _enrich_text(value, default=""):
+    if value is None:
+        value = default
+    if isinstance(value, str):
+        return value
+    if isinstance(value, (int, float, bool)):
+        return str(value)
+    return default if isinstance(default, str) else ""
+
+
+def _enrich_claim_text(value):
+    if isinstance(value, dict):
+        return _enrich_text(value.get("id") or value.get("value") or value.get("name"))
+    return _enrich_text(value)
+
+
+def _enrich_lines(value):
+    values = value if isinstance(value, list) else [value]
+    return ", ".join(part for part in (_enrich_text(item) for item in values) if part)
+
+
+def _enrich_warning(out, source, exc=None):
+    message = source if exc is None else f"{source} failed ({type(exc).__name__})"
+    existing = _enrich_text(out.get("warning"))
+    if message not in existing.split(" | "):
+        out["warning"] = " | ".join(part for part in (existing, message) if part)
+
+
 def enrich_customer_from_web(name, country="", country_code=""):
-    import urllib.parse as _up
-    enc = _up.quote(name or "")
+    name = _enrich_text(name)
+    country = _enrich_text(country)
+    cc = _enrich_text(country_code).upper()
+    enc = urllib.parse.quote(name)
     out = {"found": False, "enriched": {}, "candidates": [], "sources": [], "warning": ""}
     wikidata_entity = None
     wiki_summary = None
-    # GLEIF LEI records
-    cc = (country_code or "").upper()
-    for q in (f"filter[entity.legalName]={enc}", f"filter[fulltext]={enc}"):
-        url = f"https://api.gleif.org/api/v1/lei-records?{q}&page[size]=5"
-        if cc: url += f"&filter[entity.legalAddress.country]={cc}"
-        data = _fetch_json(url)
-        if data and data.get("data"):
-            for rec in data["data"][:5]:
-                a = rec.get("attributes", {}); ent = a.get("entity", {}); la = ent.get("legalAddress", {}); hq = ent.get("headquartersAddress", {})
-                cand = {"legal_name": ent.get("legalName", name), "lei": a.get("lei", ""), "org_number": (ent.get("registeredAs") or {}).get("id", "") if ent.get("registeredAs") else "",
-                        "address": ", ".join(la.get("addressLines", [])) or ", ".join(hq.get("addressLines", [])), "city": la.get("city") or hq.get("city", ""), "postal_code": la.get("postalCode", ""), "country_code": la.get("country", cc), "status": a.get("status", "")}
+    wiki_site = ""
+    try:
+        for q in (f"filter[entity.legalName]={enc}", f"filter[fulltext]={enc}"):
+            url = f"https://api.gleif.org/api/v1/lei-records?{q}&page[size]=5"
+            if cc:
+                url += f"&filter[entity.legalAddress.country]={cc}"
+            data = _fetch_json(url)
+            if data is None:
+                _enrich_warning(out, "GLEIF unavailable")
+                continue
+            if not isinstance(data, dict):
+                _enrich_warning(out, "GLEIF malformed response")
+                continue
+            records = data.get("data")
+            if not isinstance(records, list):
+                if "data" in data:
+                    _enrich_warning(out, "GLEIF malformed response")
+                continue
+            for rec in records[:5]:
+                if not isinstance(rec, dict):
+                    continue
+                attributes = _enrich_dict(rec.get("attributes"))
+                ent = _enrich_dict(attributes.get("entity"))
+                if not ent:
+                    continue
+                la = _enrich_dict(ent.get("legalAddress"))
+                hq = _enrich_dict(ent.get("headquartersAddress"))
+                raw_legal = ent.get("legalName")
+                if isinstance(raw_legal, dict):
+                    legal_name = _enrich_text(raw_legal.get("name") or raw_legal.get("value"), name)
+                else:
+                    legal_name = _enrich_text(raw_legal or name)
+                raw_reg = ent.get("registeredAs")
+                if isinstance(raw_reg, dict):
+                    org_num = _enrich_text(raw_reg.get("id") or raw_reg.get("value"))
+                else:
+                    org_num = _enrich_text(raw_reg)
+                cand = {
+                    "legal_name": legal_name,
+                    "lei": _enrich_text(attributes.get("lei")),
+                    "org_number": org_num,
+                    "address": _enrich_lines(la.get("addressLines")) or _enrich_lines(hq.get("addressLines")),
+                    "city": _enrich_text(la.get("city")) or _enrich_text(hq.get("city")),
+                    "postal_code": _enrich_text(la.get("postalCode")) or _enrich_text(hq.get("postalCode")),
+                    "country_code": _enrich_text(la.get("country")) or _enrich_text(hq.get("country")) or cc,
+                    "status": _enrich_text(attributes.get("status")),
+                }
                 out["candidates"].append(cand)
             if out["candidates"]:
-                best = out["candidates"][0]
-                out["enriched"] = best; out["found"] = True; out["sources"].append("GLEIF")
-            break
-    # Wikidata
-    wd = _fetch_json(f"https://www.wikidata.org/w/api.php?action=wbsearchentities&search={enc}&language=en&format=json&limit=5")
-    if wd and wd.get("search"):
-        qid = None
-        for r in wd["search"]:
-            if any(w in (r.get("description") or "").lower() for w in ("company", "corporation", "enterprise", "manufacturer", "retailer", "bank", country.lower() if country else "zzzz")):
-                qid = r["id"]; break
-        if not qid: qid = wd["search"][0]["id"]
-        ent = _fetch_json(f"https://www.wikidata.org/w/api.php?action=wbgetentities&ids={qid}&props=claims%7Cdescriptions%7Csitelinks&format=json&languages=en")
-        if ent and qid in ent.get("entities", {}):
-            e = ent["entities"][qid]; claims = e.get("claims", {})
-            wikidata_entity = e
-            def pval(pid):
-                try: return claims[pid][0]["mainsnak"]["datavalue"]["value"]
-                except Exception: return None
-            def label(q):
-                if not q: return ""
-                d = _fetch_json(f"https://www.wikidata.org/w/api.php?action=wbgetentities&ids={q}&props=labels&languages=en&format=json")
-                try: return d["entities"][q]["labels"]["en"]["value"]
-                except Exception: return ""
-            e2 = out["enriched"]
-            e2["website"] = e2.get("website") or (pval("P856") or "")
-            e2["industry"] = e2.get("industry") or label(pval("P452"))
-            e2["city"] = e2.get("city") or label(pval("P159"))
-            e2["summary"] = (e.get("descriptions", {}).get("en", {}) or {}).get("value", "")
-            site = (e.get("sitelinks", {}).get("enwiki", {}) or {}).get("title", "")
-            if site:
-                summ = _fetch_json(f"https://en.wikipedia.org/api/rest_v1/page/summary/{_up.quote(site)}", timeout=5)
-                if summ:
-                    wiki_summary = summ
-                    e2["summary"] = e2.get("summary") or (summ.get("extract", "")[:400])
-            if e2.get("website") or e2.get("summary"): out["sources"].append("Wikidata")
-            if any(e2.values()): out["found"] = True
-            out["sources"] = list(dict.fromkeys(out["sources"] + ["Wikipedia"] if site else out["sources"]))
-    e2 = out["enriched"]
-    logo_data, logo_source = fetch_company_logo(name, e2.get("website", ""), wikidata_entity, wiki_summary)
-    if logo_data:
-        e2["logo_data"] = logo_data
-        e2["logo_source"] = logo_source
-        out["logo_data"] = logo_data
-        out["logo_source"] = logo_source
-    # code generation
+                out["enriched"] = out["candidates"][0]
+                out["found"] = True
+                out["sources"].append("GLEIF")
+            if records:
+                break
+    except Exception as exc:
+        _enrich_warning(out, "GLEIF", exc)
+    try:
+        wd = _fetch_json(f"https://www.wikidata.org/w/api.php?action=wbsearchentities&search={enc}&language=en&format=json&limit=5")
+        if wd is None:
+            _enrich_warning(out, "Wikidata unavailable")
+        elif not isinstance(wd, dict):
+            _enrich_warning(out, "Wikidata malformed response")
+        else:
+            search = wd.get("search")
+            search = search if isinstance(search, list) else []
+            qid = ""
+            fallback_qid = ""
+            for result in search:
+                if not isinstance(result, dict):
+                    continue
+                result_id = _enrich_text(result.get("id"))
+                if not result_id:
+                    continue
+                fallback_qid = fallback_qid or result_id
+                description = _enrich_text(result.get("description")).lower()
+                if any(word in description for word in ("company", "corporation", "enterprise", "manufacturer", "retailer", "bank", country.lower() if country else "zzzz")):
+                    qid = result_id
+                    break
+            qid = qid or fallback_qid
+            if qid:
+                ent = _fetch_json(f"https://www.wikidata.org/w/api.php?action=wbgetentities&ids={qid}&props=claims%7Cdescriptions%7Csitelinks&format=json&languages=en")
+                if ent is None:
+                    _enrich_warning(out, "Wikidata entity unavailable")
+                    entities = {}
+                elif not isinstance(ent, dict):
+                    _enrich_warning(out, "Wikidata malformed entity response")
+                    entities = {}
+                else:
+                    entities = _enrich_dict(ent.get("entities"))
+                entity = _enrich_dict(entities.get(qid))
+                if qid and not entity and ent is not None:
+                    _enrich_warning(out, "Wikidata malformed entity response")
+                if entity:
+                    wikidata_entity = entity
+                    claims = _enrich_dict(entity.get("claims"))
+
+                    def pval(pid):
+                        try:
+                            claim_list = claims.get(pid)
+                            if not isinstance(claim_list, list) or not claim_list or not isinstance(claim_list[0], dict):
+                                return ""
+                            mainsnak = _enrich_dict(claim_list[0].get("mainsnak"))
+                            datavalue = _enrich_dict(mainsnak.get("datavalue"))
+                            return _enrich_claim_text(datavalue.get("value"))
+                        except Exception:
+                            return ""
+
+                    def label(q):
+                        q = _enrich_text(q)
+                        if not q:
+                            return ""
+                        try:
+                            data = _fetch_json(f"https://www.wikidata.org/w/api.php?action=wbgetentities&ids={q}&props=labels&languages=en&format=json")
+                            if data is None:
+                                _enrich_warning(out, "Wikidata label unavailable")
+                                return ""
+                            entities = _enrich_dict(_enrich_dict(data).get("entities"))
+                            labels = _enrich_dict(_enrich_dict(entities.get(q)).get("labels"))
+                            english = _enrich_dict(labels.get("en"))
+                            return _enrich_text(english.get("value"))
+                        except Exception as exc:
+                            _enrich_warning(out, "Wikidata label", exc)
+                            return ""
+
+                    e2 = out["enriched"]
+                    e2["website"] = _enrich_text(e2.get("website")) or pval("P856")
+                    e2["industry"] = _enrich_text(e2.get("industry")) or label(pval("P452"))
+                    e2["city"] = _enrich_text(e2.get("city")) or label(pval("P159"))
+                    descriptions = _enrich_dict(entity.get("descriptions"))
+                    english = _enrich_dict(descriptions.get("en"))
+                    e2["summary"] = _enrich_text(e2.get("summary")) or _enrich_text(english.get("value"))
+                    sitelinks = _enrich_dict(entity.get("sitelinks"))
+                    enwiki = _enrich_dict(sitelinks.get("enwiki"))
+                    wiki_site = _enrich_text(enwiki.get("title"))
+                    if e2.get("website") or e2.get("industry") or e2.get("city") or e2.get("summary"):
+                        out["sources"].append("Wikidata")
+                    if any(_enrich_text(value) for value in e2.values()):
+                        out["found"] = True
+    except Exception as exc:
+        _enrich_warning(out, "Wikidata", exc)
+    try:
+        if wiki_site:
+            summ = _fetch_json(f"https://en.wikipedia.org/api/rest_v1/page/summary/{urllib.parse.quote(wiki_site)}", timeout=5)
+            if summ is None:
+                _enrich_warning(out, "Wikipedia unavailable")
+            elif not isinstance(summ, dict):
+                _enrich_warning(out, "Wikipedia malformed response")
+            else:
+                extract = _enrich_text(summ.get("extract"))
+                thumbnail = _enrich_dict(summ.get("thumbnail"))
+                thumbnail_source = _enrich_text(thumbnail.get("source"))
+                wiki_summary = {"thumbnail": {"source": thumbnail_source}}
+                e2 = out["enriched"]
+                e2["summary"] = _enrich_text(e2.get("summary")) or extract[:400]
+                if extract or thumbnail_source:
+                    out["sources"].append("Wikipedia")
+                    out["found"] = True
+                else:
+                    _enrich_warning(out, "Wikipedia malformed response")
+    except Exception as exc:
+        _enrich_warning(out, "Wikipedia", exc)
+    e2 = out["enriched"] if isinstance(out["enriched"], dict) else {}
+    out["enriched"] = e2
+    try:
+        logo_data, logo_source = fetch_company_logo(name, _enrich_text(e2.get("website")), wikidata_entity, wiki_summary)
+        if logo_data:
+            e2["logo_data"] = _enrich_text(logo_data)
+            e2["logo_source"] = _enrich_text(logo_source)
+            out["logo_data"] = e2["logo_data"]
+            out["logo_source"] = e2["logo_source"]
+            out["found"] = True
+    except Exception as exc:
+        _enrich_warning(out, "Logo lookup", exc)
+    for key, value in list(e2.items()):
+        e2[key] = _enrich_text(value)
+    out["candidates"] = [{key: _enrich_text(value) for key, value in candidate.items()} for candidate in out["candidates"] if isinstance(candidate, dict)]
+    out["sources"] = list(dict.fromkeys(source for source in (_enrich_text(item) for item in out["sources"]) if source))
+    if any(e2.values()):
+        out["found"] = True
     if e2 and not e2.get("code"):
-        import re as _re
-        base = _re.sub(r"[^A-Za-z0-9]", "", (name or "X").upper())[:5] or "CUST"
+        base = re.sub(r"[^A-Za-z0-9]", "", name.upper())[:5] or "CUST"
         e2["code"] = f"{base}-{cc or 'XX'}"
-    if not out["found"]: out["warning"] = "No public record found — you can save manually."
+    if not out["found"]:
+        _enrich_warning(out, "No public record found — you can save manually.")
     return out
 
 
@@ -4578,17 +4733,15 @@ async function go(){const m=document.getElementById('m');m.className='';
             is_new = not existing
             logo_data = ""
             logo_source = ""
-            if is_new and body.get("auto_enrich") and body.get("name"):
+            if is_new and body.get("auto_enrich") in (True, 1) and body.get("name"):
                 r = enrich_customer_from_web(body.get("name", ""), body.get("country", ""), body.get("country_code", ""))
                 e = r["enriched"]
                 for k, v in e.items():
-                    if v and not body.get(k): body[k] = v
+                    if k != "status" and v and not body.get(k): body[k] = v
                 body["enrichment_sources"] = json.dumps(r["sources"])
                 body["enriched_at"] = datetime.now(timezone.utc).isoformat()
                 logo_data = r.get("logo_data", "")
                 logo_source = r.get("logo_source", "")
-            elif is_new:
-                logo_data, logo_source = fetch_company_logo(body.get("name", ""), body.get("website", ""), None, None)
             cols = "name, legal_name, code, country, country_code, city, postal_code, address, org_number, lei, industry, website, logo_url, summary, primary_contact_name, primary_contact_email, enrichment_sources, enriched_at, status, notes"
             vals = [body.get(c) if body.get(c) not in (None, "") else ("active" if c == "status" else "") for c in cols.split(", ")]
             if existing:

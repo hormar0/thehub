@@ -1,6 +1,7 @@
 """Isolated API contract suite. Run: python3 app/test_hub.py from the repository root."""
 import json, os, shutil, socket, subprocess, sys, time, urllib.request, urllib.error, tempfile
 import signal
+import threading
 import traceback
 
 TEST_TEMP_DIR = tempfile.mkdtemp(prefix="thehub-api-")
@@ -42,11 +43,11 @@ def start_server():
 proc = start_server()
 
 
-def call(p, body=None, tok=None):
+def call(p, body=None, tok=None, base=None):
     h = {"Content-Type": "application/json"}
     if tok: h["X-Auth-Token"] = tok
     data = json.dumps(body).encode() if body is not None else None
-    req = urllib.request.Request(BASE + "/api" + p, data=data, headers=h, method="POST" if body is not None else "GET")
+    req = urllib.request.Request((base or BASE) + "/api" + p, data=data, headers=h, method="POST" if body is not None else "GET")
     try:
         with urllib.request.urlopen(req, timeout=15) as r:
             raw = r.read()
@@ -567,6 +568,108 @@ try:
     chk("customer listed w/ counts", any(c["name"] == "TestCo" and "contract_count" in c for c in cul2))
     s, en = call("/customers/enrich", {"name": "TestCo", "country": "Sweden", "country_code": "SE"}, tok=atok)
     chk("enrich structured (offline-safe)", s == 200 and isinstance(en, dict) and "found" in en and "sources" in en)
+    enrichment_http = _hub_server.ThreadingHTTPServer(("127.0.0.1", 0), _hub_server.Handler)
+    enrichment_thread = threading.Thread(target=enrichment_http.serve_forever, daemon=True)
+    enrichment_thread.start()
+    enrichment_base = f"http://127.0.0.1:{enrichment_http.server_address[1]}"
+    enrichment_customer_ids = []
+    try:
+        gleif_payload = {
+            "data": [{
+                "attributes": {
+                    "lei": "549300TEST",
+                    "status": "ACTIVE",
+                    "entity": {
+                        "legalName": {"name": "PolyPeptide Group", "language": "en"},
+                        "registeredAs": "556404-4651",
+                        "legalAddress": {
+                            "addressLines": ["Main Street 1", {"unexpected": True}],
+                            "city": "Malmö",
+                            "postalCode": "211 19",
+                            "country": "SE",
+                        },
+                        "headquartersAddress": "invalid",
+                    },
+                },
+            }],
+        }
+
+        def fake_gleif_fetch(url, timeout=6):
+            if "api.gleif.org" in url:
+                return gleif_payload
+            if "wikidata.org" in url:
+                return {"search": []}
+            raise AssertionError("unexpected external URL: " + url)
+
+        with _logo_patch.object(_hub_server, "_fetch_json", side_effect=fake_gleif_fetch), _logo_patch.object(_hub_server, "fetch_company_logo", return_value=("", "")):
+            enrich_status, enrich_body = call("/customers/enrich", {"name": "Polypeptide", "country": "Sweden", "country_code": "SE"}, tok=atok, base=enrichment_base)
+            create_status, create_body = call("/customers", {"name": "Polypeptide", "country": "Sweden", "country_code": "SE", "auto_enrich": True}, tok=atok, base=enrichment_base)
+            enriched_customer_id = create_body.get("id", "") if isinstance(create_body, dict) else ""
+            if enriched_customer_id:
+                enrichment_customer_ids.append(enriched_customer_id)
+            detail_status, detail_body = call(f"/customers/{enriched_customer_id}", tok=atok, base=enrichment_base) if enriched_customer_id else (0, {})
+        enriched_view = enrich_body.get("enriched", {}) if isinstance(enrich_body, dict) else {}
+        chk("malformed GLEIF enrich returns 200 with normalized legal name and org number", enrich_status == 200 and enriched_view.get("org_number") == "556404-4651" and enriched_view.get("legal_name") == "PolyPeptide Group" and isinstance(enriched_view.get("legal_name"), str) and all(isinstance(value, str) for value in enriched_view.values()))
+        chk("malformed GLEIF customer create returns 200 and persists clean strings", create_status == 200 and detail_status == 200 and detail_body.get("org_number") == "556404-4651" and detail_body.get("legal_name") == "PolyPeptide Group" and isinstance(detail_body.get("legal_name"), str) and detail_body.get("address") == "Main Street 1" and detail_body.get("status") == "active")
+
+        with _logo_patch.object(_hub_server, "enrich_customer_from_web", side_effect=AssertionError("manual create invoked enrichment")) as enrich_guard, _logo_patch.object(_hub_server, "fetch_company_logo", side_effect=AssertionError("manual create invoked logo lookup")) as logo_guard:
+            false_status, false_body = call("/customers", {"name": "Offline False", "country": "Sweden", "website": "https://example.com", "auto_enrich": False}, tok=atok, base=enrichment_base)
+            omitted_status, omitted_body = call("/customers", {"name": "Offline Omitted", "country": "Sweden", "legal_name": "Manual Legal", "website": "https://example.com"}, tok=atok, base=enrichment_base)
+            manual_ids = [body.get("id", "") for body in (false_body, omitted_body) if isinstance(body, dict) and body.get("id")]
+            enrichment_customer_ids.extend(manual_ids)
+            manual_details = [call(f"/customers/{customer_id}", tok=atok, base=enrichment_base) for customer_id in manual_ids]
+        chk("manual customer create never invokes enrichment or logo lookup", false_status == 200 and omitted_status == 200 and len(manual_ids) == 2 and enrich_guard.call_count == 0 and logo_guard.call_count == 0 and all(status == 200 and body.get("logo_data") == "" and body.get("logo_source") == "" for status, body in manual_details) and manual_details[1][1].get("legal_name") == "Manual Legal")
+
+        with _logo_patch.object(_hub_server, "_fetch_json", side_effect=RuntimeError("offline")), _logo_patch.object(_hub_server, "fetch_company_logo", side_effect=RuntimeError("logo offline")):
+            failure_status, failure_body = call("/customers/enrich", {"name": "Polypeptide", "country": "Sweden", "country_code": "SE"}, tok=atok, base=enrichment_base)
+        failure_warning = failure_body.get("warning", "") if isinstance(failure_body, dict) else ""
+        chk("raising external sources return 200 with response shape and warnings", failure_status == 200 and {"found", "enriched", "candidates", "sources", "warning"} <= set(failure_body) and all(source in failure_warning for source in ("GLEIF", "Wikidata", "Logo lookup")))
+
+        def fake_wikipedia_failure(url, timeout=6):
+            if "api.gleif.org" in url:
+                return {"data": []}
+            if "wbsearchentities" in url:
+                return {"search": [{"id": "Q1", "description": "company"}]}
+            if "wbgetentities" in url:
+                return {"entities": {"Q1": {"claims": {}, "descriptions": {}, "sitelinks": {"enwiki": {"title": "Polypeptide"}}}}}
+            if "wikipedia.org" in url:
+                raise RuntimeError("Wikipedia offline")
+            raise AssertionError("unexpected external URL: " + url)
+
+        with _logo_patch.object(_hub_server, "_fetch_json", side_effect=fake_wikipedia_failure), _logo_patch.object(_hub_server, "fetch_company_logo", return_value=("", "")):
+            wikipedia_status, wikipedia_body = call("/customers/enrich", {"name": "Polypeptide", "country": "Sweden", "country_code": "SE"}, tok=atok, base=enrichment_base)
+        chk("Wikipedia source failure returns 200 with a concise warning", wikipedia_status == 200 and "Wikipedia failed (RuntimeError)" in wikipedia_body.get("warning", ""))
+
+        def fake_malformed_sources(url, timeout=6):
+            if "api.gleif.org" in url:
+                return {"data": {"unexpected": True}}
+            if "wbsearchentities" in url:
+                return {"search": [{"id": "Q1", "description": "company"}]}
+            if "wbgetentities" in url:
+                return {"entities": {"Q1": {
+                    "claims": {
+                        "P856": "invalid",
+                        "P452": [{"mainsnak": {"datavalue": {"value": {"id": ["invalid"]}}}}],
+                        "P159": [None],
+                    },
+                    "descriptions": {"en": ["invalid"]},
+                    "sitelinks": {"enwiki": {"title": "Polypeptide"}},
+                }}}
+            if "wikipedia.org" in url:
+                return {"extract": {"unexpected": True}, "thumbnail": {"source": ["invalid"]}}
+            raise AssertionError("unexpected external URL: " + url)
+
+        with _logo_patch.object(_hub_server, "_fetch_json", side_effect=fake_malformed_sources), _logo_patch.object(_hub_server, "fetch_company_logo", return_value=("", "")):
+            malformed_status, malformed_body = call("/customers/enrich", {"name": "Polypeptide", "country": "Sweden", "country_code": "SE"}, tok=atok, base=enrichment_base)
+        malformed_view = malformed_body.get("enriched", {}) if isinstance(malformed_body, dict) else {}
+        malformed_warning = malformed_body.get("warning", "") if isinstance(malformed_body, dict) else ""
+        chk("malformed nested source values stay clean strings with warnings", malformed_status == 200 and isinstance(malformed_view, dict) and all(isinstance(value, str) for value in malformed_view.values()) and "GLEIF malformed response" in malformed_warning and "Wikipedia malformed response" in malformed_warning and malformed_body.get("found") is False)
+    finally:
+        for customer_id in enrichment_customer_ids:
+            call("/customers/delete", {"id": customer_id}, tok=atok, base=enrichment_base)
+        enrichment_http.shutdown()
+        enrichment_http.server_close()
+        enrichment_thread.join(timeout=5)
     chk("customer update", call("/customers", {"id": cu2["id"], "name": "TestCo Updated", "code": "TU"}, tok=atok)[0] == 200)
     chk("customer archive + restore", call(f"/customers/{cu2['id']}/status", {"status": "archived"}, tok=atok)[0] == 200 and call(f"/customers/{cu2['id']}/status", {"status": "active"}, tok=atok)[0] == 200)
     denied_mutations = [
