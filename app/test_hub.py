@@ -103,6 +103,9 @@ try:
     from unittest.mock import patch as _logo_patch
     import server as _hub_server
 
+    chk("customer permission helper normalizes rows nesting and string booleans", not _hub_server._can_manage_customer({"role": "user", "user_type": "consultant", "can_manage_customers": "0"}) and not _hub_server._can_manage_customer({"role": "user", "user_type": "consultant", "can_manage_customers": "false"}) and _hub_server._can_manage_customer({"role": "user", "user_type": "consultant", "can_manage_customers": "1"}) and _hub_server._can_manage_customer({"role": "user", "user_type": "consultant", "permissions": {"can_manage_customers": True}}) and _hub_server._can_manage_customer({"role": "user", "user_type": "admin", "can_manage_customers": 0}))
+    chk("admin and program_manager default to customer management", _hub_server.USER_TYPE_DEFAULTS["admin"]["can_manage_customers"] == 1 and _hub_server.USER_TYPE_DEFAULTS["program_manager"]["can_manage_customers"] == 1 and _hub_server.USER_TYPE_DEFAULTS["consultant"]["can_manage_customers"] == 0)
+
     def fake_logo_download(payload, content_type):
         class Response:
             def __init__(self, url):
@@ -464,6 +467,41 @@ try:
     chk("menu hides time/expenses for client", all(i["id"] not in ("time", "expenses") for i in mc3["items"]))
     chk("client role sidebar hides time/app-store/settings", all(i["id"] not in ("time", "app_store", "settings") for i in mc3["sidebar_items"]))
     chk("client customers write 403", call("/customers", {"name": "X"}, tok=ctok)[0] == 403)
+    s, consultant_me = call("/me", tok=tok)
+    chk("consultant session exposes normalized customer permission false", s == 200 and consultant_me.get("permissions", {}).get("can_manage_customers") is False)
+    denied_create_status, denied_create = call("/customers", {"name": "Polypeptide", "country": "Sweden", "auto_enrich": False}, tok=tok)
+    denied_enrich_status, denied_enrich = call("/customers/enrich", {"name": "Polypeptide", "country": "Sweden", "country_code": "SE"}, tok=tok)
+    chk("consultant customer create and enrich return actionable 403", denied_create_status == 403 and denied_enrich_status == 403 and denied_create.get("error") == _hub_server.CUSTOMER_MANAGEMENT_ERROR and denied_enrich.get("error") == _hub_server.CUSTOMER_MANAGEMENT_ERROR)
+    call("/users/update", {"username": "mokafor", "can_manage_customers": True}, tok=atok)
+    permission_db = _catalog_sqlite.connect(os.environ["HUB_DB_PATH"])
+    stored_grant = permission_db.execute("SELECT can_manage_customers FROM users WHERE username='mokafor'").fetchone()[0]
+    permission_db.close()
+    granted_me_status, granted_me = call("/me", tok=tok)
+    granted_create_status, granted_customer = call("/customers", {"name": "RBAC Consultant", "country": "Sweden", "auto_enrich": False}, tok=tok)
+    chk("admin grant persists and works on the existing consultant session", stored_grant == 1 and granted_me_status == 200 and granted_me.get("permissions", {}).get("can_manage_customers") is True and granted_create_status == 200 and granted_customer.get("id"))
+    call("/users/update", {"username": "mokafor", "can_manage_customers": False}, tok=atok)
+    permission_db = _catalog_sqlite.connect(os.environ["HUB_DB_PATH"])
+    stored_revocation = permission_db.execute("SELECT can_manage_customers FROM users WHERE username='mokafor'").fetchone()[0]
+    permission_db.close()
+    revoked_me_status, revoked_me = call("/me", tok=tok)
+    revoked_create_status, revoked_create = call("/customers", {"name": "RBAC Revoked", "auto_enrich": False}, tok=tok)
+    chk("admin revocation persists and blocks the same session immediately", stored_revocation == 0 and revoked_me_status == 200 and revoked_me.get("permissions", {}).get("can_manage_customers") is False and revoked_create_status == 403 and revoked_create.get("error") == _hub_server.CUSTOMER_MANAGEMENT_ERROR)
+    call("/customers/delete", {"id": granted_customer.get("id")}, tok=atok)
+    override_add_status, _ = call("/users/add", {"username": "rbac_consultant", "name": "RBAC Override", "password": "pw123456", "user_type": "consultant", "can_manage_customers": "true"}, tok=atok)
+    _, override_login = call("/login", {"username": "rbac_consultant", "password": "pw123456"})
+    override_token = override_login.get("token", "")
+    _, override_me = call("/me", tok=override_token)
+    permission_db = _catalog_sqlite.connect(os.environ["HUB_DB_PATH"])
+    override_added = permission_db.execute("SELECT can_manage_customers FROM users WHERE username='rbac_consultant'").fetchone()[0]
+    permission_db.close()
+    call("/users/update", {"username": "rbac_consultant", "can_manage_customers": "false"}, tok=atok)
+    _, override_revoked_me = call("/me", tok=override_token)
+    permission_db = _catalog_sqlite.connect(os.environ["HUB_DB_PATH"])
+    override_updated = permission_db.execute("SELECT can_manage_customers FROM users WHERE username='rbac_consultant'").fetchone()[0]
+    permission_db.execute("DELETE FROM sessions WHERE username='rbac_consultant'")
+    permission_db.execute("DELETE FROM users WHERE username='rbac_consultant'")
+    permission_db.commit(); permission_db.close()
+    chk("users add/update persist individual overrides as normalized integers", override_add_status == 200 and override_added == 1 and override_me.get("permissions", {}).get("can_manage_customers") is True and override_updated == 0 and override_revoked_me.get("permissions", {}).get("can_manage_customers") is False)
     chk("non-admin user_type escalation 403", call("/users/update", {"username": "client1", "user_type": "admin"}, tok=ctok)[0] == 403)
     s, cu2 = call("/customers", {"name": "TestCo", "country": "Sweden", "country_code": "SE", "auto_enrich": False}, tok=atok)
     chk("customer 2-field create", s == 200 and cu2.get("id", "").startswith("CUST-"))
@@ -473,6 +511,17 @@ try:
     chk("enrich structured (offline-safe)", s == 200 and isinstance(en, dict) and "found" in en and "sources" in en)
     chk("customer update", call("/customers", {"id": cu2["id"], "name": "TestCo Updated", "code": "TU"}, tok=atok)[0] == 200)
     chk("customer archive + restore", call(f"/customers/{cu2['id']}/status", {"status": "archived"}, tok=atok)[0] == 200 and call(f"/customers/{cu2['id']}/status", {"status": "active"}, tok=atok)[0] == 200)
+    denied_mutations = [
+        ("refresh", f"/customers/{cu2['id']}/refresh", {}),
+        ("status", f"/customers/{cu2['id']}/status", {"status": "archived"}),
+        ("logo", f"/customers/{cu2['id']}/logo", {"clear": True}),
+        ("contacts", f"/customers/{cu2['id']}/contacts", {"name": "Forbidden Person"}),
+        ("contact delete", f"/customers/{cu2['id']}/contacts/CONT-NOPE/delete", {}),
+        ("delete", "/customers/delete", {"id": cu2["id"]}),
+    ]
+    for label, endpoint, payload in denied_mutations:
+        mutation_status, mutation = call(endpoint, payload, tok=tok)
+        chk(f"customer {label} uses normalized actionable 403", mutation_status == 403 and mutation.get("error") == _hub_server.CUSTOMER_MANAGEMENT_ERROR)
     chk("customer delete", call("/customers/delete", {"id": cu2["id"]}, tok=atok)[0] == 200)
     s, entity_parent = call("/entities", {"name": "Entity Parent", "code": "EP"}, tok=atok)
     s, entity_child = call("/entities", {"name": "Entity Child", "parent_id": entity_parent["id"]}, tok=atok)
@@ -523,6 +572,11 @@ try:
     call("/users/add", {"username": "manager1", "name": "Customer Manager", "password": "pw123456", "user_type": "program_manager"}, tok=atok)
     _s, manager_login = call("/login", {"username": "manager1", "password": "pw123456"})
     mtok = manager_login.get("token", "") if isinstance(manager_login, dict) else ""
+    manager_create_status, manager_rbac_customer = call("/customers", {"name": "RBAC Program Manager", "country": "Sweden", "auto_enrich": False}, tok=mtok)
+    admin_create_status, admin_rbac_customer = call("/customers", {"name": "RBAC Admin", "country": "Sweden", "auto_enrich": False}, tok=atok)
+    chk("program_manager and admin customer creation both return 200", manager_create_status == 200 and admin_create_status == 200 and manager_rbac_customer.get("id") and admin_rbac_customer.get("id"))
+    call("/customers/delete", {"id": manager_rbac_customer.get("id")}, tok=atok)
+    call("/customers/delete", {"id": admin_rbac_customer.get("id")}, tok=atok)
     s, logo_customer = call("/customers", {"name": "Logo Contacts Co", "country": "Sweden", "auto_enrich": False}, tok=atok)
     logo_customer_id = logo_customer.get("id", "")
     chk("customer created for logo and contact contracts", s == 200 and bool(logo_customer_id))

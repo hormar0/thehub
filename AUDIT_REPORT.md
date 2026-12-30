@@ -6,6 +6,27 @@
 - **Result:** **ALL IDENTIFIED CRITICAL, HIGH, MEDIUM, AND LOW FINDINGS ARE FIXED**
 - **Runtime stack:** Python 3 stdlib + SQLite; React 18 + TypeScript + Vite + Tailwind + `lucide-react`; no new runtime dependency
 
+## Customer RBAC and read-only UX — v34.6 (2026-12-30T01:48:56Z)
+
+- **Observed origin:** `SettingsView.tsx` submitted `Enrich & Next` through `create(true)` to `POST /api/customers` with `auto_enrich=true`; it did not call `/api/customers/enrich`. The pre-fix denial came from `app/server.py:4537`. The normalized `POST /api/customers` guard is now at `app/server.py:4570`.
+- **RBAC finding:** for the reported `mokafor` consultant with `can_manage_customers=0`, denial was correct. The primary defect was exposing mutation forms/actions without a permission gate. Latent inconsistencies were also fixed: raw route-specific checks, different error messages, nested/direct permission lookup, and truthy strings such as `"0"`/`"false"`. No global consultant grant was added and no live database was wiped or modified; the sandbox contained no `app/milestonehub.db`.
+- **Backend:** `_can_manage_customer` now uses normalized direct/nested values and admin `role`/`user_type`. Customer create, enrich, refresh, status, logo, delete, and contact mutations share the actionable 403 message. Admin and `program_manager` defaults remain `1`; user add/update stores individual overrides as integer `0`/`1`. Hub-access grant/unlink remains admin-only.
+- **Frontend:** Customers list, `CustomerSelect`, and `CustomerCardView` use the same `canManageCustomers` expression. Read-only users retain list/card viewing but see an explanatory frosted banner and no create, edit, enrich, logo, contact, archive/restore, or delete controls. Protected modals close if permission is revoked. This version has no separate `Save Notes` button; Notes is inside the gated `Edit Company Profile` modal.
+- **Live refresh:** saving the current user in Settings dispatches `hub:me-changed`; `HubContext` re-fetches `/api/me`, and Settings reloads menu configuration without logout.
+
+### v34.6 verification evidence
+
+| Check | Result |
+|---|---:|
+| Isolated backend API suite | **378/378 PASS** |
+| Static UI governance, typecheck, and build gate | **10/10 PASS** |
+| TypeScript / Vite | **0 errors / 0 warnings; 1620 modules** |
+| Node bundle + React SSR + live HTTP API crawler | **177/177 PASS** |
+| React SSR at 1440×900 and 390×844 | **38/38 PASS; 0 exceptions/warnings** |
+| Full nightly suite | **103 cases: 89 PASS, 0 FAIL, 0 BLOCKED, 14 MANUAL_SPOTCHECK** |
+| Nightly backend / view contracts | **30/30 backend; 33 views + 5 role shells PASS** |
+| Full nightly verdict | **NO-GO only for established P0 phone-browser spotchecks; 0 automated failures** |
+
 ## App Store redesign — v34.5 (2026-12-30T01:09:21Z)
 
 - **Catalog:** 20 Hub modules/integrations plus all 38 canonical Implex agents. All 58 items have unique IDs, icon keys, frontend Lucide components, descriptions, cover photos, and gradient pairs. Every item includes a long description, publisher, pricing/ownership state, rating/usage metadata, What’s New, highlights, and three preview slides.

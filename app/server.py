@@ -371,12 +371,44 @@ USER_TYPE_DEFAULTS = {
     "viewer": {"can_time_report": 0, "can_approve_time": 0, "can_expenses": 0, "can_manage_contracts": 0, "can_manage_customers": 0, "can_edit_work": 0},
 }
 PERM_KEYS = ("can_time_report", "can_approve_time", "can_expenses", "can_manage_contracts", "can_manage_customers", "can_edit_work")
+CUSTOMER_MANAGEMENT_ERROR = "Customer management is not enabled for your user type. Ask an Admin to enable 'Manage Customers' in Settings → Users."
+
+
+def _perm_value(user, key, default=None):
+    try:
+        if key in user.keys():
+            return user[key]
+    except (AttributeError, TypeError):
+        pass
+    if isinstance(user, dict):
+        permissions = user.get("permissions")
+        if isinstance(permissions, dict) and key in permissions:
+            return permissions[key]
+    return default
+
+
+def _bool_value(value):
+    if isinstance(value, str):
+        return value.strip().lower() in ("1", "true", "yes", "on")
+    return bool(value)
+
+
+def _perm_input(body, key, default=0):
+    return 1 if _bool_value(body.get(key, default)) else 0
+
 
 def _perms(u):
-    return {k: bool(u[k]) if k in u.keys() else bool(USER_TYPE_DEFAULTS.get(u["user_type"] if "user_type" in u.keys() else "consultant", {}).get(k, 0)) for k in PERM_KEYS}
+    user_type = str(_perm_value(u, "user_type", "consultant") or "consultant").strip().lower()
+    defaults = USER_TYPE_DEFAULTS.get(user_type, {})
+    return {key: _bool_value(_perm_value(u, key, defaults.get(key, 0))) for key in PERM_KEYS}
+
+
+def _is_admin(me):
+    return any(str(_perm_value(me, key, "")).strip().lower() == "admin" for key in ("role", "user_type"))
+
 
 def _require(me, key, msg="not permitted"):
-    if me["role"] == "admin" or (key in me and me[key]):
+    if _is_admin(me) or _bool_value(_perm_value(me, key)):
         return None
     return {"error": msg}
 
@@ -391,11 +423,11 @@ def _can_access_time(me):
 
 
 def _can_manage_programs(me):
-    return me["role"] == "admin" or _perms(me)["can_manage_customers"]
+    return _is_admin(me) or _perms(me)["can_manage_customers"]
 
 
 def _can_manage_customer(me):
-    return me["role"] == "admin" or _perms(me)["can_manage_customers"]
+    return _is_admin(me) or _perms(me)["can_manage_customers"]
 
 
 def _hub_user_active_sql(db):
@@ -928,7 +960,7 @@ def mrf_compute(db, gate_id, stale_days=7):
 
 
 import urllib.request as _urlreq
-UA = {"User-Agent": "TheHub/34.5 (MilestoneHub; contact@thehub.local)"}
+UA = {"User-Agent": "TheHub/34.6 (MilestoneHub; contact@thehub.local)"}
 def _fetch_json(url, timeout=6):
     try:
         req = _urlreq.Request(url, headers=UA)
@@ -4066,7 +4098,7 @@ async function go(){const m=document.getElementById('m');m.className='';
                 return self._send(400, {"error": "username taken"})
             d = USER_TYPE_DEFAULTS[ut]
             db.execute("INSERT INTO users (username, name, email, phone, project_id, skills, password, role, user_type, labels, can_time_report, can_approve_time, can_expenses, can_manage_contracts, can_manage_customers, can_edit_work) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-                       (un, name, email, body.get("phone", ""), body.get("project_id", ""), body.get("skills", ""), hash_pw(pw), "admin" if ut == "admin" else "user", ut, body.get("labels", ""), body.get("can_time_report", d["can_time_report"]), body.get("can_approve_time", d["can_approve_time"]), body.get("can_expenses", d["can_expenses"]), body.get("can_manage_contracts", d["can_manage_contracts"]), body.get("can_manage_customers", d["can_manage_customers"]), body.get("can_edit_work", d["can_edit_work"])))
+                       (un, name, email, body.get("phone", ""), body.get("project_id", ""), body.get("skills", ""), hash_pw(pw), "admin" if ut == "admin" else "user", ut, body.get("labels", ""), _perm_input(body, "can_time_report", d["can_time_report"]), _perm_input(body, "can_approve_time", d["can_approve_time"]), _perm_input(body, "can_expenses", d["can_expenses"]), _perm_input(body, "can_manage_contracts", d["can_manage_contracts"]), _perm_input(body, "can_manage_customers", d["can_manage_customers"]), _perm_input(body, "can_edit_work", d["can_edit_work"])))
             db.commit()
             result = {"ok": True, "username": un}
             if invite:
@@ -4111,7 +4143,8 @@ async function go(){const m=document.getElementById('m');m.className='';
                 return self._send(400, {"error": "you cannot remove your own admin access"})
             cols = [c for c in ("name","email","phone","project_id","skills","role","labels","user_type","can_time_report","can_approve_time","can_expenses","can_manage_contracts","can_manage_customers","can_edit_work") if c in [r[1] for r in db.execute("PRAGMA table_info(users)")] and body.get(c) is not None]
             if cols:
-                db.execute(f"UPDATE users SET {', '.join(c+'=?' for c in cols)} WHERE username=?", [body.get(c) for c in cols] + [un])
+                values = [_perm_input(body, c) if c in PERM_KEYS else body.get(c) for c in cols]
+                db.execute(f"UPDATE users SET {', '.join(c+'=?' for c in cols)} WHERE username=?", values + [un])
             db.commit()
             return self._send(200, {"ok": True})
         if path == "/api/kanban/columns/add":
@@ -4407,7 +4440,7 @@ async function go(){const m=document.getElementById('m');m.className='';
             me = self._user()
             if not me: return self._send(401, {"error": "Not logged in"})
             if not _can_manage_customer(me):
-                return self._send(403, {"error": "Customer management not enabled for your user type"})
+                return self._send(403, {"error": CUSTOMER_MANAGEMENT_ERROR})
             customer_id = contact_collection_match.group(1)
             if not db.execute("SELECT 1 FROM customers WHERE id=?", (customer_id,)).fetchone():
                 return self._send(404, {"error": "customer not found"})
@@ -4416,7 +4449,7 @@ async function go(){const m=document.getElementById('m');m.className='';
             if contact_id and not existing:
                 return self._send(404, {"error": "contact not found"})
             grant_access = bool(body.get("grant_hub_access"))
-            if grant_access and me["role"] != "admin":
+            if grant_access and not _is_admin(me):
                 return self._send(403, {"error": "only admin can grant Hub access"})
             name = str(body.get("name") if body.get("name") is not None else (existing["name"] if existing else "")).strip()
             if not name:
@@ -4460,7 +4493,7 @@ async function go(){const m=document.getElementById('m');m.className='';
         if grant_match:
             me = self._user()
             if not me: return self._send(401, {"error": "Not logged in"})
-            if me["role"] != "admin":
+            if not _is_admin(me):
                 return self._send(403, {"error": "only admin can grant Hub access"})
             customer_id, contact_id = grant_match.groups()
             contact = db.execute("SELECT * FROM customer_contacts WHERE id=? AND customer_id=?", (contact_id, customer_id)).fetchone()
@@ -4483,7 +4516,7 @@ async function go(){const m=document.getElementById('m');m.className='';
         if unlink_match:
             me = self._user()
             if not me: return self._send(401, {"error": "Not logged in"})
-            if me["role"] != "admin":
+            if not _is_admin(me):
                 return self._send(403, {"error": "only admin can unlink Hub users"})
             customer_id, contact_id = unlink_match.groups()
             contact = db.execute("SELECT * FROM customer_contacts WHERE id=? AND customer_id=?", (contact_id, customer_id)).fetchone()
@@ -4497,7 +4530,7 @@ async function go(){const m=document.getElementById('m');m.className='';
             me = self._user()
             if not me: return self._send(401, {"error": "Not logged in"})
             if not _can_manage_customer(me):
-                return self._send(403, {"error": "Customer management not enabled for your user type"})
+                return self._send(403, {"error": CUSTOMER_MANAGEMENT_ERROR})
             customer_id, contact_id = delete_contact_match.groups()
             if not db.execute("SELECT 1 FROM customer_contacts WHERE id=? AND customer_id=?", (contact_id, customer_id)).fetchone():
                 return self._send(404, {"error": "contact not found"})
@@ -4509,7 +4542,7 @@ async function go(){const m=document.getElementById('m');m.className='';
             me = self._user()
             if not me: return self._send(401, {"error": "Not logged in"})
             if not _can_manage_customer(me):
-                return self._send(403, {"error": "Customer management not enabled for your user type"})
+                return self._send(403, {"error": CUSTOMER_MANAGEMENT_ERROR})
             customer_id = logo_match.group(1)
             if not db.execute("SELECT 1 FROM customers WHERE id=?", (customer_id,)).fetchone():
                 return self._send(404, {"error": "customer not found"})
@@ -4534,7 +4567,7 @@ async function go(){const m=document.getElementById('m');m.className='';
         if path == "/api/customers":
             me = self._user()
             if not me: return self._send(401, {"error": "Not logged in"})
-            if not (me["can_manage_customers"] if "can_manage_customers" in me.keys() else 0) and me["role"] != "admin": return self._send(403, {"error": "Customer management not enabled for your user type"})
+            if not _can_manage_customer(me): return self._send(403, {"error": CUSTOMER_MANAGEMENT_ERROR})
             if not (body.get("name") or "").strip():
                 return self._send(400, {"error": "name required"})
             if body.get("status") and body["status"] not in ("active", "archived"):
@@ -4571,8 +4604,8 @@ async function go(){const m=document.getElementById('m');m.className='';
         if path.endswith("/status") and path.startswith("/api/customers/"):
             me = self._user()
             if not me: return self._send(401, {"error": "Not logged in"})
-            if not _perms(me)["can_manage_customers"] and me["role"] != "admin":
-                return self._send(403, {"error": "Customer management not enabled for your user type"})
+            if not _can_manage_customer(me):
+                return self._send(403, {"error": CUSTOMER_MANAGEMENT_ERROR})
             cid = path.split("/api/customers/")[-1].split("/")[0]
             if not db.execute("SELECT 1 FROM customers WHERE id=?", (cid,)).fetchone():
                 return self._send(404, {"error": "customer not found"})
@@ -4581,8 +4614,8 @@ async function go(){const m=document.getElementById('m');m.className='';
             db.commit(); return self._send(200, {"ok": True})
         if path == "/api/customers/delete":
             me = self._user()
-            if not _perms(me)["can_manage_customers"] and me["role"] != "admin":
-                return self._send(403, {"error": "Customer management not enabled for your user type"})
+            if not _can_manage_customer(me):
+                return self._send(403, {"error": CUSTOMER_MANAGEMENT_ERROR})
             cid = body.get("id")
             if not db.execute("SELECT 1 FROM customers WHERE id=?", (cid,)).fetchone():
                 return self._send(404, {"error": "customer not found"})
@@ -4983,12 +5016,12 @@ async function go(){const m=document.getElementById('m');m.className='';
         if path == "/api/customers/enrich":
             me = self._user()
             if not me: return self._send(401, {"error": "Not logged in"})
-            if not ((me["can_manage_customers"] if "can_manage_customers" in me.keys() else 0) or me["role"] == "admin"): return self._send(403, {"error": "Customer management not enabled"})
+            if not _can_manage_customer(me): return self._send(403, {"error": CUSTOMER_MANAGEMENT_ERROR})
             return self._send(200, enrich_customer_from_web(body.get("name", ""), body.get("country", ""), body.get("country_code", "")))
         if path.endswith("/refresh") and path.startswith("/api/customers/"):
             me = self._user()
             if not me: return self._send(401, {"error": "Not logged in"})
-            if not ((me["can_manage_customers"] if "can_manage_customers" in me.keys() else 0) or me["role"] == "admin"): return self._send(403, {"error": "Customer management not enabled"})
+            if not _can_manage_customer(me): return self._send(403, {"error": CUSTOMER_MANAGEMENT_ERROR})
             cid = path.split("/api/customers/")[-1].split("/")[0]
             cu = db.execute("SELECT * FROM customers WHERE id=?", (cid,)).fetchone()
             if not cu: return self._send(404, {"error": "not found"})

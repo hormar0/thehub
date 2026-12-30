@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { Building2, Map, Layers, FileText, Link2, Users, SlidersHorizontal, Palette, Coins, Mail, ArrowUp, ArrowDown, Pencil, Archive, Trash2, FolderInput, RefreshCw, Sparkles, UserPlus } from 'lucide-react';
 import { api, ApiError } from '../../lib/api';
+import { useHub } from '../../store/HubContext';
 import { applyPreferences, type Preferences } from '../../lib/preferences';
 import { cn } from '../../utils';
 import { Card, EmptyState, ErrorState, LoadingState, inputCls } from '../ui';
@@ -16,6 +17,8 @@ import ContractSettings from './ContractSettings';
 const errorText = (reason: unknown) => reason instanceof ApiError ? String(reason.data?.error || reason.message) : String(reason);
 const buttonCls = 'rounded-lg bg-navy px-3 py-1.5 text-xs font-semibold text-white disabled:opacity-40';
 const secondaryCls = 'rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-semibold text-slate-600';
+const CUSTOMER_MANAGEMENT_MESSAGE = "Customer management is not enabled for your user type. Ask an Admin to enable 'Manage Customers' in Settings → Users.";
+const CUSTOMER_READ_ONLY_MESSAGE = `Read-only access — ${CUSTOMER_MANAGEMENT_MESSAGE}`;
 
 function TextField({ label, value, onChange, type = 'text', required = false }: { label: string; value: string; onChange: (value: string) => void; type?: string; required?: boolean }) {
   return <FormField label={label}><input aria-label={label} required={required} type={type} step={type === 'number' ? 'any' : undefined} value={value} onChange={event => onChange(event.target.value)} className={inputCls + ' py-1.5 text-xs'} /></FormField>;
@@ -23,6 +26,9 @@ function TextField({ label, value, onChange, type = 'text', required = false }: 
 
 function CustomersTab({ onOpenCustomer }: { onOpenCustomer: (id: string, addPerson?: boolean) => void }) {
   const toast = useToast();
+  const { state } = useHub();
+  const me = state.me;
+  const canManageCustomers = Boolean(me?.role === 'admin' || me?.user_type === 'admin' || me?.permissions?.can_manage_customers);
   const [rows, setRows] = useState<any[] | null>(null);
   const [error, setError] = useState('');
   const [edit, setEdit] = useState<any | null>(null);
@@ -34,7 +40,21 @@ function CustomersTab({ onOpenCustomer }: { onOpenCustomer: (id: string, addPers
   const load = useCallback(() => api<any[]>('/customers').then(setRows).catch(reason => setError(errorText(reason))), []);
   useEffect(() => { load(); }, [load]);
 
+  const openNew = () => {
+    if (!canManageCustomers) {
+      setCreateError(CUSTOMER_MANAGEMENT_MESSAGE);
+      return;
+    }
+    setCreateError('');
+    setShowNew(true);
+  };
+
   const create = async (autoEnrich: boolean) => {
+    if (!canManageCustomers) {
+      setShowNew(false);
+      setCreateError(CUSTOMER_MANAGEMENT_MESSAGE);
+      return;
+    }
     if (!newCustomer.name.trim() || !newCustomer.country.trim()) return;
     setBusy(true);
     setCreateError('');
@@ -49,6 +69,11 @@ function CustomersTab({ onOpenCustomer }: { onOpenCustomer: (id: string, addPers
   };
 
   const save = async () => {
+    if (!canManageCustomers) {
+      setEdit(null);
+      setError(CUSTOMER_MANAGEMENT_MESSAGE);
+      return;
+    }
     if (!edit?.name?.trim()) return;
     setBusy(true);
     setError('');
@@ -61,6 +86,10 @@ function CustomersTab({ onOpenCustomer }: { onOpenCustomer: (id: string, addPers
   };
 
   const enrich = async (customer: any) => {
+    if (!canManageCustomers) {
+      toast.push('error', CUSTOMER_MANAGEMENT_MESSAGE);
+      return;
+    }
     setBusy(true);
     try {
       const result = await api<any>(`/customers/${customer.id}/refresh`, 'POST', {});
@@ -71,32 +100,35 @@ function CustomersTab({ onOpenCustomer }: { onOpenCustomer: (id: string, addPers
 
   const actions = (row: any) => [
     { label: 'Open Customer Card', icon: Building2, onClick: () => onOpenCustomer(row.id) },
-    { label: 'Add Person', icon: UserPlus, onClick: () => onOpenCustomer(row.id, true) },
-    { label: 'Edit', icon: Pencil, onClick: () => setEdit({ ...row }) },
-    { label: 'Refresh Logo & Info', icon: RefreshCw, onClick: () => enrich(row) },
-    { label: row.status === 'active' ? 'Archive' : 'Restore', icon: Archive, onClick: () => api(`/customers/${row.id}/status`, 'POST', { status: row.status === 'active' ? 'archived' : 'active' }).then(load).catch(reason => toast.push('error', errorText(reason))) },
-    { label: 'Delete', icon: Trash2, destructive: true, divider: true, onClick: () => setRemove(row) },
+    ...(canManageCustomers ? [
+      { label: 'Add Person', icon: UserPlus, onClick: () => onOpenCustomer(row.id, true) },
+      { label: 'Edit', icon: Pencil, onClick: () => setEdit({ ...row }) },
+      { label: 'Refresh Logo & Info', icon: RefreshCw, onClick: () => enrich(row) },
+      { label: row.status === 'active' ? 'Archive' : 'Restore', icon: Archive, onClick: () => api(`/customers/${row.id}/status`, 'POST', { status: row.status === 'active' ? 'archived' : 'active' }).then(load).catch(reason => toast.push('error', errorText(reason))) },
+      { label: 'Delete', icon: Trash2, destructive: true, divider: true, onClick: () => setRemove(row) },
+    ] : []),
   ];
 
   return (
     <Card className="p-4">
-      <div className="mb-3 flex flex-wrap items-center gap-2"><div><h3 className="text-sm font-bold text-navy">Customers</h3><p className="text-[11px] text-slate-500">Two-field quick create, offline-safe logos, and external people</p></div><span className="flex-1" /><button type="button" className={buttonCls} onClick={() => { setCreateError(''); setShowNew(true); }}>+ Add New Customer</button></div>
+      <div className="mb-3 flex flex-wrap items-center gap-2"><div><h3 className="text-sm font-bold text-navy">Customers</h3><p className="text-[11px] text-slate-500">Two-field quick create, offline-safe logos, and external people</p></div><span className="flex-1" />{canManageCustomers && <button type="button" className={buttonCls} onClick={openNew}>+ Add New Customer</button>}</div>
+      {me && !canManageCustomers && <div className="glass-panel mb-3 rounded-xl px-3 py-2 text-[11px] leading-5 text-slate-600">{CUSTOMER_READ_ONLY_MESSAGE}</div>}
       {error && <div className="mb-3"><ErrorState message={error} /></div>}
       {!rows ? <LoadingState /> : rows.length === 0 ? <EmptyState>No customers yet.</EmptyState> : <>
         <div className="hidden overflow-x-auto sm:block"><table className="w-full min-w-[640px] text-xs"><thead><tr className="border-b text-left text-[10px] uppercase text-slate-400"><th className="px-2 py-2">Customer</th><th>People</th><th>Links</th><th>Status</th><th><span className="sr-only">Actions</span></th></tr></thead><tbody>{rows.map(row => <tr key={row.id} className="border-b border-slate-100"><td className="px-2 py-2"><button type="button" onClick={() => onOpenCustomer(row.id)} className="text-left font-bold text-navy hover:underline">{row.name}</button><div className="text-[10px] font-normal text-slate-400">{row.id}{row.code ? ` · ${row.code}` : ''}</div></td><td>{row.contact_count || 0}<div className="text-[10px] text-slate-400">{row.primary_contact_name || ''}</div></td><td>{row.contract_count} contracts · {row.program_count} programs</td><td>{row.status}</td><td className="text-right"><RowActionMenu label={`Actions for ${row.name}`} actions={actions(row)} /></td></tr>)}</tbody></table></div>
         <div className="space-y-2 sm:hidden">{rows.map(row => <article key={row.id} className="min-w-0 rounded-xl border border-slate-200 p-3"><div className="flex items-start gap-2"><button type="button" onClick={() => onOpenCustomer(row.id)} className="min-w-0 flex-1 break-words text-left text-sm font-bold text-navy">{row.name}<span className="mt-1 block text-[10px] font-normal text-slate-400">{row.id}{row.code ? ` · ${row.code}` : ''}</span></button><RowActionMenu label={`Actions for ${row.name}`} actions={actions(row)} /></div><div className="mt-2 flex flex-wrap gap-x-3 gap-y-1 text-[11px] text-slate-500"><span>{row.contact_count || 0} people</span><span>{row.contract_count} contracts</span><span>{row.program_count} programs</span><span className="font-semibold">{row.status}</span></div></article>)}</div>
       </>}
-      {showNew && <Modal title="+ Add New Customer" subtitle="Step 1 of 2 · Enrichment opens the full Customer Card next." onClose={() => setShowNew(false)} footer={<><button type="button" disabled={busy || !newCustomer.name.trim() || !newCustomer.country.trim()} onClick={() => create(false)} className="text-xs font-semibold text-slate-500 underline disabled:opacity-40">Skip enrichment & create</button><span className="flex-1" /><button type="button" onClick={() => create(true)} disabled={busy || !newCustomer.name.trim() || !newCustomer.country.trim()} className={buttonCls}>{busy ? 'Creating…' : 'Enrich & Next →'}</button></>}>
+      {showNew && canManageCustomers && <Modal title="+ Add New Customer" subtitle="Step 1 of 2 · Enrichment opens the full Customer Card next." onClose={() => setShowNew(false)} footer={<><button type="button" disabled={busy || !newCustomer.name.trim() || !newCustomer.country.trim()} onClick={() => create(false)} className="text-xs font-semibold text-slate-500 underline disabled:opacity-40">Skip enrichment & create</button><span className="flex-1" /><button type="button" onClick={() => create(true)} disabled={busy || !newCustomer.name.trim() || !newCustomer.country.trim()} className={buttonCls}>{busy ? 'Creating…' : 'Enrich & Next →'}</button></>}>
         {createError && <div className="mb-3"><ErrorState message={createError} /></div>}
         <FormField label="Customer Name *"><input autoFocus required value={newCustomer.name} onChange={event => setNewCustomer({ ...newCustomer, name: event.target.value })} className={inputCls + ' py-1.5 text-xs'} /></FormField>
         <FormField label="Country *"><input required value={newCustomer.country} onChange={event => setNewCustomer({ ...newCustomer, country: event.target.value })} className={inputCls + ' py-1.5 text-xs'} /></FormField>
       </Modal>}
-      {edit && <Modal title="Edit Company Profile" onClose={() => setEdit(null)} wide footer={<><button type="button" className={secondaryCls} onClick={() => setEdit(null)}>Cancel</button><button type="button" className={secondaryCls} disabled={busy} onClick={() => enrich(edit)}>Refresh Logo & Info</button><button type="button" className={buttonCls} disabled={busy || !edit.name?.trim()} onClick={save}>{busy ? 'Saving…' : 'Save'}</button></>}>
+      {edit && canManageCustomers && <Modal title="Edit Company Profile" onClose={() => setEdit(null)} wide footer={<><button type="button" className={secondaryCls} onClick={() => setEdit(null)}>Cancel</button><button type="button" className={secondaryCls} disabled={busy} onClick={() => enrich(edit)}>Refresh Logo & Info</button><button type="button" className={buttonCls} disabled={busy || !edit.name?.trim()} onClick={save}>{busy ? 'Saving…' : 'Save'}</button></>}>
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2"><TextField label="Customer Name *" required value={edit.name || ''} onChange={value => setEdit({ ...edit, name: value })} /><TextField label="Legal name" value={edit.legal_name || ''} onChange={value => setEdit({ ...edit, legal_name: value })} /><TextField label="Code" value={edit.code || ''} onChange={value => setEdit({ ...edit, code: value })} /><TextField label="Country" value={edit.country || ''} onChange={value => setEdit({ ...edit, country: value })} /><TextField label="Country code" value={edit.country_code || ''} onChange={value => setEdit({ ...edit, country_code: value })} /><TextField label="City" value={edit.city || ''} onChange={value => setEdit({ ...edit, city: value })} /><TextField label="Website" type="url" value={edit.website || ''} onChange={value => setEdit({ ...edit, website: value })} /><TextField label="Industry" value={edit.industry || ''} onChange={value => setEdit({ ...edit, industry: value })} /></div>
         <FormField label="Summary"><textarea rows={3} value={edit.summary || ''} onChange={event => setEdit({ ...edit, summary: event.target.value })} className={inputCls + ' mt-3'} /></FormField>
         <FormField label="Notes"><textarea rows={3} value={edit.notes || ''} onChange={event => setEdit({ ...edit, notes: event.target.value })} className={inputCls} /></FormField>
       </Modal>}
-      {remove && <ConfirmDialog title="Delete customer?" destructive confirmLabel="Delete" message={`Delete ${remove.name}? Linked customers cannot be deleted.`} onCancel={() => setRemove(null)} onConfirm={async () => { try { await api('/customers/delete', 'POST', { id: remove.id }); setRemove(null); load(); } catch (reason) { setError(errorText(reason)); setRemove(null); } }} />}
+      {remove && canManageCustomers && <ConfirmDialog title="Delete customer?" destructive confirmLabel="Delete" message={`Delete ${remove.name}? Linked customers cannot be deleted.`} onCancel={() => setRemove(null)} onConfirm={async () => { try { await api('/customers/delete', 'POST', { id: remove.id }); setRemove(null); load(); } catch (reason) { setError(errorText(reason)); setRemove(null); } }} />}
     </Card>
   );
 }
@@ -234,14 +266,21 @@ const PERMISSIONS = ['can_time_report', 'can_approve_time', 'can_expenses', 'can
 
 function UsersTab() {
   const toast = useToast();
+  const { state } = useHub();
   const [rows, setRows] = useState<any[] | null>(null);
   const [edit, setEdit] = useState<any | null>(null);
   const [error, setError] = useState('');
   const load = useCallback(() => api<any[]>('/users').then(setRows).catch(reason => setError(errorText(reason))), []);
   useEffect(() => { load(); }, [load]);
   const save = async () => {
+    const username = edit.username;
+    const existing = Boolean(username && rows?.some(row => row.username === username));
     try {
-      await api(edit.username && rows?.some(row => row.username === edit.username) ? '/users/update' : '/users/add', 'POST', edit);
+      await api(existing ? '/users/update' : '/users/add', 'POST', edit);
+      if (existing && username === state.me?.username) {
+        window.dispatchEvent(new Event('hub:me-changed'));
+        window.dispatchEvent(new Event('hub:menu-changed'));
+      }
       setEdit(null);
       toast.push('success', 'User saved');
       load();
@@ -381,12 +420,14 @@ export default function SettingsView() {
     };
     load();
     window.addEventListener('hub:menu-changed', load);
+    window.addEventListener('hub:me-changed', load);
     window.addEventListener('hub:modules-changed', load);
     window.addEventListener('hub:open-settings', openSub);
     window.addEventListener('hub:open-customer', openCustomer);
     return () => {
       active = false;
       window.removeEventListener('hub:menu-changed', load);
+      window.removeEventListener('hub:me-changed', load);
       window.removeEventListener('hub:modules-changed', load);
       window.removeEventListener('hub:open-settings', openSub);
       window.removeEventListener('hub:open-customer', openCustomer);

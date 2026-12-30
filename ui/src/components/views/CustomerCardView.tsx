@@ -13,6 +13,7 @@ const secondaryCls = 'rounded-lg border border-slate-200 px-3 py-1.5 text-xs fon
 const smallInputCls = inputCls + ' py-1.5 text-xs';
 const errorText = (reason: unknown) => reason instanceof ApiError ? String(reason.data?.error || reason.message) : String(reason);
 const sourceLabels: Record<string, string> = { wikidata: 'Wikidata', website: 'Website', favicon: 'Favicon', wikipedia: 'Wikipedia', upload: 'Uploaded' };
+const CUSTOMER_READ_ONLY_MESSAGE = "Read-only access — Customer management is not enabled for your user type. Ask an Admin to enable 'Manage Customers' in Settings → Users.";
 
 function initials(name: string) {
   const parts = (name || '').trim().split(/\s+/).filter(Boolean);
@@ -41,7 +42,9 @@ function newPerson() {
 export default function CustomerCardView({ customerId, onBack, initialAddPerson = false }: { customerId: string; onBack: () => void; initialAddPerson?: boolean }) {
   const toast = useToast();
   const { state } = useHub();
-  const isAdmin = state.me?.role === 'admin';
+  const me = state.me;
+  const canManageCustomers = Boolean(me?.role === 'admin' || me?.user_type === 'admin' || me?.permissions?.can_manage_customers);
+  const isAdmin = Boolean(me?.role === 'admin' || me?.user_type === 'admin');
   const [customer, setCustomer] = useState<any | null>(null);
   const [tab, setTab] = useState<'contacts' | 'profile' | 'links'>('contacts');
   const [error, setError] = useState('');
@@ -77,20 +80,21 @@ export default function CustomerCardView({ customerId, onBack, initialAddPerson 
   useEffect(() => { setCustomer(null); setTab('contacts'); load(); }, [load]);
 
   const openPerson = useCallback((contact?: any) => {
+    if (!canManageCustomers) return;
     setPersonError('');
     setPersonEdit(contact ? { ...contact, is_primary: Boolean(contact.is_primary), grant_hub_access: false, username: '', user_type: 'client_stakeholder', password: '' } : newPerson());
-  }, []);
+  }, [canManageCustomers]);
 
   useEffect(() => {
     if (!initialAddPerson) {
       initialAddHandled.current = '';
       return;
     }
-    if (customer && initialAddHandled.current !== customerId) {
+    if (customer && canManageCustomers && initialAddHandled.current !== customerId) {
       initialAddHandled.current = customerId;
       openPerson();
     }
-  }, [customer, customerId, initialAddPerson, openPerson]);
+  }, [customer, customerId, initialAddPerson, openPerson, canManageCustomers]);
 
   useEffect(() => {
     if (!personOpen) return;
@@ -98,6 +102,10 @@ export default function CustomerCardView({ customerId, onBack, initialAddPerson 
   }, [personOpen]);
 
   const saveProfile = async () => {
+    if (!canManageCustomers) {
+      setProfileEdit(null);
+      return;
+    }
     if (!profileEdit?.name?.trim()) return;
     setBusy(true);
     setProfileError('');
@@ -110,6 +118,10 @@ export default function CustomerCardView({ customerId, onBack, initialAddPerson 
   };
 
   const refresh = async () => {
+    if (!canManageCustomers) {
+      toast.push('error', CUSTOMER_READ_ONLY_MESSAGE);
+      return;
+    }
     setBusy(true);
     try {
       const result = await api<any>(`/customers/${customer.id}/refresh`, 'POST', {});
@@ -119,6 +131,7 @@ export default function CustomerCardView({ customerId, onBack, initialAddPerson 
   };
 
   const openLogo = () => {
+    if (!canManageCustomers) return;
     setLogoData('');
     setLogoUrl('');
     setLogoPreview(customer.logo_data || customer.logo_url || '');
@@ -128,6 +141,10 @@ export default function CustomerCardView({ customerId, onBack, initialAddPerson 
   };
 
   const saveLogo = async () => {
+    if (!canManageCustomers) {
+      setLogoOpen(false);
+      return;
+    }
     const payload = logoData ? { logo_data: logoData } : logoUrl.trim() ? { logo_url: logoUrl.trim() } : logoReset ? { clear: true } : null;
     if (!payload) {
       setLogoError('Choose an image, enter an Image URL, or reset to initials.');
@@ -144,6 +161,10 @@ export default function CustomerCardView({ customerId, onBack, initialAddPerson 
   };
 
   const savePerson = async () => {
+    if (!canManageCustomers) {
+      setPersonEdit(null);
+      return;
+    }
     if (!personEdit?.name?.trim()) {
       setPersonError('Full Name is required.');
       return;
@@ -159,6 +180,7 @@ export default function CustomerCardView({ customerId, onBack, initialAddPerson 
   };
 
   const setPrimary = async (contact: any) => {
+    if (!canManageCustomers) return;
     try {
       await api(`/customers/${customer.id}/contacts`, 'POST', { ...contact, is_primary: true });
       toast.push('success', `${contact.name} is now the primary contact`);
@@ -167,6 +189,7 @@ export default function CustomerCardView({ customerId, onBack, initialAddPerson 
   };
 
   const grantAccess = async () => {
+    if (!isAdmin) return;
     if (!grantForm.username.trim() || grantForm.password.length < 4) {
       setGrantError('Username and a temporary password of at least 4 characters are required.');
       return;
@@ -194,6 +217,7 @@ export default function CustomerCardView({ customerId, onBack, initialAddPerson 
         <span className="text-[11px] text-slate-500">Settings › Customers › <span className="font-semibold text-navy">{customer.name}</span></span>
       </div>
       {error && <ErrorState message={error} />}
+      {me && !canManageCustomers && <div className="glass-panel rounded-xl px-3 py-2 text-[11px] leading-5 text-slate-600">{CUSTOMER_READ_ONLY_MESSAGE}</div>}
       <Card className="p-4 sm:p-5">
         <div className="flex min-w-0 items-start gap-3 sm:gap-4">
           <LogoTile src={logoSource} name={customer.name} />
@@ -206,12 +230,12 @@ export default function CustomerCardView({ customerId, onBack, initialAddPerson 
             {customer.website && <a href={customer.website} target="_blank" rel="noreferrer" className="mt-1 block break-all text-xs font-semibold text-blue-600 hover:underline">{customer.website}</a>}
             {customer.logo_source && <span className="mt-2 inline-flex rounded-full bg-slate-100 px-2 py-0.5 text-[10px] font-semibold text-slate-600">Logo: {sourceLabels[customer.logo_source] || customer.logo_source}</span>}
           </div>
-          <ActionMenu label={`Actions for ${customer.name}`} actions={[
+          {canManageCustomers && <ActionMenu label={`Actions for ${customer.name}`} actions={[
             { label: 'Edit Company Profile', icon: Pencil, onClick: () => { setProfileEdit({ ...customer }); setProfileError(''); } },
             { label: 'Refresh Logo & Info', icon: RefreshCw, disabled: busy, onClick: refresh },
             { label: 'Change / Upload Logo', icon: ImageIcon, onClick: openLogo },
             { label: customer.status === 'active' ? 'Archive Customer' : 'Restore Customer', icon: customer.status === 'active' ? Archive : RotateCcw, divider: true, onClick: () => setArchiveConfirm(true) },
-          ]} />
+          ]} />}
         </div>
         <div className="mt-4 flex gap-1 overflow-x-auto border-b border-slate-200" role="tablist" aria-label="Customer card sections">
           {([['contacts', `Contacts / People (${contacts.length})`], ['profile', 'Company Profile'], ['links', `Linked Work (${Object.values(linkCounts).reduce((sum: number, value) => sum + Number(value), 0)})`]] as const).map(([id, label]) => <button key={id} type="button" role="tab" aria-selected={tab === id} onClick={() => setTab(id)} className={cn('shrink-0 rounded-t-lg px-3 py-2 text-xs font-bold', tab === id ? 'bg-blue-500/10 text-blue-700' : 'text-slate-500')}>{label}</button>)}
@@ -221,18 +245,18 @@ export default function CustomerCardView({ customerId, onBack, initialAddPerson 
       {tab === 'contacts' && <Card className="p-4 sm:p-5">
         <div className="mb-4 flex flex-wrap items-center gap-2">
           <div><h2 className="flex items-center gap-2 text-sm font-bold text-navy"><Users size={16} /> Contacts / People</h2><p className="text-[11px] text-slate-500">External contacts do not need Hub accounts.</p></div>
-          <span className="flex-1" /><button type="button" onClick={() => openPerson()} className={buttonCls}><Plus size={13} className="mr-1 inline" /> Add Person</button>
+          <span className="flex-1" />{canManageCustomers && <button type="button" onClick={() => openPerson()} className={buttonCls}><Plus size={13} className="mr-1 inline" /> Add Person</button>}
         </div>
-        {contacts.length === 0 ? <div className="rounded-2xl border border-dashed border-slate-300 p-5 text-center sm:p-8"><Users className="mx-auto mb-2 text-slate-400" size={28} /><p className="mx-auto max-w-md text-sm text-slate-600">Customer created — add contacts or people linked to this account (no Hub login required).</p><button type="button" onClick={() => openPerson()} className={buttonCls + ' mt-4'}><Plus size={13} className="mr-1 inline" /> Add Person</button></div> : <div className="grid grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-3">{contacts.map((contact: any) => <article key={contact.id} className="min-w-0 rounded-2xl border border-slate-200/80 bg-card p-4">
+        {contacts.length === 0 ? <div className="rounded-2xl border border-dashed border-slate-300 p-5 text-center sm:p-8"><Users className="mx-auto mb-2 text-slate-400" size={28} /><p className="mx-auto max-w-md text-sm text-slate-600">{canManageCustomers ? 'Customer created — add contacts or people linked to this account (no Hub login required).' : 'No contacts or people are linked to this account.'}</p>{canManageCustomers && <button type="button" onClick={() => openPerson()} className={buttonCls + ' mt-4'}><Plus size={13} className="mr-1 inline" /> Add Person</button>}</div> : <div className="grid grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-3">{contacts.map((contact: any) => <article key={contact.id} className="min-w-0 rounded-2xl border border-slate-200/80 bg-card p-4">
           <div className="flex items-start gap-3">
             <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-navy text-sm font-extrabold text-white">{initials(contact.name)}</span>
             <div className="min-w-0 flex-1"><h3 className="break-words text-sm font-bold text-navy">{contact.name}</h3><p className="break-words text-[11px] text-slate-500">{[contact.role_title, contact.department].filter(Boolean).join(' · ') || '—'}</p></div>
-            <RowActionMenu label={`Actions for ${contact.name}`} actions={[
+            {canManageCustomers && <RowActionMenu label={`Actions for ${contact.name}`} actions={[
               { label: 'Edit', icon: Pencil, onClick: () => openPerson(contact) },
               ...(!contact.is_primary ? [{ label: 'Set as Primary', icon: Star, onClick: () => setPrimary(contact) }] : []),
               ...(isAdmin ? [contact.is_hub_user ? { label: 'Unlink Hub User', icon: Unlink, onClick: () => setUnlinkContact(contact) } : { label: 'Grant Hub Access', icon: UserPlus, onClick: () => { setGrantContact(contact); setGrantForm({ username: '', user_type: 'client_stakeholder', password: '' }); setGrantError(''); } }] : []),
               { label: 'Remove', icon: Trash2, destructive: true, divider: true, onClick: () => setRemoveContact(contact) },
-            ]} />
+            ]} />}
           </div>
           <div className="mt-3 flex flex-wrap gap-1.5">
             {contact.is_primary && <span className="rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-bold text-amber-800">Primary</span>}
@@ -247,7 +271,7 @@ export default function CustomerCardView({ customerId, onBack, initialAddPerson 
       </Card>}
 
       {tab === 'profile' && <Card className="p-4 sm:p-5">
-        <div className="mb-4 flex items-center gap-2"><Building2 size={16} /><h2 className="text-sm font-bold text-navy">Company Profile</h2><span className="flex-1" /><button type="button" className={secondaryCls} onClick={() => setProfileEdit({ ...customer })}>Edit Profile</button></div>
+        <div className="mb-4 flex items-center gap-2"><Building2 size={16} /><h2 className="text-sm font-bold text-navy">Company Profile</h2><span className="flex-1" />{canManageCustomers && <button type="button" className={secondaryCls} onClick={() => setProfileEdit({ ...customer })}>Edit Profile</button>}</div>
         <dl className="grid grid-cols-1 gap-3 sm:grid-cols-2">{[['Legal name', customer.legal_name], ['Code', customer.code], ['Country', customer.country], ['Country code', customer.country_code], ['City', customer.city], ['Organization number', customer.org_number], ['LEI', customer.lei], ['Industry', customer.industry], ['Website', customer.website], ['Primary contact (legacy)', customer.primary_contact_name]].map(([label, value]) => <div key={String(label)} className="min-w-0 rounded-xl bg-slate-50 p-3"><dt className="text-[10px] font-bold uppercase tracking-wide text-slate-400">{label}</dt><dd className="mt-1 break-words text-xs font-semibold text-navy">{String(value || '—')}</dd></div>)}</dl>
         {customer.summary && <div className="mt-4 rounded-xl bg-slate-50 p-3"><h3 className="text-[10px] font-bold uppercase tracking-wide text-slate-400">Summary</h3><p className="mt-1 whitespace-pre-wrap break-words text-xs leading-5 text-slate-600">{customer.summary}</p></div>}
         {customer.notes && <div className="mt-3 rounded-xl bg-slate-50 p-3"><h3 className="text-[10px] font-bold uppercase tracking-wide text-slate-400">Notes</h3><p className="mt-1 whitespace-pre-wrap break-words text-xs leading-5 text-slate-600">{customer.notes}</p></div>}
@@ -260,14 +284,14 @@ export default function CustomerCardView({ customerId, onBack, initialAddPerson 
         <Card className="p-4"><h2 className="mb-3 flex items-center gap-2 text-sm font-bold text-navy"><Clock3 size={15} /> Time Reporting ({linkCounts.time_reports})</h2>{(customer.time_reports || []).length ? <div className="space-y-2">{customer.time_reports.map((row: any) => <div key={row.id} className="rounded-xl bg-slate-50 p-3 text-xs"><div className="font-bold text-navy">{row.id} · {row.period || row.period_start}</div><div className="mt-1 break-words text-slate-500">{row.status} · {row.owner} · Contract {row.contract_id || '—'} · Program {row.program_id || '—'}</div></div>)}</div> : <EmptyState>No linked time reports.</EmptyState>}</Card>
       </div>}
 
-      {profileEdit && <Modal wide title="Edit Company Profile" onClose={() => setProfileEdit(null)} footer={<><button type="button" className={secondaryCls} onClick={() => setProfileEdit(null)}>Cancel</button><button type="button" className={buttonCls} disabled={busy || !profileEdit.name?.trim()} onClick={saveProfile}>Save Profile</button></>}>
+      {profileEdit && canManageCustomers && <Modal wide title="Edit Company Profile" onClose={() => setProfileEdit(null)} footer={<><button type="button" className={secondaryCls} onClick={() => setProfileEdit(null)}>Cancel</button><button type="button" className={buttonCls} disabled={busy || !profileEdit.name?.trim()} onClick={saveProfile}>Save Profile</button></>}>
         {profileError && <div className="mb-3"><ErrorState message={profileError} /></div>}
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2"><TextField label="Customer Name *" required value={profileEdit.name || ''} onChange={value => setProfileEdit({ ...profileEdit, name: value })} /><TextField label="Legal name" value={profileEdit.legal_name || ''} onChange={value => setProfileEdit({ ...profileEdit, legal_name: value })} /><TextField label="Code" value={profileEdit.code || ''} onChange={value => setProfileEdit({ ...profileEdit, code: value })} /><TextField label="Country" value={profileEdit.country || ''} onChange={value => setProfileEdit({ ...profileEdit, country: value })} /><TextField label="Country code" value={profileEdit.country_code || ''} onChange={value => setProfileEdit({ ...profileEdit, country_code: value })} /><TextField label="City" value={profileEdit.city || ''} onChange={value => setProfileEdit({ ...profileEdit, city: value })} /><TextField label="Website" type="url" value={profileEdit.website || ''} onChange={value => setProfileEdit({ ...profileEdit, website: value })} /><TextField label="Industry" value={profileEdit.industry || ''} onChange={value => setProfileEdit({ ...profileEdit, industry: value })} /><TextField label="Organization number" value={profileEdit.org_number || ''} onChange={value => setProfileEdit({ ...profileEdit, org_number: value })} /><TextField label="LEI" value={profileEdit.lei || ''} onChange={value => setProfileEdit({ ...profileEdit, lei: value })} /></div>
         <FormField label="Summary"><textarea rows={3} value={profileEdit.summary || ''} onChange={event => setProfileEdit({ ...profileEdit, summary: event.target.value })} className={inputCls} /></FormField>
         <FormField label="Notes"><textarea rows={3} value={profileEdit.notes || ''} onChange={event => setProfileEdit({ ...profileEdit, notes: event.target.value })} className={inputCls} /></FormField>
       </Modal>}
 
-      {logoOpen && <Modal title="Change / Upload Logo" subtitle="Cached safely on The Hub for offline and Android WebView use." onClose={() => setLogoOpen(false)} footer={<><button type="button" className={secondaryCls} onClick={() => { setLogoData(''); setLogoUrl(''); setLogoPreview(''); setLogoReset(true); setLogoError(''); }}>Reset to Initials</button><button type="button" className={secondaryCls} onClick={() => setLogoOpen(false)}>Cancel</button><button type="button" className={buttonCls} disabled={busy} onClick={saveLogo}>Save Logo</button></>}>
+      {logoOpen && canManageCustomers && <Modal title="Change / Upload Logo" subtitle="Cached safely on The Hub for offline and Android WebView use." onClose={() => setLogoOpen(false)} footer={<><button type="button" className={secondaryCls} onClick={() => { setLogoData(''); setLogoUrl(''); setLogoPreview(''); setLogoReset(true); setLogoError(''); }}>Reset to Initials</button><button type="button" className={secondaryCls} onClick={() => setLogoOpen(false)}>Cancel</button><button type="button" className={buttonCls} disabled={busy} onClick={saveLogo}>Save Logo</button></>}>
         <div className="mb-4 flex justify-center rounded-2xl bg-slate-50 p-4"><LogoTile src={logoPreview} name={customer.name} /></div>
         {logoError && <div className="mb-3"><ErrorState message={logoError} /></div>}
         <FormField label="Image file (.png, .jpg, .webp, .svg, .ico · max 200 KB)"><input type="file" accept=".png,.jpg,.jpeg,.webp,.svg,.ico,image/png,image/jpeg,image/webp,image/svg+xml,image/x-icon" onChange={event => {
@@ -285,7 +309,7 @@ export default function CustomerCardView({ customerId, onBack, initialAddPerson 
         <p className="mt-2 flex items-start gap-2 text-[11px] leading-4 text-slate-500"><Upload size={13} className="mt-0.5 shrink-0" /> SVG scripts, event handlers, private-network URLs, and files over 200 KB are rejected.</p>
       </Modal>}
 
-      {personEdit && <Modal wide title={personEdit.id ? 'Edit Person' : '+ Add Person'} subtitle="External contacts are not Hub users; free-text name, email, and phone are intentional." onClose={() => setPersonEdit(null)} footer={<><button type="button" className={secondaryCls} onClick={() => setPersonEdit(null)}>Cancel</button><button type="button" className={buttonCls} disabled={busy || !personEdit.name?.trim()} onClick={savePerson}>{personEdit.id ? 'Save Person' : 'Add Person'}</button></>}>
+      {personEdit && canManageCustomers && <Modal wide title={personEdit.id ? 'Edit Person' : '+ Add Person'} subtitle="External contacts are not Hub users; free-text name, email, and phone are intentional." onClose={() => setPersonEdit(null)} footer={<><button type="button" className={secondaryCls} onClick={() => setPersonEdit(null)}>Cancel</button><button type="button" className={buttonCls} disabled={busy || !personEdit.name?.trim()} onClick={savePerson}>{personEdit.id ? 'Save Person' : 'Add Person'}</button></>}>
         {personError && <div className="mb-3"><ErrorState message={personError} /></div>}
         <div className="mb-4 rounded-xl bg-blue-50 p-3">
           {personEdit.is_hub_user ? <FormField label="Linked Hub user"><input disabled value={`${personEdit.name} (${personEdit.user_username})`} className={smallInputCls} /></FormField> : <FormField label="Link existing Hub user (optional)"><UserSelect ariaLabel="Link existing Hub user" allowCreate={false} value={personEdit.user_username || ''} onChange={username => {
@@ -303,16 +327,16 @@ export default function CustomerCardView({ customerId, onBack, initialAddPerson 
         </div>}
       </Modal>}
 
-      {grantContact && <Modal title={`Grant Hub Access · ${grantContact.name}`} subtitle="Creates a separate Hub login and links it to this external contact." onClose={() => setGrantContact(null)} footer={<><button type="button" className={secondaryCls} onClick={() => setGrantContact(null)}>Cancel</button><button type="button" className={buttonCls} disabled={busy} onClick={grantAccess}>Grant Hub Access</button></>}>
+      {grantContact && isAdmin && canManageCustomers && <Modal title={`Grant Hub Access · ${grantContact.name}`} subtitle="Creates a separate Hub login and links it to this external contact." onClose={() => setGrantContact(null)} footer={<><button type="button" className={secondaryCls} onClick={() => setGrantContact(null)}>Cancel</button><button type="button" className={buttonCls} disabled={busy} onClick={grantAccess}>Grant Hub Access</button></>}>
         {grantError && <div className="mb-3"><ErrorState message={grantError} /></div>}
         <TextField label="Username *" required value={grantForm.username} onChange={value => setGrantForm({ ...grantForm, username: value })} />
         <FormField label="User Type"><select value={grantForm.user_type} onChange={event => setGrantForm({ ...grantForm, user_type: event.target.value })} className={smallInputCls}><option value="client_stakeholder">client_stakeholder</option><option value="viewer">viewer</option></select></FormField>
         <TextField label="Temporary Password *" type="password" required value={grantForm.password} onChange={value => setGrantForm({ ...grantForm, password: value })} />
       </Modal>}
 
-      {removeContact && <ConfirmDialog title="Remove person?" destructive confirmLabel="Remove" message={`Remove ${removeContact.name} from ${customer.name}? The Hub user account, if linked, will not be deleted.`} onCancel={() => setRemoveContact(null)} onConfirm={async () => { try { await api(`/customers/${customer.id}/contacts/${removeContact.id}/delete`, 'POST', {}); setRemoveContact(null); toast.push('success', 'Person removed'); await load(); } catch (reason) { toast.push('error', errorText(reason)); setRemoveContact(null); } }} />}
-      {unlinkContact && <ConfirmDialog title="Unlink Hub user?" confirmLabel="Unlink" message={`Unlink ${unlinkContact.user_username} from ${unlinkContact.name}? The Hub user account and this contact will both be kept.`} onCancel={() => setUnlinkContact(null)} onConfirm={async () => { try { await api(`/customers/${customer.id}/contacts/${unlinkContact.id}/unlink-user`, 'POST', {}); setUnlinkContact(null); toast.push('success', 'Hub user unlinked'); await load(); } catch (reason) { toast.push('error', errorText(reason)); setUnlinkContact(null); } }} />}
-      {archiveConfirm && <ConfirmDialog title={customer.status === 'active' ? 'Archive customer?' : 'Restore customer?'} confirmLabel={customer.status === 'active' ? 'Archive' : 'Restore'} destructive={customer.status === 'active'} message={`${customer.status === 'active' ? 'Archive' : 'Restore'} ${customer.name}? Existing Contracts, Programs, Entities, and Time Reporting links are preserved.`} onCancel={() => setArchiveConfirm(false)} onConfirm={async () => { try { await api(`/customers/${customer.id}/status`, 'POST', { status: customer.status === 'active' ? 'archived' : 'active' }); setArchiveConfirm(false); toast.push('success', 'Customer status updated'); await load(); } catch (reason) { toast.push('error', errorText(reason)); setArchiveConfirm(false); } }} />}
+      {removeContact && canManageCustomers && <ConfirmDialog title="Remove person?" destructive confirmLabel="Remove" message={`Remove ${removeContact.name} from ${customer.name}? The Hub user account, if linked, will not be deleted.`} onCancel={() => setRemoveContact(null)} onConfirm={async () => { try { await api(`/customers/${customer.id}/contacts/${removeContact.id}/delete`, 'POST', {}); setRemoveContact(null); toast.push('success', 'Person removed'); await load(); } catch (reason) { toast.push('error', errorText(reason)); setRemoveContact(null); } }} />}
+      {unlinkContact && isAdmin && canManageCustomers && <ConfirmDialog title="Unlink Hub user?" confirmLabel="Unlink" message={`Unlink ${unlinkContact.user_username} from ${unlinkContact.name}? The Hub user account and this contact will both be kept.`} onCancel={() => setUnlinkContact(null)} onConfirm={async () => { try { await api(`/customers/${customer.id}/contacts/${unlinkContact.id}/unlink-user`, 'POST', {}); setUnlinkContact(null); toast.push('success', 'Hub user unlinked'); await load(); } catch (reason) { toast.push('error', errorText(reason)); setUnlinkContact(null); } }} />}
+      {archiveConfirm && canManageCustomers && <ConfirmDialog title={customer.status === 'active' ? 'Archive customer?' : 'Restore customer?'} confirmLabel={customer.status === 'active' ? 'Archive' : 'Restore'} destructive={customer.status === 'active'} message={`${customer.status === 'active' ? 'Archive' : 'Restore'} ${customer.name}? Existing Contracts, Programs, Entities, and Time Reporting links are preserved.`} onCancel={() => setArchiveConfirm(false)} onConfirm={async () => { try { await api(`/customers/${customer.id}/status`, 'POST', { status: customer.status === 'active' ? 'archived' : 'active' }); setArchiveConfirm(false); toast.push('success', 'Customer status updated'); await load(); } catch (reason) { toast.push('error', errorText(reason)); setArchiveConfirm(false); } }} />}
     </div>
   );
 }
