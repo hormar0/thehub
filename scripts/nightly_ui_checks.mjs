@@ -112,11 +112,11 @@ async function contractSidebar() {
   for (const user of ['qa_admin', 'qa_pm', 'qa_consultant', 'qa_client', 'qa_viewer']) {
     const menu = await api('/api/menu-config', { user });
     const ids = (menu.sidebar_items || []).map(item => item.id);
-    record('FE-002', ids.length === new Set(ids).size && ids.filter(id => id === 'home').length === 1 && !ids.includes('dashboard') && !ids.includes('list'), `Canonical unique navigation for ${user}`);
+    record('FE-002', ids.length === new Set(ids).size && ids.filter(id => id === 'home').length === 1 && !ids.includes('dashboard') && !ids.includes('list') && !ids.includes('settings'), `Canonical unique navigation for ${user}`);
     if (user === 'qa_admin') record('FE-002', ids.includes('roadmap') && ids.includes('app_store') && menu.sidebar_items.find(item => item.id === 'roadmap')?.visible !== false && menu.sidebar_items.find(item => item.id === 'app_store')?.visible !== false, 'Roadmap and App Store are enabled for admin');
   }
   const sidebar = source('src/components/Sidebar.tsx');
-  record('FE-002', !sidebar.includes('overflow-y-auto') && !sidebar.includes('overflow-y-scroll') && sidebar.includes('More (⋯)') && sidebar.includes('overflow-visible'), 'Sidebar source uses overflow-visible and More flyout');
+  record('FE-002', !sidebar.includes('overflow-y-auto') && !sidebar.includes('overflow-y-scroll') && sidebar.includes('More (⋯)') && sidebar.includes('overflow-visible') && sidebar.includes('ResizeObserver') && sidebar.includes('maxVisibleSlots') && sidebar.includes('<AccountMenu collapsed={collapsed} onNavigate={go} />') && !sidebar.includes('slice(0, 6)'), 'Sidebar source uses measured overflow-visible navigation with permanent footer controls');
 }
 
 async function contractUsers() {

@@ -31,7 +31,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse, parse_qs
 from xml.etree import ElementTree as ET
 
-from schema import SCHEMA, seed, seed_columns, seed_menu_catalogs, migrate_menu_configs, reset_role_menu, seed_starter_entities, seed_workspace_plan, WORKSPACE_PLAN_DEFAULTS, MOKAFOR_ADMIN_MIGRATION, migrate_mokafor_admin
+from schema import SCHEMA, seed, seed_columns, seed_menu_catalogs, migrate_menu_configs, reset_role_menu, seed_starter_entities, seed_workspace_plan, WORKSPACE_PLAN_DEFAULTS, MOKAFOR_ADMIN_MIGRATION, migrate_mokafor_admin, ADMIN_SIDEBAR_MIGRATION, migrate_admin_sidebar
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 PROJECT_ROOT = os.path.dirname(BASE_DIR)
@@ -40,7 +40,7 @@ NIGHTLY_SCRIPT = os.path.join(PROJECT_ROOT, "scripts", "nightly_test_agent.py")
 NIGHTLY_RUN_LOCK = threading.Lock()
 MAX_BODY_BYTES = 12 * 1024 * 1024
 LOGO_MAX_BYTES = 200 * 1024
-APP_VERSION = "34.7.0"
+APP_VERSION = "34.8.0"
 WORKSPACE_PLAN_STATUSES = {"trial", "active", "past_due", "enterprise"}
 USER_TYPE_LABELS = {
     "admin": "Administrator",
@@ -893,6 +893,7 @@ def init_db():
     seed_menu_catalogs(db)
     seed_workspace_plan(db)
     migrate_menu_configs(db)
+    migrate_admin_sidebar(db)
     seed_starter_entities(db)
     db.commit()
 
@@ -1635,17 +1636,29 @@ def _role_user_types(db):
     return [row[0] for row in db.execute("SELECT user_type FROM role_menu_configs ORDER BY rowid")]
 
 
+def _unique_menu_items(items):
+    unique = []
+    seen = set()
+    for item in items:
+        item_id = item.get("id") if isinstance(item, dict) else None
+        if not item_id or item_id in seen:
+            continue
+        seen.add(item_id)
+        unique.append(item)
+    return unique
+
+
 def _role_menus(db, user_type):
     role = db.execute("SELECT * FROM role_menu_configs WHERE user_type=?", (user_type,)).fetchone()
     if not role:
         raise ValueError("invalid user_type")
     stored = {
-        "sidebar": {item.get("id"): item for item in json_object(role["sidebar_items_json"], []) if isinstance(item, dict)},
-        "settings": {item.get("id"): item for item in json_object(role["settings_submenus_json"], []) if isinstance(item, dict)},
+        "sidebar": {item["id"]: item for item in _unique_menu_items(json_object(role["sidebar_items_json"], []))},
+        "settings": {item["id"]: item for item in _unique_menu_items(json_object(role["settings_submenus_json"], []))},
     }
 
     def merged(table, kind):
-        catalog = rows(db.execute(f"SELECT * FROM {table} ORDER BY position"))
+        catalog = _unique_menu_items(rows(db.execute(f"SELECT * FROM {table} ORDER BY position, id")))
         combined = []
         for meta in catalog:
             state = stored[kind].get(meta["id"], {})
@@ -1665,7 +1678,7 @@ def _role_menus(db, user_type):
 
 def _normalize_role_items(db, raw_items, kind):
     table = "nav_catalog" if kind == "sidebar" else "settings_catalog"
-    catalog = rows(db.execute(f"SELECT * FROM {table} ORDER BY position"))
+    catalog = _unique_menu_items(rows(db.execute(f"SELECT * FROM {table} ORDER BY position, id")))
     catalog_by_id = {item["id"]: item for item in catalog}
     stored = {}
     ordered_ids = []
@@ -2959,8 +2972,9 @@ async function go(){const m=document.getElementById('m');m.className='';
             is_admin = me["role"] == "admin"
             ut = me["user_type"] if "user_type" in me.keys() else ("admin" if is_admin else "consultant")
             sb_items, submenus = _role_menus(db, ut)
-            module_rows = rows(db.execute("SELECT name, route_view, enabled FROM app_modules"))
+            module_rows = rows(db.execute("SELECT name, id, route_view, enabled FROM app_modules"))
             module_state = {r["name"]: bool(r["enabled"]) for r in module_rows}
+            module_state.update({r["id"]: bool(r["enabled"]) for r in module_rows if r.get("id")})
             module_state.update({r["route_view"]: bool(r["enabled"]) for r in module_rows if r["route_view"]})
             permissions = _perms(me)
 
@@ -2980,7 +2994,7 @@ async function go(){const m=document.getElementById('m');m.className='';
 
             for item in sb_items + submenus:
                 item["module_enabled"] = enabled(item)
-            eff = [item for item in sb_items if allowed(item)]
+            eff = [item for item in sb_items if item["id"] != "settings" and allowed(item)]
             visible_submenus = [item for item in submenus if allowed(item)]
             return self._send(200, {"items": eff, "sidebar_items": eff, "settings_submenus": visible_submenus, "all_items": sb_items if is_admin else [], "is_admin": is_admin, "user_type": ut})
         if path == "/api/status-reports":

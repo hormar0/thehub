@@ -196,13 +196,52 @@ try:
             call("/customers/delete", {"id": mo_customer["id"]}, tok=atok)
     s, consultant_menu = call("/menu-config", tok=tok)
     consultant_ids = [item["id"] for item in consultant_menu.get("sidebar_items", [])]
-    chk("consultant menu includes Roadmap + App Store + Settings", s == 200 and all(item in consultant_ids for item in ("roadmap", "app_store", "settings")))
+    chk("consultant menu includes Roadmap + App Store and excludes footer Settings", s == 200 and all(item in consultant_ids for item in ("roadmap", "app_store")) and "settings" not in consultant_ids)
     required_tiles = {"display", "customers", "entities", "programs", "contracts", "mapping"}
     consultant_tiles = {item["id"]: item for item in consultant_menu.get("settings_submenus", [])}
     chk("consultant Settings tiles are DB-configurable with metadata", required_tiles <= set(consultant_tiles) and all(all(key in consultant_tiles[tile] for key in ("group_name", "label", "subtitle", "icon_key", "position")) for tile in required_tiles))
     s, admin_menu = call("/menu-config", tok=atok)
     admin_ids = [item["id"] for item in admin_menu.get("sidebar_items", [])]
-    chk("admin menu has canonical Roadmap + App Store without duplicates", s == 200 and all(item in admin_ids for item in ("roadmap", "app_store")) and admin_ids.count("home") == 1 and len(admin_ids) == len(set(admin_ids)) and not {"dashboard", "list"} & set(admin_ids))
+    chk("admin menu has canonical Roadmap + App Store without duplicates", s == 200 and all(item in admin_ids for item in ("roadmap", "app_store")) and admin_ids.count("home") == 1 and len(admin_ids) == len(set(admin_ids)) and not {"dashboard", "list", "settings"} & set(admin_ids))
+    expected_primary = ["home", "roadmap", "program", "projects", "work", "gates", "time", "status_reports", "app_store"]
+    admin_by_id = {item["id"]: item for item in admin_menu.get("sidebar_items", [])}
+    chk("admin primary destinations are pinned in canonical order before secondary items", admin_ids[:len(expected_primary)] == expected_primary and all(admin_by_id[item]["pinned"] is True for item in expected_primary) and all(item.get("pinned") is False for item in admin_menu.get("sidebar_items", []) if item["id"] in ("ledger", "raid", "expenses", "resources", "readiness", "files")))
+    import schema as _hub_schema
+    import sqlite3 as _sidebar_sqlite
+    sidebar_db = _sidebar_sqlite.connect(":memory:")
+    sidebar_db.row_factory = _sidebar_sqlite.Row
+    sidebar_db.executescript(_hub_server.SCHEMA)
+    sidebar_db.execute("ALTER TABLE app_modules ADD COLUMN id TEXT")
+    _hub_schema.seed_menu_catalogs(sidebar_db)
+    for required in sorted({item[5] for item in _hub_schema.NAV_CATALOG_SEED if item[5]}):
+        sidebar_db.execute("INSERT INTO app_modules (name,id,label,enabled) VALUES (?,?,?,1)", (required, "module_" + required, required))
+    drifted = [{"id": item[0], "visible": True, "pinned": False, "position": 100 - item[4]} for item in _hub_schema.NAV_CATALOG_SEED]
+    drifted[-1]["pinned"] = True
+    sidebar_db.execute("UPDATE role_menu_configs SET sidebar_items_json=? WHERE user_type='admin'", (json.dumps(drifted),))
+    sidebar_db.execute("UPDATE nav_catalog SET default_pinned=0")
+    sidebar_db.execute("UPDATE nav_catalog SET position=12 WHERE id='roadmap'")
+    sidebar_db.execute("UPDATE nav_catalog SET position=13, default_pinned=0 WHERE id='app_store'")
+    migrated_sidebar = _hub_server.migrate_admin_sidebar(sidebar_db)
+    migrated_admin = json.loads(sidebar_db.execute("SELECT sidebar_items_json FROM role_menu_configs WHERE user_type='admin'").fetchone()[0])
+    migrated_by_id = {item["id"]: item for item in migrated_admin}
+    primary_ids = {item[0] for item in _hub_schema.NAV_CATALOG_SEED if item[3] and item[0] != "settings"}
+    catalog_rows = {row["id"]: row for row in sidebar_db.execute("SELECT * FROM nav_catalog")}
+    chk("one-time admin sidebar migration restores canonical positions and pins", migrated_sidebar is True and [item["id"] for item in migrated_admin] == [item[0] for item in _hub_schema.NAV_CATALOG_SEED] and all(migrated_by_id[item_id]["pinned"] is True and migrated_by_id[item_id]["position"] == next(item[4] for item in _hub_schema.NAV_CATALOG_SEED if item[0] == item_id) for item_id in primary_ids) and all(migrated_by_id[item_id]["pinned"] is False for item_id in set(migrated_by_id) - primary_ids) and migrated_by_id["files"]["visible"] is False and migrated_by_id["settings"]["position"] == 15 and all(catalog_rows[item_id]["default_pinned"] == 1 for item_id in primary_ids))
+    module_rows = list(sidebar_db.execute("SELECT name,id FROM app_modules"))
+    module_keys = {row[0] for row in sidebar_db.execute("SELECT id FROM app_modules UNION SELECT name FROM app_modules")}
+    required_modules = {row["id"]: row["requires_module"] for row in sidebar_db.execute("SELECT id,requires_module FROM nav_catalog WHERE requires_module<>''")}
+    chk("nav requires_module values use stable canonical app_modules keys", all(row["name"] == row["id"] for row in module_rows) and all(required in module_keys and required == next(item[5] for item in _hub_schema.NAV_CATALOG_SEED if item[0] == item_id) for item_id, required in required_modules.items()))
+    edited_admin = json.loads(json.dumps(migrated_admin))
+    edited_admin[1]["position"] = 99
+    edited_admin[1]["pinned"] = False
+    edited_json = json.dumps(edited_admin)
+    sidebar_db.execute("UPDATE role_menu_configs SET sidebar_items_json=? WHERE user_type='admin'", (edited_json,))
+    reapplied_sidebar = _hub_server.migrate_admin_sidebar(sidebar_db)
+    _hub_schema.migrate_menu_configs(sidebar_db)
+    preserved_admin_json = sidebar_db.execute("SELECT sidebar_items_json FROM role_menu_configs WHERE user_type='admin'").fetchone()[0]
+    migration_marker_count = sidebar_db.execute("SELECT COUNT(*) FROM schema_migrations WHERE name=?", (_hub_server.ADMIN_SIDEBAR_MIGRATION,)).fetchone()[0]
+    chk("admin sidebar migration is idempotent and preserves future admin edits", reapplied_sidebar is False and preserved_admin_json == edited_json and migration_marker_count == 1)
+    sidebar_db.close()
     admin_tiles = {item["id"]: item for item in admin_menu.get("settings_submenus", [])}
     mistral_tile = admin_tiles.get("mistral", {})
     chk("Mistral Settings tile is DB-driven, visible, and admin-only", mistral_tile.get("group_name") == "Display & System" and mistral_tile.get("label") == "Mistral AI" and mistral_tile.get("subtitle") == "API key, model & Hub chat" and mistral_tile.get("visible") is True and mistral_tile.get("admin_only") == 1 and "mistral" not in consultant_tiles)
@@ -256,7 +295,8 @@ try:
         tile_ids = {item["id"] for item in json.loads(row["settings_submenus_json"])}
         role_configs_valid = role_configs_valid and sidebar_ids == expected_nav and tile_ids == expected_settings
         files_state = next(item for item in json.loads(row["sidebar_items_json"]) if item["id"] == "files")
-        role_configs_valid = role_configs_valid and not files_state["visible"] and not files_state["pinned"]
+        settings_state = next(item for item in json.loads(row["sidebar_items_json"]) if item["id"] == "settings")
+        role_configs_valid = role_configs_valid and not files_state["visible"] and not files_state["pinned"] and not settings_state["pinned"]
     chk("role_menu_configs seeds full catalogs for all five roles with Files unpinned", role_configs_valid)
     consultant_row = catalog_db.execute("SELECT * FROM role_menu_configs WHERE user_type='consultant'").fetchone()
     consultant_sidebar = {item["id"]: item for item in json.loads(consultant_row["sidebar_items_json"])}
@@ -1185,7 +1225,7 @@ try:
     account_db.close()
     chk('workspace plan GET returns seeded defaults and live usage', s == 200 and account_plan.get('name') == 'Self-Hosted · Pro' and account_plan.get('status') == 'active' and account_plan.get('billing_cycle') == 'Annual' and account_plan.get('seat_limit') == 25 and account_plan.get('seats_used') == live_seats and account_plan.get('modules_installed') == live_modules and account_plan.get('agents_installed') == live_agents and account_plan.get('notes') == 'Includes Milestone Hub & Implex AI Fabric')
     s, account_me = call('/me', tok=account_tok)
-    chk('GET me returns safe identity role label plan and version', s == 200 and account_me.get('username') == 'account_qa' and account_me.get('email') == 'account.qa@example.com' and account_me.get('user_type_label') == 'Executive / Viewer' and account_me.get('plan', {}).get('seats_used') == live_seats and account_me.get('version') == '34.7.0' and not {'password', 'password_hash'} & set(account_me) and 'pbkdf2$' not in json.dumps(account_me))
+    chk('GET me returns safe identity role label plan and version', s == 200 and account_me.get('username') == 'account_qa' and account_me.get('email') == 'account.qa@example.com' and account_me.get('user_type_label') == 'Executive / Viewer' and account_me.get('plan', {}).get('seats_used') == live_seats and account_me.get('version') == '34.8.0' and not {'password', 'password_hash'} & set(account_me) and 'pbkdf2$' not in json.dumps(account_me))
     expected_type_labels = {'admin': 'Administrator', 'program_manager': 'Program / Project Manager', 'consultant': 'Consultant / Delivery', 'client_stakeholder': 'Client / Stakeholder', 'viewer': 'Executive / Viewer'}
     chk('all five user type labels are explicit', _hub_server.USER_TYPE_LABELS == expected_type_labels)
     plan_update = {'name': 'Self-Hosted · Enterprise', 'status': 'enterprise', 'billing_cycle': 'Monthly', 'seat_limit': 42, 'renewal_date': '2027-12-31', 'notes': 'Account menu contract test'}
@@ -1213,7 +1253,7 @@ try:
     chk("idempotent restart + persisted login", call("/login", {"username": "areinhart", "password": "hub123"})[0] == 200)
     s, migrated_menu = call("/menu-config", tok=atok)
     migrated_ids = [item["id"] for item in migrated_menu.get("sidebar_items", [])]
-    chk("legacy menu migration removes duplicates and upgrades required entries", s == 200 and migrated_ids.count("home") == 1 and not {"dashboard", "list"} & set(migrated_ids) and all(item in migrated_ids for item in ("roadmap", "app_store", "settings")))
+    chk("legacy menu migration removes duplicates and keeps Settings footer-only", s == 200 and migrated_ids.count("home") == 1 and len(migrated_ids) == len(set(migrated_ids)) and not {"dashboard", "list", "settings"} & set(migrated_ids) and all(item in migrated_ids for item in ("roadmap", "app_store")))
     restart_db = _catalog_sqlite.connect(os.environ["HUB_DB_PATH"])
     restart_counts = [restart_db.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0] for table in ("nav_catalog", "settings_catalog", "role_menu_configs")]
     legacy_after_restart = restart_db.execute("SELECT COUNT(*) FROM app_settings WHERE key='sidebar_menu_config'").fetchone()[0]

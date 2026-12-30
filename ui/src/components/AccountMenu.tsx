@@ -224,7 +224,7 @@ export default function AccountMenu({ collapsed, onNavigate }: { collapsed: bool
         aria-expanded={open}
         disabled={!me || loggingOut}
         onClick={() => { if (open) close(); else { setPosition(null); setOpen(true); } }}
-        className={cn('flex min-w-0 items-center gap-2 rounded-2xl p-1.5 text-left hover:bg-blue-500/10 disabled:opacity-50', collapsed ? 'h-11 w-11 justify-center' : 'w-full')}
+        className={cn('flex h-10 min-w-0 items-center gap-2 rounded-2xl p-1 text-left hover:bg-blue-500/10 disabled:opacity-50', collapsed ? 'mx-auto w-10 justify-center' : 'w-full')}
         title={me ? `${me.name} (@${me.username})` : 'Loading account'}
       >
         <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-navy text-[11px] font-bold text-white">{initials}</span>

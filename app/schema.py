@@ -665,6 +665,7 @@ CREATE TABLE IF NOT EXISTS evidence (
 """
 
 MOKAFOR_ADMIN_MIGRATION = "001_promote_mokafor_to_admin"
+ADMIN_SIDEBAR_MIGRATION = "002_align_admin_sidebar_menu"
 
 
 def migrate_mokafor_admin(db: sqlite3.Connection):
@@ -696,17 +697,17 @@ NAV_CATALOG_SEED = [
     ("program", "Program Kanban", "program", 1, 2, "kanban", "", 0),
     ("projects", "Projects", "projects", 1, 3, "", "", 0),
     ("work", "Deliverables", "work", 1, 4, "", "", 0),
-    ("gates", "Gates", "gates", 0, 5, "gates_readiness", "", 0),
-    ("time", "Time Reporting", "time", 0, 6, "time_reporting", "can_time_report", 0),
-    ("status_reports", "Status Reports", "status", 0, 7, "status_reports", "", 0),
-    ("app_store", "App Store", "app_store", 0, 8, "", "", 0),
+    ("gates", "Gates", "gates", 1, 5, "gates_readiness", "", 0),
+    ("time", "Time Reporting", "time", 1, 6, "time_reporting", "can_time_report", 0),
+    ("status_reports", "Status Reports", "status", 1, 7, "status_reports", "", 0),
+    ("app_store", "App Store", "app_store", 1, 8, "", "", 0),
     ("ledger", "Decisions", "ledger", 0, 9, "decisions", "", 0),
     ("raid", "RAID", "raid", 0, 10, "risks", "", 0),
     ("expenses", "Expenses", "expenses", 0, 11, "expenses", "can_expenses", 0),
     ("resources", "Resources", "resources", 0, 12, "resources", "", 0),
     ("readiness", "Readiness", "readiness", 0, 13, "gates_readiness", "", 0),
     ("files", "Hub Files", "files", 0, 14, "hub_files", "", 0),
-    ("settings", "Settings", "settings", 1, 15, "", "", 0),
+    ("settings", "Settings", "settings", 0, 15, "", "", 0),
 ]
 
 SETTINGS_CATALOG_SEED = [
@@ -746,6 +747,59 @@ ROLE_MENU_SEEDS = {
     },
 }
 
+
+def migrate_admin_sidebar(db: sqlite3.Connection):
+    db.execute("""CREATE TABLE IF NOT EXISTS schema_migrations (
+        name TEXT PRIMARY KEY,
+        applied_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+    )""")
+    if db.execute("SELECT 1 FROM schema_migrations WHERE name=?", (ADMIN_SIDEBAR_MIGRATION,)).fetchone():
+        return False
+    for item_id, label, icon_key, default_pinned, position, requires_module, requires_perm, admin_only in NAV_CATALOG_SEED:
+        db.execute("""UPDATE nav_catalog SET label=?, icon_key=?, default_pinned=?, position=?,
+            requires_module=?, requires_perm=?, admin_only=? WHERE id=?""",
+                   (label, icon_key, default_pinned, position, requires_module, requires_perm, admin_only, item_id))
+    module_columns = {row[1] for row in db.execute("PRAGMA table_info(app_modules)")}
+    module_rows = db.execute("SELECT name, id, enabled FROM app_modules").fetchall() if "id" in module_columns else db.execute("SELECT name, name AS id, enabled FROM app_modules").fetchall()
+    for item in NAV_CATALOG_SEED:
+        required = item[5]
+        if not required:
+            continue
+        module = next((row for row in module_rows if required in (row["name"], row["id"]) or f"module_{required}" in (row["name"], row["id"])), None)
+        if module:
+            canonical_key = module["name"]
+            db.execute("UPDATE app_modules SET id=? WHERE name=?", (canonical_key, canonical_key))
+            db.execute("UPDATE nav_catalog SET requires_module=? WHERE id=?", (canonical_key, item[0]))
+    role = db.execute("SELECT sidebar_items_json FROM role_menu_configs WHERE user_type='admin'").fetchone()
+    if not role:
+        return False
+    stored = _stored_items(role["sidebar_items_json"] if "sidebar_items_json" in role.keys() else role[0])
+    by_id = {item["id"]: item for item in stored}
+    primary_ids = {item[0] for item in NAV_CATALOG_SEED if item[3] and item[0] != "settings"}
+    normalized = []
+    for item_id, _label, _icon, _default_pinned, position, _module, _perm, _admin_only in NAV_CATALOG_SEED:
+        previous = by_id.get(item_id, {})
+        item = dict(previous)
+        item["id"] = item_id
+        item["position"] = position
+        item["visible"] = bool(previous.get("visible", item_id in ROLE_MENU_SEEDS["admin"]["sidebar"]))
+        item["pinned"] = bool(previous.get("pinned", False))
+        if item_id in primary_ids:
+            item["visible"] = True
+            item["pinned"] = True
+        elif item_id == "files":
+            item["visible"] = False
+            item["pinned"] = False
+        elif item_id == "settings":
+            item["pinned"] = False
+        else:
+            item["pinned"] = False
+        normalized.append(item)
+    db.execute("UPDATE role_menu_configs SET sidebar_items_json=?, updated_at=CURRENT_TIMESTAMP WHERE user_type='admin'", (json.dumps(normalized),))
+    db.execute("INSERT OR IGNORE INTO schema_migrations (name) VALUES (?)", (ADMIN_SIDEBAR_MIGRATION,))
+    return True
+
+
 STARTER_ENTITY_SEEDS = [
     ("ENT-CHINA-PLANT", "China Plant", "CN-PLANT", "PRJ-R1"),
     ("ENT-GALLIN-PLANT", "Gallin Plant", "GALLIN-PLANT", "PRJ-R2"),
@@ -755,9 +809,17 @@ STARTER_ENTITY_SEEDS = [
 
 
 def _catalog_rows(db, table):
-    cursor = db.execute(f"SELECT * FROM {table} ORDER BY position")
+    cursor = db.execute(f"SELECT * FROM {table} ORDER BY position, id")
     names = [description[0] for description in cursor.description]
-    return [dict(zip(names, row)) for row in cursor.fetchall()]
+    unique = []
+    seen = set()
+    for values in cursor.fetchall():
+        row = dict(zip(names, values))
+        if row["id"] in seen:
+            continue
+        seen.add(row["id"])
+        unique.append(row)
+    return unique
 
 
 def _stored_items(value):
@@ -765,7 +827,16 @@ def _stored_items(value):
         parsed = json.loads(value or "[]")
     except (TypeError, ValueError):
         return []
-    return [item for item in parsed if isinstance(item, dict)] if isinstance(parsed, list) else []
+    if not isinstance(parsed, list):
+        return []
+    unique = []
+    seen = set()
+    for item in parsed:
+        if not isinstance(item, dict) or not item.get("id") or item["id"] in seen:
+            continue
+        seen.add(item["id"])
+        unique.append(item)
+    return unique
 
 
 def _default_role_config(db, user_type):
@@ -797,7 +868,7 @@ def seed_workspace_plan(db):
 
 def seed_menu_catalogs(db):
     db.executemany("INSERT OR IGNORE INTO nav_catalog (id, label, icon_key, default_pinned, position, requires_module, requires_perm, admin_only) VALUES (?,?,?,?,?,?,?,?)", NAV_CATALOG_SEED)
-    db.execute("UPDATE nav_catalog SET position=15 WHERE id='settings' AND position=14 AND EXISTS (SELECT 1 FROM nav_catalog WHERE id='files')")
+    db.execute("UPDATE nav_catalog SET position=15 WHERE id='settings' AND position=14 AND EXISTS (SELECT 1 FROM nav_catalog WHERE id='files') AND NOT EXISTS (SELECT 1 FROM schema_migrations WHERE name=?)", (ADMIN_SIDEBAR_MIGRATION,))
     db.executemany("INSERT OR IGNORE INTO settings_catalog (id, group_name, label, subtitle, icon_key, position, admin_only) VALUES (?,?,?,?,?,?,?)", SETTINGS_CATALOG_SEED)
     for user_type in ROLE_MENU_SEEDS:
         if db.execute("SELECT 1 FROM role_menu_configs WHERE user_type=?", (user_type,)).fetchone():
@@ -840,6 +911,7 @@ def migrate_menu_configs(db):
     legacy_row = db.execute("SELECT value FROM app_settings WHERE key='sidebar_menu_config'").fetchone()
     legacy_items = _stored_items(legacy_row[0]) if legacy_row else []
     admin_row = db.execute("SELECT updated_at FROM role_menu_configs WHERE user_type='admin'").fetchone()
+    admin_sidebar_current = bool(admin_row and admin_row["updated_at"] and db.execute("SELECT 1 FROM schema_migrations WHERE name=?", (ADMIN_SIDEBAR_MIGRATION,)).fetchone())
     for user_type in ROLE_MENU_SEEDS:
         row = db.execute("SELECT * FROM role_menu_configs WHERE user_type=?", (user_type,)).fetchone()
         if not row:
@@ -847,7 +919,7 @@ def migrate_menu_configs(db):
         stored_sidebar = _stored_items(row["sidebar_items_json"])
         if user_type == "admin" and legacy_items and not row["updated_at"]:
             stored_sidebar = legacy_items
-        sidebar = _migrate_role_items(_catalog_rows(db, "nav_catalog"), stored_sidebar, user_type, "sidebar")
+        sidebar = stored_sidebar if user_type == "admin" and admin_sidebar_current else _migrate_role_items(_catalog_rows(db, "nav_catalog"), stored_sidebar, user_type, "sidebar")
         settings = _migrate_role_items(_catalog_rows(db, "settings_catalog"), _stored_items(row["settings_submenus_json"]), user_type, "settings")
         db.execute("UPDATE role_menu_configs SET sidebar_items_json=?, settings_submenus_json=? WHERE user_type=?", (json.dumps(sidebar), json.dumps(settings), user_type))
     db.execute("DELETE FROM app_settings WHERE key='sidebar_menu_config'")
