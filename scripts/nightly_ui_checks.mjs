@@ -364,6 +364,13 @@ async function contractAppStore() {
   const layers = [...groups].filter(group => !components.has(group));
   record('FE-023', agents.length === 38 && store.counts?.agents_total === 38 && new Set(agents.map(agent => agent.name)).size === 38, 'Exactly 38 unique canonical Implex agents');
   record('FE-023', agents.every(agent => agent.boundary_not_do && agent.preconditions && !retired.test(agent.name)) && layers.length === 5 && components.size === 3 && ['Milestone Hub', 'Explore Compression', 'Wave Accelerator'].every(group => components.has(group)), `Five layers (${layers.length}), three component groups (${components.size}), trust boundaries, and zero retired names`);
+  const items = [...(store.modules || []), ...agents];
+  record('FE-023', (store.modules || []).length === 20 && items.length === 58 && new Set(items.map(item => item.icon_key)).size === 58 && new Set(items.map(item => item.cover_image_url)).size === 58 && new Set(items.map(item => item.description)).size === 58 && new Set(items.map(item => `${item.accent_from}:${item.accent_to}`)).size === 58 && items.every(item => item.cover_image_url.startsWith('https://images.unsplash.com/photo-') && item.screenshots?.length === 3), '20 modules + 38 agents have unique metadata, verified-format photos, and three previews');
+  const detail = await api('/api/app-store/detail?kind=module&id=hub_files', { user: 'qa_admin' });
+  record('FE-023', detail.route_view === 'files' && detail.openable === true && fields(detail, ['screenshots', 'long_description', 'whats_new', 'highlights', 'owned', 'enabled', 'price_cents', 'billing_cycle', 'cover_credit_name', 'cover_credit_url']), 'Play Store detail payload and real Hub Files Open route');
+  const iconSource = source('src/lib/appIcons.ts');
+  const storeSource = source('src/components/views/AppStoreView.tsx');
+  record('FE-023', items.every(item => iconSource.includes(`${item.icon_key}:`)) && storeSource.includes('const openApp') && storeSource.includes('from-slate-950/90 via-slate-900/55 to-slate-900/20') && storeSource.includes('snap-x snap-mandatory') && !storeSource.includes('categories.map') && !storeSource.includes('phases.map'), 'Complete icon dictionary, central Open helper, dark hero, detail carousel, and no category/phase bars');
 }
 
 async function contractAgentRun() {
@@ -444,7 +451,9 @@ async function contractEveryView() {
     ['Time Reporting Periods List', '/api/timereports', data => Array.isArray(data)],
     ['Time Reporting Active Contracts', '/api/contracts?status=active', data => Array.isArray(data)],
     ['Weekly Status Reports', '/api/status-reports', data => Array.isArray(data.reports)],
-    ['App Store', '/api/app-store', data => data.agents?.length === 38],
+    ['App Store', '/api/app-store', data => data.agents?.length === 38 && data.modules?.length === 20],
+    ['App Store Detail', '/api/app-store/detail?kind=agent&id=program_pulse', data => data.kind === 'agent' && data.openable === true && Array.isArray(data.screenshots) && data.screenshots.length === 3 && Boolean(data.boundary_not_do && data.preconditions)],
+    ['Hub Files', '/api/files', data => Array.isArray(data.files) && data.files.every(item => fields(item, ['filename', 'size', 'modified_at']) && Object.keys(item).length === 3)],
     ['Decisions', '/api/ledger', data => Array.isArray(data)],
     ['RAID', '/api/raid', data => Array.isArray(data)],
     ['Expenses', '/api/expenses', data => Array.isArray(data)],

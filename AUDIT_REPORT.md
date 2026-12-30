@@ -6,7 +6,33 @@
 - **Result:** **ALL IDENTIFIED CRITICAL, HIGH, MEDIUM, AND LOW FINDINGS ARE FIXED**
 - **Runtime stack:** Python 3 stdlib + SQLite; React 18 + TypeScript + Vite + Tailwind + `lucide-react`; no new runtime dependency
 
-## Final verification summary
+## App Store redesign — v34.5 (2026-12-30T01:09:21Z)
+
+- **Catalog:** 20 Hub modules/integrations plus all 38 canonical Implex agents. All 58 items have unique IDs, icon keys, frontend Lucide components, descriptions, cover photos, and gradient pairs. Every item includes a long description, publisher, pricing/ownership state, rating/usage metadata, What’s New, highlights, and three preview slides.
+- **Photos:** all 59 distinct cover/screenshot-pool URLs returned HTTP 200 during the release check. Covers use `https://images.unsplash.com/photo-...`; no `source.unsplash.com` URL or invented photographer attribution is used.
+- **Open routes fixed:** `status_reports→status_reports`, `roadmap→roadmap`, `time_reporting`/`timereport`/`gantt→time`, `resources`/`allocation→resources`, `gates_readiness→gates`, `decisions→ledger`, `risks`/`raid_decisions→raid`, `expenses→expenses`, `agents→app_store`, `kanban→program`, and `hub_files→files`. SAP Sync, Invoicing, Bookkeeping, Consolidation, and Project Accounting deliberately remain non-openable until a real destination exists.
+- **Storefront/detail:** category and phase filter bars were removed. The unified responsive photo grid, dark-scrim featured hero, gradient fallbacks, full detail page, browser back/scroll restoration, snapping preview carousel, trust sheet, and live Run Agent console are implemented. Open, Buy, Request, Get, Enable, Disable, Pin to Sidebar, and Reset Photo use the new state-aware APIs; unavailable integrations never show a dead Open button.
+- **Commerce and migration:** additive/idempotent metadata columns and `app_purchases` preserve enabled/owned/purchase state on restart. Admin purchase/Get and enable/disable synchronize menus; non-admin purchase creates an idempotent request. App Store itself cannot be disabled.
+- **Hub Files:** a real metadata-only Files API/view and `files` ViewType were added. Its catalog entry is hidden and unpinned by default for all five roles and appears only when enabled/pinned through Role Menus or Pin to Sidebar.
+- **Delivery:** the store is lazy-loaded to keep the production build below Vite’s chunk-warning threshold. Nightly QA and Agents JSON export remain available.
+
+### v34.5 verification evidence
+
+| Check | Result |
+|---|---:|
+| Isolated backend API suite | **364/364 PASS** |
+| Static UI governance, typecheck, and build gate | **10/10 PASS** |
+| TypeScript | **0 errors** |
+| Vite production build | **0 warnings; 1620 modules; main 475.61 kB + store 54.16 kB** |
+| Node bundle + React SSR + live HTTP API crawler | **174/174 PASS** |
+| React SSR at 1440×900 and 390×844 | **38/38 PASS; 0 exceptions/warnings** |
+| Full nightly suite | **103 cases: 89 PASS, 0 FAIL, 0 BLOCKED, 14 MANUAL_SPOTCHECK** |
+| Nightly backend cases | **30/30 PASS** |
+| Nightly FE-028 view/role contracts | **33 view API contracts + 5 role shells PASS** |
+| Verified Unsplash pool | **59/59 HTTP 200** |
+| Full nightly verdict | **NO-GO only because P0 FE-006/FE-008 require honest phone-browser spotchecks; 0 automated failures** |
+
+## Previous full-audit baseline
 
 | Check | Result |
 |---|---:|

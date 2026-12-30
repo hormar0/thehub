@@ -1,2 +1,2 @@
-export const APP_VERSION = '34.4.0';
+export const APP_VERSION = '34.5.0';
 export const BUILD_MODE: 'dev' | 'production' = import.meta.env.DEV ? 'dev' : 'production';

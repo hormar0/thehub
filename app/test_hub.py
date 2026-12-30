@@ -181,11 +181,11 @@ try:
 
     catalog_db = _catalog_sqlite.connect(os.environ["HUB_DB_PATH"])
     catalog_db.row_factory = _catalog_sqlite.Row
-    expected_nav = {"home", "roadmap", "program", "projects", "work", "gates", "time", "status_reports", "app_store", "ledger", "raid", "expenses", "resources", "readiness", "settings"}
+    expected_nav = {"home", "roadmap", "program", "projects", "work", "gates", "time", "status_reports", "app_store", "ledger", "raid", "expenses", "resources", "readiness", "files", "settings"}
     expected_settings = {"customers", "entities", "programs", "contracts", "mapping", "users", "role_menus", "display", "billing", "mail", "mistral"}
     nav_ids = {row[0] for row in catalog_db.execute("SELECT id FROM nav_catalog")}
     settings_ids = {row[0] for row in catalog_db.execute("SELECT id FROM settings_catalog")}
-    chk("nav_catalog seeds exactly 15 canonical views", len(nav_ids) == 15 and nav_ids == expected_nav)
+    chk("nav_catalog seeds exactly 16 canonical views", len(nav_ids) == 16 and nav_ids == expected_nav)
     chk("settings_catalog seeds all 11 tiles in three groups", len(settings_ids) == 11 and settings_ids == expected_settings and {row[0] for row in catalog_db.execute("SELECT DISTINCT group_name FROM settings_catalog")} == {"Organization", "Access & Navigation", "Display & System"})
     role_rows = list(catalog_db.execute("SELECT * FROM role_menu_configs"))
     role_configs_valid = len(role_rows) == 5 and {row["user_type"] for row in role_rows} == expected_roles
@@ -193,7 +193,9 @@ try:
         sidebar_ids = {item["id"] for item in json.loads(row["sidebar_items_json"])}
         tile_ids = {item["id"] for item in json.loads(row["settings_submenus_json"])}
         role_configs_valid = role_configs_valid and sidebar_ids == expected_nav and tile_ids == expected_settings
-    chk("role_menu_configs seeds full catalogs for all five roles", role_configs_valid)
+        files_state = next(item for item in json.loads(row["sidebar_items_json"]) if item["id"] == "files")
+        role_configs_valid = role_configs_valid and not files_state["visible"] and not files_state["pinned"]
+    chk("role_menu_configs seeds full catalogs for all five roles with Files unpinned", role_configs_valid)
     consultant_row = catalog_db.execute("SELECT * FROM role_menu_configs WHERE user_type='consultant'").fetchone()
     consultant_sidebar = {item["id"]: item for item in json.loads(consultant_row["sidebar_items_json"])}
     consultant_settings = {item["id"]: item for item in json.loads(consultant_row["settings_submenus_json"])}
@@ -662,6 +664,62 @@ try:
     chk("38 canonical agents", st2["counts"]["agents_total"] == 38 and layers.get("Program Intelligence") == 5 and layers.get("Knowledge Management") == 5 and layers.get("Delivery Acceleration") == 5 and layers.get("Change & Adoption") == 6 and layers.get("Template Governance") == 4 and layers.get("Milestone Hub") == 5 and layers.get("Explore Compression") == 3 and layers.get("Wave Accelerator") == 5)
     chk("no Copilot/retired", all("copilot" not in a["name"].lower() for a in ag) and all(a["name"] not in ("Status Drafter","Executive Briefing","Health Predictor","Template Guardian") for a in ag))
     chk("all agents have boundary+preconditions", all(a.get("boundary_not_do") and a.get("preconditions") for a in ag))
+    store_items = st2["modules"] + st2["agents"]
+    chk("store has 20 modules and 38 agents with unique metadata", len(st2["modules"]) == 20 and len(st2["agents"]) == 38 and len({item["icon_key"] for item in store_items}) == 58 and len({(item["kind"], item["id"]) for item in store_items}) == 58)
+    chk("store covers descriptions and gradients are unique and verified-format", len({item["cover_image_url"] for item in store_items}) == 58 and len({item["description"] for item in store_items}) == 58 and len({(item["accent_from"], item["accent_to"]) for item in store_items}) == 58 and all(item["cover_image_url"].startswith("https://images.unsplash.com/photo-") and "source.unsplash.com" not in item["cover_image_url"] for item in store_items))
+    chk("store detail metadata includes three complete preview slides", all(item.get("long_description") and item.get("publisher") and item.get("usage_label") and item.get("app_size_label") and len(item.get("screenshots", [])) == 3 and all(set(("title", "image_url", "caption")) <= set(slide) for slide in item["screenshots"]) for item in store_items))
+    expected_routes = {"status_reports": "status_reports", "roadmap": "roadmap", "time_reporting": "time", "timereport": "time", "gantt": "time", "resources": "resources", "allocation": "resources", "gates_readiness": "gates", "decisions": "ledger", "risks": "raid", "raid_decisions": "raid", "expenses": "expenses", "agents": "app_store", "kanban": "program", "hub_files": "files"}
+    actual_routes = {module["id"]: module["route_view"] for module in st2["modules"]}
+    live_routes = {"home", "program", "projects", "work", "gates", "ledger", "raid", "time", "resources", "status_reports", "project_dashboard", "roadmap", "app_store", "expenses", "readiness", "settings", "files"}
+    chk("all Open routes match real frontend views", all(actual_routes.get(key) == value for key, value in expected_routes.items()) and all(module["route_view"] in live_routes for module in st2["modules"] if module["openable"]))
+    chk("unavailable integrations never advertise dead Open routes", all(not module["openable"] and not module["route_view"] for module in st2["modules"] if module["id"] in {"sap_sync", "invoicing", "bookkeeping", "consolidation", "projaccounting"}))
+    chk("app-store detail 401", call("/app-store/detail?kind=module&id=status_reports")[0] == 401)
+    s, module_detail = call("/app-store/detail?kind=module&id=status_reports", tok=tok)
+    chk("module detail returns full Play Store payload", s == 200 and module_detail.get("kind") == "module" and module_detail.get("openable") is True and module_detail.get("route_view") == "status_reports" and all(key in module_detail for key in ("screenshots", "owned", "enabled", "price_cents", "billing_cycle", "cover_credit_name", "cover_credit_url", "whats_new", "highlights")))
+    s, agent_detail = call("/app-store/detail?kind=agent&id=program_pulse", tok=tok)
+    chk("agent detail returns trust boundary and run state", s == 200 and agent_detail.get("kind") == "agent" and agent_detail.get("openable") is True and agent_detail.get("boundary_not_do") and agent_detail.get("preconditions") and len(agent_detail.get("screenshots", [])) == 3)
+    chk("app-store detail missing app 404", call("/app-store/detail?kind=module&id=not-real", tok=tok)[0] == 404)
+    chk("app-store status 401 and 403", call("/app-store/status", {"kind": "module", "id": "status_reports", "enabled": False})[0] == 401 and call("/app-store/status", {"kind": "module", "id": "status_reports", "enabled": False}, tok=tok)[0] == 403)
+    chk("App Store itself cannot be disabled", call("/app-store/status", {"kind": "module", "id": "app_store", "enabled": False}, tok=atok)[0] == 400)
+    s, disabled_module = call("/app-store/status", {"kind": "module", "id": "status_reports", "enabled": False}, tok=atok)
+    s, menu_after_disable = call("/menu-config", tok=atok)
+    chk("disable module synchronizes sidebar immediately", s == 200 and disabled_module.get("item", {}).get("enabled") == 0 and "status_reports" not in {item["id"] for item in menu_after_disable.get("sidebar_items", [])})
+    s, enabled_module = call("/app-store/status", {"kind": "module", "id": "status_reports", "enabled": True}, tok=atok)
+    s, menu_after_enable = call("/menu-config", tok=atok)
+    chk("enable module restores sidebar immediately", s == 200 and enabled_module.get("item", {}).get("enabled") == 1 and "status_reports" in {item["id"] for item in menu_after_enable.get("sidebar_items", [])})
+    call("/app-store/status", {"kind": "agent", "id": "program_pulse", "enabled": False}, tok=atok)
+    s, disabled_agent_detail = call("/app-store/detail?kind=agent&id=program_pulse", tok=tok)
+    call("/app-store/status", {"kind": "agent", "id": "program_pulse", "enabled": True}, tok=atok)
+    chk("disabled agent is not openable", s == 200 and disabled_agent_detail.get("enabled") == 0 and disabled_agent_detail.get("openable") is False)
+    chk("unowned paid app cannot be enabled", call("/app-store/status", {"kind": "module", "id": "sap_sync", "enabled": True}, tok=atok)[0] == 409)
+    chk("app-store purchase 401", call("/app-store/purchase", {"kind": "module", "id": "sap_sync"})[0] == 401)
+    s, purchase_request = call("/app-store/purchase", {"kind": "module", "id": "sap_sync"}, tok=vtok)
+    commerce_db = _catalog_sqlite.connect(os.environ["HUB_DB_PATH"])
+    requested_count = commerce_db.execute("SELECT COUNT(*) FROM app_purchases WHERE kind='module' AND item_id='sap_sync' AND status='requested'").fetchone()[0]
+    owned_after_request = commerce_db.execute("SELECT owned FROM app_modules WHERE name='sap_sync'").fetchone()[0]
+    commerce_db.close()
+    chk("non-admin purchase creates request without ownership", s == 200 and purchase_request.get("requested") is True and requested_count == 1 and owned_after_request == 0)
+    call("/app-store/purchase", {"kind": "module", "id": "sap_sync"}, tok=vtok)
+    commerce_db = _catalog_sqlite.connect(os.environ["HUB_DB_PATH"])
+    duplicate_requests = commerce_db.execute("SELECT COUNT(*) FROM app_purchases WHERE kind='module' AND item_id='sap_sync' AND status='requested'").fetchone()[0]
+    commerce_db.close()
+    chk("duplicate purchase request is idempotent", duplicate_requests == 1)
+    s, admin_purchase = call("/app-store/purchase", {"kind": "module", "id": "sap_sync"}, tok=atok)
+    commerce_db = _catalog_sqlite.connect(os.environ["HUB_DB_PATH"])
+    purchase_row = commerce_db.execute("SELECT status,price_cents,billing_cycle FROM app_purchases WHERE kind='module' AND item_id='sap_sync' AND status='purchased'").fetchone()
+    commerce_db.close()
+    chk("admin purchase marks paid add-on owned and enabled", s == 200 and admin_purchase.get("item", {}).get("owned") == 1 and admin_purchase.get("item", {}).get("enabled") == 1 and admin_purchase.get("item", {}).get("openable") is False and purchase_row == ("purchased", 2900, "monthly"))
+    s, free_get = call("/app-store/purchase", {"kind": "module", "id": "projaccounting"}, tok=atok)
+    chk("free Get marks included add-on owned without inventing a route", s == 200 and free_get.get("item", {}).get("price_cents") == 0 and free_get.get("item", {}).get("owned") == 1 and free_get.get("item", {}).get("enabled") == 1 and free_get.get("item", {}).get("openable") is False)
+    original_cover = module_detail.get("cover_image_url")
+    commerce_db = _catalog_sqlite.connect(os.environ["HUB_DB_PATH"])
+    commerce_db.execute("UPDATE app_modules SET cover_image_url='' WHERE name='status_reports'")
+    commerce_db.commit(); commerce_db.close()
+    chk("photo reset 403 non-admin", call("/app-store/reset-photo", {"kind": "module", "id": "status_reports"}, tok=tok)[0] == 403)
+    s, reset_photo = call("/app-store/reset-photo", {"kind": "module", "id": "status_reports"}, tok=atok)
+    chk("admin reset restores verified seed photo", s == 200 and reset_photo.get("item", {}).get("cover_image_url") == original_cover)
+    s, files_payload = call("/files", tok=tok)
+    chk("Hub Files returns metadata only", s == 200 and isinstance(files_payload.get("files"), list) and all(set(item) == {"filename", "size", "modified_at"} for item in files_payload["files"]))
     s, r1 = call("/agents/run", {"name": "Register Hygiene Auditor", "prompt": "audit"}, tok=tok)
     chk("run hygiene auditor", s == 200 and r1.get("engine") == "hub-live-engine")
     s, r2 = call("/agents/run", {"name": "Program Pulse", "prompt": "pulse"}, tok=tok)
@@ -908,8 +966,11 @@ try:
     restart_db = _catalog_sqlite.connect(os.environ["HUB_DB_PATH"])
     restart_counts = [restart_db.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0] for table in ("nav_catalog", "settings_catalog", "role_menu_configs")]
     legacy_after_restart = restart_db.execute("SELECT COUNT(*) FROM app_settings WHERE key='sidebar_menu_config'").fetchone()[0]
+    persisted_commerce = restart_db.execute("SELECT owned,enabled FROM app_modules WHERE name='sap_sync'").fetchone()
+    persisted_purchases = restart_db.execute("SELECT COUNT(*) FROM app_purchases").fetchone()[0]
     restart_db.close()
-    chk("catalog and role seeds are idempotent after restart", restart_counts == [15, 11, 5] and legacy_after_restart == 0)
+    chk("catalog and role seeds are idempotent after restart", restart_counts == [16, 11, 5] and legacy_after_restart == 0)
+    chk("restart preserves ownership enabled state and purchase history", tuple(persisted_commerce) == (1, 1) and persisted_purchases >= 3)
     chk("bounded query parsing returns 400", call("/timereports?" + "&".join(f"k{i}=v{i}" for i in range(51)), tok=atok)[0] == 400)
 except Exception:
     chk("test harness completed without exception", False)

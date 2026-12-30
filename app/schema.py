@@ -628,6 +628,19 @@ CREATE TABLE IF NOT EXISTS ai_agents (
     position INTEGER NOT NULL DEFAULT 0
 );
 
+CREATE TABLE IF NOT EXISTS app_purchases (
+    id TEXT PRIMARY KEY,
+    kind TEXT NOT NULL CHECK (kind IN ('module','agent')),
+    item_id TEXT NOT NULL,
+    buyer TEXT NOT NULL,
+    price_cents INTEGER NOT NULL DEFAULT 0,
+    billing_cycle TEXT NOT NULL DEFAULT 'included',
+    status TEXT NOT NULL,
+    created_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_app_purchases_item ON app_purchases(kind, item_id, created_at);
+
 CREATE TABLE IF NOT EXISTS doc_repo (
     id INTEGER PRIMARY KEY CHECK (id = 1),
     provider TEXT NOT NULL DEFAULT 'teams',
@@ -661,7 +674,8 @@ NAV_CATALOG_SEED = [
     ("expenses", "Expenses", "expenses", 0, 11, "expenses", "can_expenses", 0),
     ("resources", "Resources", "resources", 0, 12, "resources", "", 0),
     ("readiness", "Readiness", "readiness", 0, 13, "gates_readiness", "", 0),
-    ("settings", "Settings", "settings", 1, 14, "", "", 0),
+    ("files", "Hub Files", "files", 0, 14, "hub_files", "", 0),
+    ("settings", "Settings", "settings", 1, 15, "", "", 0),
 ]
 
 SETTINGS_CATALOG_SEED = [
@@ -680,7 +694,7 @@ SETTINGS_CATALOG_SEED = [
 
 ROLE_MENU_SEEDS = {
     "admin": {
-        "sidebar": tuple(row[0] for row in NAV_CATALOG_SEED),
+        "sidebar": tuple(row[0] for row in NAV_CATALOG_SEED if row[0] != "files"),
         "settings": tuple(row[0] for row in SETTINGS_CATALOG_SEED),
     },
     "program_manager": {
@@ -735,6 +749,7 @@ def _default_role_config(db, user_type):
 
 def seed_menu_catalogs(db):
     db.executemany("INSERT OR IGNORE INTO nav_catalog (id, label, icon_key, default_pinned, position, requires_module, requires_perm, admin_only) VALUES (?,?,?,?,?,?,?,?)", NAV_CATALOG_SEED)
+    db.execute("UPDATE nav_catalog SET position=15 WHERE id='settings' AND position=14 AND EXISTS (SELECT 1 FROM nav_catalog WHERE id='files')")
     db.executemany("INSERT OR IGNORE INTO settings_catalog (id, group_name, label, subtitle, icon_key, position, admin_only) VALUES (?,?,?,?,?,?,?)", SETTINGS_CATALOG_SEED)
     for user_type in ROLE_MENU_SEEDS:
         if db.execute("SELECT 1 FROM role_menu_configs WHERE user_type=?", (user_type,)).fetchone():

@@ -1,6 +1,6 @@
 # The Hub — complete scope document
 
-For any new chat: read `PROJECT_CONTEXT.md`, `CHAT_MEMORY.md`, `VIBES_TIMEREPORTING.md`, and this file. Repo `hormar0/thehub`, PR #1, branch `vibe/milestone-hub-c4557a`. One app: Python backend `app/` on port **8080** + React UI `ui/` (served from `ui/dist` when built). Current version **v34.4** (tags v0.1…v34.4). Tablet update: `update`.
+For any new chat: read `PROJECT_CONTEXT.md`, `CHAT_MEMORY.md`, `VIBES_TIMEREPORTING.md`, and this file. Repo `hormar0/thehub`, PR #1, branch `vibe/milestone-hub-c4557a`. One app: Python backend `app/` on port **8080** + React UI `ui/` (served from `ui/dist` when built). Current version **v34.5** (tags v0.1…v34.5). Tablet update: `update`.
 
 ## Architecture
 - `app/server.py` — stdlib HTTP server + JSON API + static serving (serves `ui/dist` if built, else `app/static/index.html` with no-store). Migrations run on every start.

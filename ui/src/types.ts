@@ -13,6 +13,7 @@ export type ViewType =
   | 'roadmap'
   | 'app_store'
   | 'expenses'
+  | 'files'
   | 'readiness'
   | 'settings';
 

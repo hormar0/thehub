@@ -48,9 +48,9 @@ ADMIN_POST_PATHS = {
     "/api/users/add", "/api/mistral/save", "/api/mistral/test", "/api/errors/sync",
     "/api/taskapps/save", "/api/agents/update", "/api/agents/add", "/api/mail/test",
     "/api/menu-config", "/api/admin/role-menus", "/api/modules/toggle", "/api/agents/toggle",
-    "/api/exports/backup-db", "/api/qa/nightly/run",
+    "/api/exports/backup-db", "/api/qa/nightly/run", "/api/app-store/status", "/api/app-store/reset-photo",
 }
-SELF_SERVICE_POST_PATHS = {"/api/preferences", "/api/logout", "/api/export/save", "/api/exports/save-file", "/api/chat"}
+SELF_SERVICE_POST_PATHS = {"/api/preferences", "/api/logout", "/api/export/save", "/api/exports/save-file", "/api/chat", "/api/app-store/purchase"}
 
 
 def query_params(raw_path):
@@ -719,9 +719,27 @@ def init_db():
     db.execute("CREATE INDEX IF NOT EXISTS idx_customer_contacts_customer_id ON customer_contacts(customer_id)")
     for c, ddl in [("roadmap_track_id","ALTER TABLE projects ADD COLUMN roadmap_track_id TEXT NOT NULL DEFAULT ''"),("go_live_date","ALTER TABLE projects ADD COLUMN go_live_date TEXT NOT NULL DEFAULT ''"),("milestone_type","ALTER TABLE projects ADD COLUMN milestone_type TEXT NOT NULL DEFAULT 'go_live'"),("show_on_roadmap","ALTER TABLE projects ADD COLUMN show_on_roadmap INTEGER NOT NULL DEFAULT 1")]:
         if c not in [r[1] for r in db.execute("PRAGMA table_info(projects)")]: db.execute(ddl)
+    store_columns_added = set()
     for t, c, ddl in [("app_modules","id","ALTER TABLE app_modules ADD COLUMN id TEXT"),("app_modules","tagline","ALTER TABLE app_modules ADD COLUMN tagline TEXT NOT NULL DEFAULT ''"),("app_modules","description","ALTER TABLE app_modules ADD COLUMN description TEXT NOT NULL DEFAULT ''"),("app_modules","category","ALTER TABLE app_modules ADD COLUMN category TEXT NOT NULL DEFAULT 'Hub Modules'"),("app_modules","icon_key","ALTER TABLE app_modules ADD COLUMN icon_key TEXT NOT NULL DEFAULT ''"),("app_modules","accent_from","ALTER TABLE app_modules ADD COLUMN accent_from TEXT NOT NULL DEFAULT '#2563EB'"),("app_modules","accent_to","ALTER TABLE app_modules ADD COLUMN accent_to TEXT NOT NULL DEFAULT '#1E40AF'"),("app_modules","featured","ALTER TABLE app_modules ADD COLUMN featured INTEGER NOT NULL DEFAULT 0"),("app_modules","availability","ALTER TABLE app_modules ADD COLUMN availability TEXT NOT NULL DEFAULT 'core'"),("app_modules","version","ALTER TABLE app_modules ADD COLUMN version TEXT NOT NULL DEFAULT '1.0.0'"),("app_modules","route_view","ALTER TABLE app_modules ADD COLUMN route_view TEXT NOT NULL DEFAULT ''"),("app_modules","highlights_json","ALTER TABLE app_modules ADD COLUMN highlights_json TEXT NOT NULL DEFAULT '[]'"),("app_modules","sort_order","ALTER TABLE app_modules ADD COLUMN sort_order INTEGER NOT NULL DEFAULT 0"),
-        ("ai_agents","slug","ALTER TABLE ai_agents ADD COLUMN slug TEXT NOT NULL DEFAULT ''"),("ai_agents","layer","ALTER TABLE ai_agents ADD COLUMN layer TEXT NOT NULL DEFAULT ''"),("ai_agents","fabric_group","ALTER TABLE ai_agents ADD COLUMN fabric_group TEXT NOT NULL DEFAULT ''"),("ai_agents","phase","ALTER TABLE ai_agents ADD COLUMN phase TEXT NOT NULL DEFAULT ''"),("ai_agents","release_tag","ALTER TABLE ai_agents ADD COLUMN release_tag TEXT NOT NULL DEFAULT ''"),("ai_agents","is_anchor","ALTER TABLE ai_agents ADD COLUMN is_anchor INTEGER NOT NULL DEFAULT 0"),("ai_agents","tagline","ALTER TABLE ai_agents ADD COLUMN tagline TEXT NOT NULL DEFAULT ''"),("ai_agents","who_for","ALTER TABLE ai_agents ADD COLUMN who_for TEXT NOT NULL DEFAULT ''"),("ai_agents","what_you_ask","ALTER TABLE ai_agents ADD COLUMN what_you_ask TEXT NOT NULL DEFAULT ''"),("ai_agents","what_you_get","ALTER TABLE ai_agents ADD COLUMN what_you_get TEXT NOT NULL DEFAULT ''"),("ai_agents","boundary_not_do","ALTER TABLE ai_agents ADD COLUMN boundary_not_do TEXT NOT NULL DEFAULT ''"),("ai_agents","preconditions","ALTER TABLE ai_agents ADD COLUMN preconditions TEXT NOT NULL DEFAULT ''"),("ai_agents","what_changes","ALTER TABLE ai_agents ADD COLUMN what_changes TEXT NOT NULL DEFAULT ''"),("ai_agents","icon_key","ALTER TABLE ai_agents ADD COLUMN icon_key TEXT NOT NULL DEFAULT ''"),("ai_agents","accent_from","ALTER TABLE ai_agents ADD COLUMN accent_from TEXT NOT NULL DEFAULT '#2563EB'"),("ai_agents","accent_to","ALTER TABLE ai_agents ADD COLUMN accent_to TEXT NOT NULL DEFAULT '#1E40AF'")]:
-        if c not in [r[1] for r in db.execute(f"PRAGMA table_info({t})")]: db.execute(ddl)
+        ("ai_agents","slug","ALTER TABLE ai_agents ADD COLUMN slug TEXT NOT NULL DEFAULT ''"),("ai_agents","layer","ALTER TABLE ai_agents ADD COLUMN layer TEXT NOT NULL DEFAULT ''"),("ai_agents","fabric_group","ALTER TABLE ai_agents ADD COLUMN fabric_group TEXT NOT NULL DEFAULT ''"),("ai_agents","phase","ALTER TABLE ai_agents ADD COLUMN phase TEXT NOT NULL DEFAULT ''"),("ai_agents","release_tag","ALTER TABLE ai_agents ADD COLUMN release_tag TEXT NOT NULL DEFAULT ''"),("ai_agents","is_anchor","ALTER TABLE ai_agents ADD COLUMN is_anchor INTEGER NOT NULL DEFAULT 0"),("ai_agents","tagline","ALTER TABLE ai_agents ADD COLUMN tagline TEXT NOT NULL DEFAULT ''"),("ai_agents","who_for","ALTER TABLE ai_agents ADD COLUMN who_for TEXT NOT NULL DEFAULT ''"),("ai_agents","what_you_ask","ALTER TABLE ai_agents ADD COLUMN what_you_ask TEXT NOT NULL DEFAULT ''"),("ai_agents","what_you_get","ALTER TABLE ai_agents ADD COLUMN what_you_get TEXT NOT NULL DEFAULT ''"),("ai_agents","boundary_not_do","ALTER TABLE ai_agents ADD COLUMN boundary_not_do TEXT NOT NULL DEFAULT ''"),("ai_agents","preconditions","ALTER TABLE ai_agents ADD COLUMN preconditions TEXT NOT NULL DEFAULT ''"),("ai_agents","what_changes","ALTER TABLE ai_agents ADD COLUMN what_changes TEXT NOT NULL DEFAULT ''"),("ai_agents","icon_key","ALTER TABLE ai_agents ADD COLUMN icon_key TEXT NOT NULL DEFAULT ''"),("ai_agents","accent_from","ALTER TABLE ai_agents ADD COLUMN accent_from TEXT NOT NULL DEFAULT '#2563EB'"),("ai_agents","accent_to","ALTER TABLE ai_agents ADD COLUMN accent_to TEXT NOT NULL DEFAULT '#1E40AF'"),
+        ("ai_agents","description","ALTER TABLE ai_agents ADD COLUMN description TEXT NOT NULL DEFAULT ''"),
+        ("app_modules","long_description","ALTER TABLE app_modules ADD COLUMN long_description TEXT NOT NULL DEFAULT ''"),("ai_agents","long_description","ALTER TABLE ai_agents ADD COLUMN long_description TEXT NOT NULL DEFAULT ''"),
+        ("app_modules","cover_image_url","ALTER TABLE app_modules ADD COLUMN cover_image_url TEXT NOT NULL DEFAULT ''"),("ai_agents","cover_image_url","ALTER TABLE ai_agents ADD COLUMN cover_image_url TEXT NOT NULL DEFAULT ''"),
+        ("app_modules","cover_credit_name","ALTER TABLE app_modules ADD COLUMN cover_credit_name TEXT NOT NULL DEFAULT ''"),("ai_agents","cover_credit_name","ALTER TABLE ai_agents ADD COLUMN cover_credit_name TEXT NOT NULL DEFAULT ''"),
+        ("app_modules","cover_credit_url","ALTER TABLE app_modules ADD COLUMN cover_credit_url TEXT NOT NULL DEFAULT ''"),("ai_agents","cover_credit_url","ALTER TABLE ai_agents ADD COLUMN cover_credit_url TEXT NOT NULL DEFAULT ''"),
+        ("app_modules","screenshots_json","ALTER TABLE app_modules ADD COLUMN screenshots_json TEXT NOT NULL DEFAULT '[]'"),("ai_agents","screenshots_json","ALTER TABLE ai_agents ADD COLUMN screenshots_json TEXT NOT NULL DEFAULT '[]'"),
+        ("app_modules","publisher","ALTER TABLE app_modules ADD COLUMN publisher TEXT NOT NULL DEFAULT 'The Hub'"),("ai_agents","publisher","ALTER TABLE ai_agents ADD COLUMN publisher TEXT NOT NULL DEFAULT 'Implex AI Fabric'"),
+        ("app_modules","price_cents","ALTER TABLE app_modules ADD COLUMN price_cents INTEGER NOT NULL DEFAULT 0"),("ai_agents","price_cents","ALTER TABLE ai_agents ADD COLUMN price_cents INTEGER NOT NULL DEFAULT 0"),
+        ("app_modules","billing_cycle","ALTER TABLE app_modules ADD COLUMN billing_cycle TEXT NOT NULL DEFAULT 'included'"),("ai_agents","billing_cycle","ALTER TABLE ai_agents ADD COLUMN billing_cycle TEXT NOT NULL DEFAULT 'included'"),
+        ("app_modules","owned","ALTER TABLE app_modules ADD COLUMN owned INTEGER NOT NULL DEFAULT 1"),("ai_agents","owned","ALTER TABLE ai_agents ADD COLUMN owned INTEGER NOT NULL DEFAULT 1"),
+        ("app_modules","rating","ALTER TABLE app_modules ADD COLUMN rating REAL NOT NULL DEFAULT 4.8"),("ai_agents","rating","ALTER TABLE ai_agents ADD COLUMN rating REAL NOT NULL DEFAULT 4.8"),
+        ("app_modules","rating_count","ALTER TABLE app_modules ADD COLUMN rating_count INTEGER NOT NULL DEFAULT 0"),("ai_agents","rating_count","ALTER TABLE ai_agents ADD COLUMN rating_count INTEGER NOT NULL DEFAULT 0"),
+        ("app_modules","usage_label","ALTER TABLE app_modules ADD COLUMN usage_label TEXT NOT NULL DEFAULT ''"),("ai_agents","usage_label","ALTER TABLE ai_agents ADD COLUMN usage_label TEXT NOT NULL DEFAULT ''"),
+        ("app_modules","app_size_label","ALTER TABLE app_modules ADD COLUMN app_size_label TEXT NOT NULL DEFAULT 'Web Module'"),("ai_agents","app_size_label","ALTER TABLE ai_agents ADD COLUMN app_size_label TEXT NOT NULL DEFAULT 'AI Agent'"),
+        ("app_modules","whats_new","ALTER TABLE app_modules ADD COLUMN whats_new TEXT NOT NULL DEFAULT ''"),("ai_agents","whats_new","ALTER TABLE ai_agents ADD COLUMN whats_new TEXT NOT NULL DEFAULT ''")]:
+        if c not in [r[1] for r in db.execute(f"PRAGMA table_info({t})")]:
+            db.execute(ddl)
+            store_columns_added.add((t, c))
     # retire legacy seeded agent names (remove unless user customized enabled)
     for old in ["Status Drafter","Executive Briefing","Health Predictor","Template Guardian","SAP Best Practices","Localization Advisor","Evidence Auditor","Decision Log Keeper","Knowledge Navigator","Fit-to-Standard Navigator","Solution Design Assistant","Program Plans Navigator"]:
         db.execute("DELETE FROM ai_agents WHERE name=?", (old,))
@@ -767,7 +785,7 @@ def init_db():
     # seed labels for program management users on first seed
     db.execute("UPDATE users SET labels='program management,psg' WHERE username IN ('areinhart','rcastellanos') AND (labels IS NULL OR labels='')")
     db.execute("INSERT OR IGNORE INTO app_modules (name, label, enabled) VALUES ('status_reports', 'Weekly Status Reports', 1)")
-    seed_appstore(db)
+    seed_appstore(db, initialize_ownership=("app_modules", "owned") in store_columns_added)
     # default billing keys
     for k, v in [("billing_default_currency","SEK"),("billing_pdf_max_mb","5"),("allow_shared_projects","0")]:
         db.execute("INSERT OR IGNORE INTO app_settings (key, value) VALUES (?,?)", (k, v))
@@ -910,7 +928,7 @@ def mrf_compute(db, gate_id, stale_days=7):
 
 
 import urllib.request as _urlreq
-UA = {"User-Agent": "TheHub/34.4 (MilestoneHub; contact@thehub.local)"}
+UA = {"User-Agent": "TheHub/34.5 (MilestoneHub; contact@thehub.local)"}
 def _fetch_json(url, timeout=6):
     try:
         req = _urlreq.Request(url, headers=UA)
@@ -1212,16 +1230,46 @@ TRACK_SEEDS = [("Template", "#0B2249", "template_complete", 0), ("Deployment", "
 RELEASE_SEEDS = [("L01_2026", "2026-06-30"), ("L01_2027", "2027-03-31"), ("L02_2027", "2027-10-31"), ("L01_2028", "2028-06-30"), ("L01_2029", "2029-04-30")]
 
 
+def _module_seed(mid, label, description, long_description, icon_key, accent_from, accent_to, route_view, sort_order, **kwargs):
+    return {
+        "id": mid, "label": label, "tagline": kwargs.get("tagline", description),
+        "description": description, "long_description": long_description,
+        "category": kwargs.get("category", "Hub Modules"), "icon_key": icon_key,
+        "accent_from": accent_from, "accent_to": accent_to,
+        "featured": kwargs.get("featured", 0), "availability": kwargs.get("availability", "core"),
+        "enabled": kwargs.get("enabled", 1), "version": kwargs.get("version", "1.0.0"),
+        "route_view": route_view,
+        "highlights": kwargs.get("highlights", [label + " workspace", "Live Hub data", "Role-based access"]),
+        "sort_order": sort_order, "price_cents": kwargs.get("price_cents", 0),
+        "billing_cycle": kwargs.get("billing_cycle", "included"), "owned": kwargs.get("owned", 1),
+        "rating": kwargs.get("rating", 4.8), "rating_count": kwargs.get("rating_count", 24 + sort_order * 7),
+        "usage_label": kwargs.get("usage_label", "Core · Hub teams"),
+        "app_size_label": kwargs.get("app_size_label", "Hub App"),
+        "whats_new": kwargs.get("whats_new", "Live Hub data, Liquid Glass refinements, and clearer admin controls."),
+    }
+
+
 MODULES_SEED = [
-    ("status_reports", "Weekly Status Reports", "1-page executive status with live Hub RAG & PPT export", "Hub Modules", "clipboard", "#38BDF8", "#2563EB", 1, "core", 1, "1.0.0", "status_reports", '["1-page executive status","Live Hub RAG","PPT export"]', 0),
-    ("roadmap", "Program Roadmap Studio", "Multi-year Visio waves, entities, milestones & dependencies", "Hub Modules", "map", "#1E3A8A", "#2563EB", 0, "core", 1, "1.0.0", "roadmap", '["Multi-year swimlanes","Wave consolidation","Dependency arrows"]', 1),
-    ("time_reporting", "Time Reporting & Gantt", "Monthly Gantt, weekly logging & Invoice Basis", "Hub Modules", "clock", "#14B8A6", "#0F766E", 0, "core", 1, "1.0.0", "time", '["Monthly Gantt","Invoice basis send","5-stage lifecycle"]', 2),
-    ("resources", "Resource Capacity", "Skills matrix, allocation heatmap & leave", "Hub Modules", "users", "#6366F1", "#4338CA", 0, "core", 1, "1.0.0", "resources", '["Skills matrix","Capacity heatmap","Time off"]', 3),
-    ("gates_readiness", "Milestone Gates & Readiness", "Evidence-based quality gates & MRF scoring", "Hub Modules", "flag", "#0EA5E9", "#0369A1", 0, "core", 1, "1.0.0", "gates", '["Gate readiness","Evidence checks","MRF scoring"]', 4),
-    ("raid_decisions", "RAID & Decisions Ledger", "Program risks, issues, dependencies & decisions", "Hub Modules", "alert", "#F59E0B", "#D97706", 0, "core", 1, "1.0.0", "raid", '["RAID ledger","Decisions","Conditions"]', 5),
-    ("expenses", "Expenses Tracker", "Project expense capture & invoice appendix", "Hub Modules", "piggy", "#10B981", "#047857", 0, "core", 1, "1.0.0", "expenses", '["Expense capture","Invoice appendix","Receipts"]', 6),
-    ("sap_sync", "SAP PS / S/4HANA Sync", "WBS crosswalk, CATS time staging & actuals", "Integrations", "layers", "#475569", "#1E293B", 0, "available", 0, "0.9.0", "", '["WBS crosswalk","CATS staging","Actuals sync"]', 7),
-    ("invoicing", "Invoicing & Billing", "Automated T&M & milestone invoicing", "Integrations", "invoice", "#E09F87", "#B76E79", 0, "preview", 0, "0.5.0", "", '["T&M invoicing","Milestone billing","PDF packs"]', 8),
+    _module_seed("status_reports", "Weekly Status Reports", "Executive weekly reporting with live RAG, deliverables, and RAID context.", "Build a concise executive report from the current program registers, review live deliverables and RAID items, then save a frozen weekly snapshot for audit.", "module_status_reports", "#38BDF8", "#2563EB", "status_reports", 0, featured=1, version="1.4.0", highlights=["One-page executive status", "Live Hub RAG", "Frozen weekly snapshots"], usage_label="Core · 12 teams", whats_new="Faster report creation with automatic prior-week copy and live RAG."),
+    _module_seed("roadmap", "Program Roadmap Studio", "Multi-year visual roadmaps with waves, milestones, and dependencies.", "Plan transformation waves and standalone projects on a graphical multi-year canvas with entity scope, orthogonal dependency arrows, milestones, and go-lives.", "module_roadmap", "#1E3A8A", "#4F46E5", "roadmap", 1, version="1.3.0", highlights=["Multi-year swimlanes", "Wave consolidation", "Dependency arrows"], usage_label="Core · 8 teams"),
+    _module_seed("time_reporting", "Time Reporting & Gantt", "Monthly Gantt periods, weekly logging, and Invoice Basis packs.", "Create reporting periods, log standard and overtime hours, follow the five-stage approval lifecycle, and send a grounded Invoice Basis pack without losing submitted snapshots.", "module_time_reporting", "#14B8A6", "#0F766E", "time", 2, version="1.5.0", highlights=["Monthly Gantt", "Invoice Basis send", "Five-stage lifecycle"], usage_label="Core · 26 teams"),
+    _module_seed("resources", "Resource Capacity", "Skills, allocation heatmaps, capacity, and time off in one view.", "Balance demand against real capacity with skills directory data, allocation heatmaps, absence planning, actuals, and conflict indicators.", "module_resources", "#6366F1", "#4338CA", "resources", 3, highlights=["Skills matrix", "Capacity heatmap", "Time off"], usage_label="Core · 9 teams"),
+    _module_seed("gates_readiness", "Milestone Gates & Readiness", "Evidence-based quality gates with transparent MRF scoring.", "Prepare gate reviews from live deliverables and evidence, expose unverified completion, and calculate consistent Milestone Readiness Framework scores.", "module_gates_readiness", "#0EA5E9", "#0369A1", "gates", 4, highlights=["Gate readiness", "Evidence checks", "MRF scoring"], usage_label="Core · 6 teams"),
+    _module_seed("raid_decisions", "RAID & Decisions Ledger", "Program risks, issues, assumptions, and dependencies with clear ownership.", "Keep program threats and dependencies visible with severity, movement, ownership, and mitigation status grounded in the live RAID register.", "module_raid_decisions", "#F59E0B", "#D97706", "raid", 5, highlights=["RAID ledger", "Severity and movement", "Ownership"], usage_label="Core · 15 teams"),
+    _module_seed("expenses", "Expenses Tracker", "Project expense capture with categories and invoice-ready detail.", "Record project expenses with dates, categories, amounts, and descriptions so delivery teams can review spending and support invoice appendices.", "module_expenses", "#10B981", "#047857", "expenses", 6, highlights=["Expense capture", "Invoice appendix", "Project categories"], usage_label="Core · 7 teams"),
+    _module_seed("sap_sync", "SAP PS / S/4HANA Sync", "Optional WBS crosswalk, CATS staging, and actuals synchronization pack.", "A separately licensed integration pack for organizations preparing SAP PS structures, CATS time staging, and actuals reconciliation. Purchase enables the pack; connection setup remains an administrative integration task.", "module_sap_sync", "#475569", "#1E293B", "", 7, category="Integrations", availability="available", enabled=0, version="0.9.0", price_cents=2900, billing_cycle="monthly", owned=0, app_size_label="Cloud", usage_label="Add-on · Integration", highlights=["WBS crosswalk", "CATS staging", "Actuals sync"]),
+    _module_seed("invoicing", "Invoicing & Billing", "Optional T&M and milestone invoicing automation pack.", "A premium billing pack for time-and-material and milestone invoice preparation. The preview package can be purchased for early access, but it does not advertise a live Hub destination until its workspace is available.", "module_invoicing", "#E09F87", "#B76E79", "", 8, category="Integrations", availability="preview", enabled=0, version="0.5.0", price_cents=4900, billing_cycle="one_time", owned=0, app_size_label="Cloud", usage_label="Add-on · Preview", highlights=["T&M invoicing", "Milestone billing", "PDF packs"]),
+    _module_seed("decisions", "Decisions", "A focused decision register with owners, due dates, and outcomes.", "Document what must be decided, who owns the outcome, when it is needed, and the final decision with a complete audit trail.", "module_decisions", "#8B5CF6", "#6D28D9", "ledger", 9, highlights=["Decision ownership", "Needed-by dates", "Outcome history"], usage_label="Core · 11 teams"),
+    _module_seed("risks", "Risks", "A dedicated risk register for severity, mitigation, and movement.", "Capture and prioritize program risks with clear severity, mitigation state, ownership, and trend movement.", "module_risks", "#F43F5E", "#BE123C", "raid", 10, highlights=["Risk severity", "Mitigation status", "Trend movement"], usage_label="Core · 15 teams"),
+    _module_seed("gantt", "Gantt Chart", "A visual time-reporting Gantt for periods and logged hours.", "Open the time reporting workspace directly on its color-coded horizontal Gantt bars and current-month-first period history.", "module_gantt", "#06B6D4", "#0E7490", "time", 11, highlights=["Horizontal Gantt bars", "Current month first", "Live logged hours"], usage_label="Core · 26 teams"),
+    _module_seed("kanban", "Kanban", "Program delivery flow across configurable Kanban columns.", "Move deliverables through the program workflow with WIP limits, ownership, status reasons, and live project context.", "module_kanban", "#3B82F6", "#1D4ED8", "program", 12, highlights=["Configurable columns", "WIP limits", "Delivery flow"], usage_label="Core · 18 teams"),
+    _module_seed("timereport", "Time Reporting", "Direct access to personal periods, approvals, and time entries.", "Open the live time reporting workspace to create periods, enter hours, track approvals, and review current-month-first history.", "module_timereport", "#2DD4BF", "#0F766E", "time", 13, highlights=["Personal periods", "Approval tracking", "Time entries"], usage_label="Core · 26 teams"),
+    _module_seed("agents", "AI Agents", "The complete Implex AI Fabric catalog with trust boundaries and live runners.", "Browse every canonical Implex agent, inspect its purpose and explicit boundaries, and run enabled agents against live Hub context or the offline engine.", "module_agents", "#A855F7", "#7C3AED", "app_store", 14, highlights=["38 canonical agents", "Trust boundaries", "Live Run Agent console"], usage_label="AI Fabric · 38 agents", app_size_label="AI Catalog"),
+    _module_seed("allocation", "Resource Allocation Grid", "A direct route into allocation, capacity, and conflict analysis.", "Open the resource workspace to inspect allocations, capacity trends, time off, and resourcing conflicts.", "module_allocation", "#818CF8", "#4F46E5", "resources", 15, highlights=["Allocation grid", "Capacity trends", "Conflict indicators"], usage_label="Core · 9 teams"),
+    _module_seed("bookkeeping", "Bookkeeping Integration", "Optional bookkeeping export and reconciliation pack.", "A separately licensed bookkeeping pack for structured export and reconciliation workflows. It has no live Hub route until an institution-specific connection is configured.", "module_bookkeeping", "#F59E0B", "#B45309", "", 16, category="Integrations", availability="available", enabled=0, price_cents=1900, billing_cycle="monthly", owned=0, app_size_label="Cloud", usage_label="Add-on · Finance", highlights=["Structured exports", "Reconciliation", "Audit references"]),
+    _module_seed("consolidation", "Consolidation", "Optional cross-program consolidation and reporting pack.", "A premium consolidation pack for combining approved program measures into executive reporting packs. Purchase records access but does not fabricate an unavailable workspace route.", "module_consolidation", "#64748B", "#334155", "", 17, category="Integrations", availability="available", enabled=0, price_cents=3900, billing_cycle="monthly", owned=0, app_size_label="Cloud", usage_label="Add-on · Executive", highlights=["Cross-program totals", "Executive packs", "Approved measures"]),
+    _module_seed("projaccounting", "Project Accounting", "Optional project accounting and cost reconciliation pack.", "An optional project accounting pack for cost reconciliation and finance reporting. Get includes the pack immediately; its detail page explains access clearly while no live route is advertised.", "module_projaccounting", "#84CC16", "#4D7C0F", "", 18, category="Integrations", availability="available", enabled=0, price_cents=0, billing_cycle="included", owned=0, app_size_label="Cloud", usage_label="Add-on · Finance", highlights=["Cost reconciliation", "Finance reporting", "Project actuals"]),
+    _module_seed("hub_files", "Hub Files", "A safe catalog of Hub-generated exports, reports, and backups.", "Review filenames, sizes, and modified timestamps for files written to the configured Hub export directory. The view lists metadata only and never exposes file contents or credentials.", "module_hub_files", "#0EA5E9", "#1D4ED8", "files", 19, version="1.0.0", highlights=["Export catalog", "Size and timestamps", "Metadata-only safety"], usage_label="Core · Local storage", app_size_label="Hub App"),
 ]
 AGENTS_SEED = [
     ("Program Pulse", "program_intelligence", "Program Intelligence", "Phase 1", "R1", 1, "Live program-health heartbeat from registers, RAID & plan.", "Program board & PMO", "Current health, trends and risks?", "One-screen health summary with live RAG drivers.", "Never decides or publishes unconfirmed status.", "Registers, RAID and plan current", "Dashboard health strip", "pulse", "#2563EB", "#1E40AF", 1),
@@ -1267,6 +1315,44 @@ AGENTS_SEED += [
     ("SoD Sentinel", "sod_sentinel", "Wave Accelerator", "Component", "WA", 0, "Flags SoD conflicts before provisioning.", "Security Lead", "Any SoD conflicts in this set?", "Conflict list.", "Security Lead dispositions conflicts.", "Role set defined", "SoD report", "shield-alert", "#0D9488", "#0F766E", 0),
     ("Kit Version Guardian", "kit_guardian", "Wave Accelerator", "Component", "WA", 0, "Checks K-series kit version compliance & re-authoring.", "Rollout Lead", "Is this wave kit compliant?", "Compliance report.", "Rollout Lead rules on exceptions.", "Kit baseline", "Compliance report", "package", "#0D9488", "#0F766E", 0),
 ]
+
+
+MODULE_PHOTO_IDS = [
+    "photo-1551288049-bebda4e38f71", "photo-1633526543814-9718c8922b7a",
+    "photo-1611988615248-5d4f0b9ac31e", "photo-1522071820081-009f0129c71c",
+    "photo-1582213782179-e0d53f98f2ca", "photo-1561900478-5001f6b4d8ed",
+    "photo-1554224155-6726b3ff858f", "photo-1667984390538-3dea7a3fe33d",
+    "photo-1556740758-90de374c12ad", "photo-1523875194681-bedd468c58bf",
+    "photo-1526374965328-7f61d4dc18c5", "photo-1460925895917-afdab827c52f",
+    "photo-1531403009284-440f080d1e12", "photo-1501504905252-473c47e087f8",
+    "photo-1677442135703-1787eea5ce01", "photo-1556761175-b413da4baf72",
+    "photo-1707157284454-553ef0a4ed0d", "photo-1486406146926-c627a92ad1ab",
+    "photo-1628348068343-c6a848d2b6dd", "photo-1603796846097-bee99e4a601f",
+]
+AGENT_PHOTO_IDS = [
+    "photo-1697577418970-95d99b5a55cf", "photo-1737644467636-6b0053476bb2",
+    "photo-1674027444485-cec3da58eef4", "photo-1677442136019-21780ecad995",
+    "photo-1770233621425-5d9ee7a0a700", "photo-1666875753105-c63a6f3bdc86",
+    "photo-1649478680984-01586ce84ac0", "photo-1787839227786-17f3149942a5",
+    "photo-1680781632910-3afb25316c34", "photo-1541888946425-d81bb19240f5",
+    "photo-1572177812156-58036aae439c", "photo-1542744173-8e7e53415bb0",
+    "photo-1776057441344-38e0587ad1e6", "photo-1758691736872-61a1f75fe2d5",
+    "photo-1568992687947-868a62a9f521", "photo-1517048676732-d65bc937f952",
+    "photo-1557804506-669a67965ba0", "photo-1709880945165-d2208c6ad2ec",
+    "photo-1768055105012-4c53791b2877", "photo-1763259217584-c131ae0a8d2d",
+    "photo-1695388474402-ed805a890d8d", "photo-1583521214690-73421a1829a9",
+    "photo-1562654501-a0ccc0fc3fb1", "photo-1771758249853-415175dc29b9",
+    "photo-1523961131990-5ea7c61b2107", "photo-1667984390535-6d03cff0b11a",
+    "photo-1690627931320-16ac56eb2588", "photo-1569428034239-f9565e32e224",
+    "photo-1601370552761-d129028bd833", "photo-1550751827-4bd374c3f58b",
+    "photo-1614064641938-3bbee52942c7", "photo-1542903660-eedba2cda473",
+    "photo-1548092372-0d1bd40894a3", "photo-1587293852726-70cdb56c2866",
+    "photo-1494412651409-8963ce7935a7", "photo-1759272840538-ae4b07214c71",
+    "photo-1606964212858-c215029db704", "photo-1734366513184-8c44c7527d85",
+    "photo-1494412519320-aa613dfb7738",
+]
+STORE_PHOTO_POOL = MODULE_PHOTO_IDS + AGENT_PHOTO_IDS
+STORE_LIVE_VIEWS = {"home", "program", "projects", "work", "gates", "ledger", "raid", "time", "resources", "status_reports", "project_dashboard", "roadmap", "app_store", "expenses", "readiness", "settings", "files"}
 
 
 UNSPLASH = {
@@ -1372,29 +1458,154 @@ def _normalize_role_items(db, raw_items, kind):
                 item["position"] = position
     return normalized
 
-def seed_appstore(db):
-    for module_id, label in (("invoicing", "Invoicing (preview)"), ("bookkeeping", "Bookkeeping integration (available)"), ("projaccounting", "Project accounting (available)"), ("consolidation", "Consolidation (available)")):
-        db.execute("UPDATE app_modules SET label=? WHERE name=? AND label LIKE '%(placeholder)'", (label, module_id))
-    for m in MODULES_SEED:
-        mid, name, tagline, cat, icon, af, at, feat, avail, en, ver, route, hl, so = m
-        desc = tagline
-        row = db.execute("SELECT name, enabled FROM app_modules WHERE name=?", (mid,)).fetchone()
-        if row:
-            db.execute("UPDATE app_modules SET label=?, tagline=?, description=?, category=?, icon_key=?, accent_from=?, accent_to=?, featured=?, availability=?, enabled=?, version=?, route_view=?, highlights_json=?, sort_order=? WHERE name=?",
-                       (name, tagline, desc, cat, icon, af, at, feat, avail, row["enabled"], ver, route, hl, so, mid))
-        else:
-            db.execute("INSERT INTO app_modules (name, id, label, tagline, description, category, icon_key, accent_from, accent_to, featured, availability, enabled, version, route_view, highlights_json, sort_order) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-                       (mid, mid, name, tagline, desc, cat, icon, af, at, feat, avail, en, ver, route, hl, so))
-    for a in AGENTS_SEED:
-        name, slug, group, phase, rel, anchor, tagline, who, ask, get, boundary, pre, changes, icon, af, at, en = a
-        row = db.execute("SELECT enabled FROM ai_agents WHERE name=?", (name,)).fetchone()
-        cols = "slug, layer, fabric_group, phase, release_tag, is_anchor, tagline, who_for, what_you_ask, what_you_get, boundary_not_do, preconditions, what_changes, icon_key, accent_from, accent_to, enabled, role, owner"
-        vals = [slug, "Implex AI Fabric", group, phase, rel, anchor, tagline, who, ask, get, boundary, pre, changes, icon, af, at, row["enabled"] if row else en, "Implex AI Fabric", "Implex"]
-        if row:
-            db.execute(f"UPDATE ai_agents SET {', '.join(c+'=?' for c in cols.split(', '))} WHERE name=?", vals + [name])
-        else:
-            db.execute(f"INSERT INTO ai_agents (name, {cols}) VALUES (?, {', '.join('?'*len(cols.split(', ')))})", [name] + vals)
+def _store_gradient(index):
+    import colorsys
+    def color(hue, light):
+        rgb = colorsys.hls_to_rgb(hue % 1.0, light, 0.68)
+        return "#" + "".join(f"{round(channel * 255):02X}" for channel in rgb)
+    hue = (index * 0.61803398875) % 1.0
+    return color(hue, 0.46), color(hue + 0.075, 0.30)
+
+
+def _store_cover(index, title, description):
+    pool_size = len(STORE_PHOTO_POOL)
+    photo_id = STORE_PHOTO_POOL[index % pool_size]
+    slide_indexes = (index, (index + 7) % pool_size, (index + 19) % pool_size)
+    slide_titles = (title + " overview", "Grounded workflow", "Trust & control")
+    screenshots = []
+    for slide_index, slide_title in zip(slide_indexes, slide_titles):
+        slide_photo = STORE_PHOTO_POOL[slide_index]
+        screenshots.append({
+            "title": slide_title,
+            "image_url": f"https://images.unsplash.com/{slide_photo}?auto=format&fit=crop&w=900&q=80",
+            "caption": description,
+        })
+    return {
+        "cover_image_url": f"https://images.unsplash.com/{photo_id}?auto=format&fit=crop&w=800&q=80",
+        "cover_credit_name": UNSPLASH_PHOTOGRAPHERS.get(photo_id, "Unsplash"),
+        "cover_credit_url": "https://unsplash.com?utm_source=thehub&utm_medium=referral",
+        "screenshots_json": json.dumps(screenshots),
+    }
+
+
+def _agent_slug(name):
+    return re.sub(r"[^a-z0-9]+", "_", name.lower()).strip("_")
+
+
+def _agent_store_metadata(index, agent):
+    name, slug, group, phase, rel, anchor, tagline, who, ask, get, boundary, pre, changes, icon, af, at, en = agent
+    agent_slug = _agent_slug(name)
+    accent_from, accent_to = _store_gradient(index + len(MODULES_SEED))
+    metadata = {
+        "name": name, "slug": agent_slug, "layer": "Implex AI Fabric", "fabric_group": group,
+        "phase": phase, "release_tag": rel, "is_anchor": anchor, "tagline": tagline,
+        "description": tagline,
+        "long_description": f"{tagline} Built for {who}. Ask: {ask} You receive: {get} {boundary}",
+        "who_for": who, "what_you_ask": ask, "what_you_get": get,
+        "boundary_not_do": boundary, "preconditions": pre, "what_changes": changes,
+        "icon_key": "agent_" + agent_slug, "accent_from": accent_from, "accent_to": accent_to,
+        "enabled": en, "role": "Implex AI Fabric", "owner": "Implex",
+        "publisher": "Implex AI Fabric", "price_cents": 0, "billing_cycle": "included", "owned": 1,
+        "rating": round(4.6 + (index % 4) * 0.1, 1), "rating_count": 30 + index * 3,
+        "usage_label": f"{group} · {8 + index % 9} teams", "app_size_label": "AI Agent",
+        "whats_new": f"{rel} trust boundaries and live Hub grounding refreshed.",
+    }
+    metadata.update(_store_cover(index + len(MODULES_SEED), name, tagline))
+    return metadata
+
+
+def _write_store_metadata(db, table, key, metadata, columns, initialize_ownership):
+    row = db.execute(f"SELECT enabled, owned FROM {table} WHERE {key}=?", (metadata[key],)).fetchone()
+    values = dict(metadata)
+    values["enabled"] = row["enabled"] if row else metadata["enabled"]
+    values["owned"] = metadata["owned"] if initialize_ownership or not row else row["owned"]
+    if row:
+        update_columns = [column for column in columns if column != key]
+        db.execute(f"UPDATE {table} SET {', '.join(column + '=?' for column in update_columns)} WHERE {key}=?",
+                   [values.get(column, "") for column in update_columns] + [metadata[key]])
+    else:
+        db.execute(f"INSERT INTO {table} ({', '.join(columns)}) VALUES ({', '.join('?' for _ in columns)})",
+                   [values.get(column, "") for column in columns])
+
+
+def seed_appstore(db, initialize_ownership=False):
+    module_columns = ["name", "id", "label", "tagline", "description", "long_description", "category", "icon_key", "accent_from", "accent_to", "featured", "availability", "enabled", "version", "route_view", "highlights_json", "sort_order", "cover_image_url", "cover_credit_name", "cover_credit_url", "screenshots_json", "publisher", "price_cents", "billing_cycle", "owned", "rating", "rating_count", "usage_label", "app_size_label", "whats_new"]
+    for index, module in enumerate(MODULES_SEED):
+        metadata = dict(module)
+        metadata["name"] = module["id"]
+        metadata["highlights_json"] = json.dumps(module["highlights"])
+        metadata["publisher"] = "The Hub"
+        metadata.update(_store_cover(index, module["label"], module["description"]))
+        _write_store_metadata(db, "app_modules", "name", metadata, module_columns, initialize_ownership)
+    agent_columns = ["name", "slug", "layer", "fabric_group", "phase", "release_tag", "is_anchor", "tagline", "description", "long_description", "who_for", "what_you_ask", "what_you_get", "boundary_not_do", "preconditions", "what_changes", "icon_key", "accent_from", "accent_to", "enabled", "role", "owner", "cover_image_url", "cover_credit_name", "cover_credit_url", "screenshots_json", "publisher", "price_cents", "billing_cycle", "owned", "rating", "rating_count", "usage_label", "app_size_label", "whats_new"]
+    for index, agent in enumerate(AGENTS_SEED):
+        metadata = _agent_store_metadata(index, agent)
+        _write_store_metadata(db, "ai_agents", "name", metadata, agent_columns, initialize_ownership)
     db.commit()
+
+
+def _store_item(row, kind):
+    row = dict(row)
+    item = dict(row)
+    item["kind"] = kind
+    item["id"] = row["name"] if kind == "module" else (row["slug"] or row["name"])
+    item["label"] = row["label"] if kind == "module" else row["name"]
+    item["description"] = row.get("description") or row.get("tagline") or ""
+    item["long_description"] = row.get("long_description") or item["description"]
+    item["screenshots"] = json_object(row.get("screenshots_json"), [])
+    item["owned"] = int(row.get("owned", 1))
+    item["enabled"] = int(row.get("enabled", 0))
+    item["price_cents"] = int(row.get("price_cents", 0))
+    if kind == "module":
+        item["highlights"] = json_object(row.get("highlights_json"), [])
+        item["route_view"] = row.get("route_view") or ""
+        item["openable"] = item["route_view"] in STORE_LIVE_VIEWS
+        item["version"] = row.get("version") or "1.0.0"
+    else:
+        item["highlights"] = [row.get("what_you_get", ""), row.get("what_changes", ""), "Preconditions: " + row.get("preconditions", "")]
+        item["route_view"] = ""
+        item["openable"] = bool(item["enabled"] and item["owned"])
+        item["version"] = row.get("release_tag") or "1.0"
+    return item
+
+
+def _find_store_item(db, kind, item_id):
+    if kind == "module":
+        row = db.execute("SELECT * FROM app_modules WHERE name=? OR id=?", (item_id, item_id)).fetchone()
+    elif kind == "agent":
+        row = db.execute("SELECT * FROM ai_agents WHERE name=? OR slug=?", (item_id, item_id)).fetchone()
+    else:
+        raise ValueError("kind must be module or agent")
+    return _store_item(row, kind) if row else None
+
+
+def _sync_module_menu_state(db, module_name, route_view, enabled):
+    catalog = {row["id"]: row["requires_module"] for row in db.execute("SELECT id, requires_module FROM nav_catalog")}
+    for role in db.execute("SELECT user_type, sidebar_items_json FROM role_menu_configs").fetchall():
+        items = json_object(role["sidebar_items_json"], [])
+        changed = False
+        for item in items:
+            if not isinstance(item, dict) or item.get("id") == "app_store":
+                continue
+            if item.get("id") == route_view or catalog.get(item.get("id")) == module_name:
+                item["visible"] = bool(enabled)
+                if not enabled:
+                    item["pinned"] = False
+                changed = True
+        if changed:
+            db.execute("UPDATE role_menu_configs SET sidebar_items_json=?, updated_at=datetime('now') WHERE user_type=?", (json.dumps(items), role["user_type"]))
+
+
+def _store_seed_cover(kind, item_id):
+    if kind == "module":
+        for index, module in enumerate(MODULES_SEED):
+            if item_id in (module["id"], module["label"]):
+                return _store_cover(index, module["label"], module["description"])
+    elif kind == "agent":
+        for index, agent in enumerate(AGENTS_SEED):
+            if item_id in (agent[0], _agent_slug(agent[0])):
+                return _store_cover(index + len(MODULES_SEED), agent[0], agent[6])
+    return None
 
 def prepopulate_program_roadmap(db, program_id, mode="from_existing"):
     for name, color, mt, pos in TRACK_SEEDS:
@@ -2726,9 +2937,30 @@ async function go(){const m=document.getElementById('m');m.className='';
         if path == "/api/app-store":
             me = self._user()
             if not me: return self._send(401, {"error": "Not logged in"})
-            mods = rows(db.execute("SELECT * FROM app_modules ORDER BY sort_order"))
-            agents = rows(db.execute("SELECT name, slug, layer, fabric_group, phase, release_tag, is_anchor, tagline, who_for, what_you_ask, what_you_get, boundary_not_do, preconditions, what_changes, icon_key, accent_from, accent_to, enabled FROM ai_agents ORDER BY fabric_group, position, name"))
+            mods = [_store_item(row, "module") for row in db.execute("SELECT * FROM app_modules ORDER BY sort_order, label")]
+            agents = [_store_item(row, "agent") for row in db.execute("SELECT * FROM ai_agents ORDER BY fabric_group, position, name")]
             return self._send(200, {"modules": mods, "agents": agents, "counts": {"modules_installed": sum(1 for m in mods if m["enabled"]), "modules_total": len(mods), "agents_installed": sum(1 for a in agents if a["enabled"]), "agents_total": len(agents), "total_installed": sum(1 for m in mods if m["enabled"]) + sum(1 for a in agents if a["enabled"])}, "mistral_configured": bool(db.execute("SELECT value FROM app_settings WHERE key='mistral_api_key' AND value<>''").fetchone()), "is_admin": me["role"] == "admin"})
+        if path == "/api/app-store/detail":
+            params = query_params(self.path)
+            kind = query_value(params, "kind")
+            item_id = query_value(params, "id")
+            if not item_id:
+                raise ValueError("id is required")
+            item = _find_store_item(db, kind, item_id)
+            if not item:
+                return self._send(404, {"error": "app not found"})
+            return self._send(200, {"ok": True, **item})
+        if path == "/api/files":
+            directory = get_export_dir()
+            files = []
+            with os.scandir(directory) as entries:
+                for entry in entries:
+                    if not entry.is_file(follow_symlinks=False):
+                        continue
+                    stat = entry.stat(follow_symlinks=False)
+                    files.append({"filename": entry.name, "size": stat.st_size, "modified_at": datetime.fromtimestamp(stat.st_mtime, timezone.utc).isoformat()})
+            files.sort(key=lambda item: (item["modified_at"], item["filename"]), reverse=True)
+            return self._send(200, {"files": files[:200]})
         if path == "/api/modules":
             return self._send(200, rows(db.execute("SELECT * FROM app_modules ORDER BY label")))
         if path == "/api/me":
@@ -3298,6 +3530,68 @@ async function go(){const m=document.getElementById('m');m.className='';
             db.close()
 
     def _do_post(self, path, body, db):
+        if path == "/api/app-store/status":
+            me = self._user()
+            kind = body.get("kind")
+            item_id = body.get("id")
+            raw_enabled = body.get("enabled")
+            if not item_id or (not isinstance(raw_enabled, bool) and raw_enabled not in (0, 1)):
+                raise ValueError("id and boolean enabled are required")
+            if kind == "module" and item_id == "app_store":
+                return self._send(400, {"error": "App Store cannot be disabled"})
+            item = _find_store_item(db, kind, item_id)
+            if not item:
+                return self._send(404, {"error": "app not found"})
+            enabled = bool(raw_enabled)
+            if enabled and not item["owned"]:
+                return self._send(409, {"error": "purchase required before enabling"})
+            if kind == "module":
+                db.execute("UPDATE app_modules SET enabled=? WHERE name=?", (int(enabled), item["id"]))
+                _sync_module_menu_state(db, item["id"], item["route_view"], enabled)
+            else:
+                db.execute("UPDATE ai_agents SET enabled=? WHERE name=?", (int(enabled), item["label"]))
+            db.commit()
+            updated = _find_store_item(db, kind, item_id)
+            return self._send(200, {"ok": True, "name": item["label"], "enabled": enabled, "item": updated})
+        if path == "/api/app-store/purchase":
+            me = self._user()
+            kind = body.get("kind")
+            item_id = body.get("id")
+            if not item_id:
+                raise ValueError("id is required")
+            item = _find_store_item(db, kind, item_id)
+            if not item:
+                return self._send(404, {"error": "app not found"})
+            if me["role"] != "admin":
+                existing = db.execute("SELECT id FROM app_purchases WHERE kind=? AND item_id=? AND buyer=? AND status='requested'", (kind, item["id"], me["username"])).fetchone()
+                if not existing:
+                    db.execute("INSERT INTO app_purchases (id, kind, item_id, buyer, price_cents, billing_cycle, status, created_at) VALUES (?,?,?,?,?,?, 'requested', datetime('now'))",
+                               ("PUR-" + uuid.uuid4().hex[:12].upper(), kind, item["id"], me["username"], item["price_cents"], item["billing_cycle"]))
+                    db.commit()
+                return self._send(200, {"ok": True, "requested": True})
+            if kind == "module":
+                db.execute("UPDATE app_modules SET owned=1, enabled=1 WHERE name=?", (item["id"],))
+                _sync_module_menu_state(db, item["id"], item["route_view"], True)
+            else:
+                db.execute("UPDATE ai_agents SET owned=1, enabled=1 WHERE name=?", (item["label"],))
+            db.execute("INSERT INTO app_purchases (id, kind, item_id, buyer, price_cents, billing_cycle, status, created_at) VALUES (?,?,?,?,?,?,?,datetime('now'))",
+                       ("PUR-" + uuid.uuid4().hex[:12].upper(), kind, item["id"], me["username"], item["price_cents"], item["billing_cycle"], "purchased" if item["price_cents"] else "completed"))
+            db.commit()
+            return self._send(200, {"ok": True, "requested": False, "item": _find_store_item(db, kind, item_id)})
+        if path == "/api/app-store/reset-photo":
+            kind = body.get("kind")
+            item_id = body.get("id")
+            item = _find_store_item(db, kind, item_id) if item_id else None
+            if not item:
+                return self._send(404, {"error": "app not found"})
+            cover = _store_seed_cover(kind, item_id)
+            if not cover:
+                return self._send(404, {"error": "seed photo not found"})
+            table, key, key_value = ("app_modules", "name", item["id"]) if kind == "module" else ("ai_agents", "name", item["label"])
+            db.execute(f"UPDATE {table} SET cover_image_url=?, cover_credit_name=?, cover_credit_url=?, screenshots_json=? WHERE {key}=?",
+                       (cover["cover_image_url"], cover["cover_credit_name"], cover["cover_credit_url"], cover["screenshots_json"], key_value))
+            db.commit()
+            return self._send(200, {"ok": True, "item": _find_store_item(db, kind, item_id)})
         if path == "/api/qa/nightly/run":
             status, payload = execute_nightly_suite()
             return self._send(status, payload)

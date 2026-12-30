@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { lazy, Suspense, useEffect, useState } from 'react';
 import { useHub } from './store/HubContext';
 import { api, getToken } from './lib/api';
 import { applyCachedPreferences, applyPreferences, watchSystemTheme, type Preferences } from './lib/preferences';
@@ -15,9 +15,12 @@ import ResourcesView from './components/views/ResourcesView';
 import StatusReportsView from './components/views/StatusReportsView';
 import ProjectDashboardView from './components/views/ProjectDashboardView';
 import ProgramRoadmapView from './components/views/ProgramRoadmapView';
-import AppStoreView from './components/views/AppStoreView';
+import FilesView from './components/views/FilesView';
 import ProgramDashboard from './components/views/ProgramDashboard';
+import { LoadingState } from './components/ui';
 import type { ViewType } from './types';
+
+const AppStoreView = lazy(() => import('./components/views/AppStoreView'));
 
 export default function App() {
   const { state, dispatch } = useHub();
@@ -65,7 +68,8 @@ export default function App() {
                 {state.view === 'status_reports' && <StatusReportsView />}
                 {state.view === 'project_dashboard' && <ProjectDashboardView projectId={state.activeProjectId} />}
                 {state.view === 'roadmap' && <ProgramRoadmapView />}
-                {state.view === 'app_store' && <AppStoreView />}
+                {state.view === 'app_store' && <Suspense fallback={<LoadingState label="Loading App Store…" />}><AppStoreView /></Suspense>}
+                {state.view === 'files' && <FilesView />}
                 {state.view === 'home' && <ProgramDashboard />}
                 {state.view === 'program' && <ProgramFlowView />}
                 {state.view === 'projects' && <ProjectsView />}

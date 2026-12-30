@@ -141,6 +141,8 @@ function checkBuiltBundle() {
       check(`built bundle syntax: ${asset}`, syntax.status === 0, syntax.stderr);
     }
   }
+  const storeChunk = fs.readdirSync(path.join(dist, 'assets')).find(filename => /^AppStoreView-.*\.js$/.test(filename));
+  check('App Store lazy chunk exists and parses without raising the bundle warning threshold', Boolean(storeChunk) && spawnSync(process.execPath, ['--check', path.join(dist, 'assets', storeChunk)], { encoding: 'utf8' }).status === 0);
   return assets;
 }
 
@@ -299,6 +301,21 @@ async function crawlApis() {
   const store = await api('/app-store');
   check('App Store has exactly 38 unique canonical Implex agents', store.agents.length === 38 && store.counts.agents_total === 38 && new Set(store.agents.map(agent => agent.name)).size === 38);
   check('App Store trust boundaries and retired-name policy', store.agents.every(agent => agent.boundary_not_do && agent.preconditions && !/copilot/i.test(agent.name)) && store.agents.every(agent => !['Status Drafter', 'Executive Briefing', 'Health Predictor', 'Template Guardian'].includes(agent.name)));
+  const storeItems = [...store.modules, ...store.agents];
+  check('App Store has 20 modules and 58 globally unique IDs/icons/covers/descriptions/gradients', store.modules.length === 20 && storeItems.length === 58 && new Set(storeItems.map(item => `${item.kind}:${item.id}`)).size === 58 && new Set(storeItems.map(item => item.icon_key)).size === 58 && new Set(storeItems.map(item => item.cover_image_url)).size === 58 && new Set(storeItems.map(item => item.description)).size === 58 && new Set(storeItems.map(item => `${item.accent_from}:${item.accent_to}`)).size === 58);
+  const appIcons = loadPureTs('src/lib/appIcons.ts').APP_ICONS;
+  check('Every canonical app has a unique frontend icon component', storeItems.every(item => appIcons[item.icon_key]) && new Set(storeItems.map(item => appIcons[item.icon_key])).size === 58);
+  const liveRoutes = new Set(['home', 'program', 'projects', 'work', 'gates', 'ledger', 'raid', 'time', 'resources', 'status_reports', 'project_dashboard', 'roadmap', 'app_store', 'expenses', 'files', 'readiness', 'settings']);
+  const expectedRoutes = { status_reports: 'status_reports', roadmap: 'roadmap', time_reporting: 'time', timereport: 'time', gantt: 'time', resources: 'resources', allocation: 'resources', gates_readiness: 'gates', decisions: 'ledger', risks: 'raid', raid_decisions: 'raid', expenses: 'expenses', agents: 'app_store', kanban: 'program', hub_files: 'files' };
+  check('Every advertised Open route is real and unavailable integrations stay closed', Object.entries(expectedRoutes).every(([id, route]) => store.modules.find(item => item.id === id)?.route_view === route) && store.modules.every(item => !item.openable || liveRoutes.has(item.route_view)) && store.modules.filter(item => ['sap_sync', 'invoicing', 'bookkeeping', 'consolidation', 'projaccounting'].includes(item.id)).every(item => !item.openable && !item.route_view));
+  const moduleDetail = await api('/app-store/detail?kind=module&id=hub_files');
+  check('App Store module detail has Play Store payload and real Files route', fields(moduleDetail, ['screenshots', 'long_description', 'whats_new', 'highlights', 'owned', 'enabled', 'price_cents', 'billing_cycle', 'openable', 'route_view', 'cover_credit_name', 'cover_credit_url']) && moduleDetail.route_view === 'files' && moduleDetail.openable === true && moduleDetail.screenshots.length === 3);
+  const agentDetail = await api('/app-store/detail?kind=agent&id=program_pulse');
+  check('App Store agent detail has trust fields and live run state', agentDetail.kind === 'agent' && agentDetail.openable === true && agentDetail.boundary_not_do && agentDetail.preconditions && agentDetail.screenshots.length === 3);
+  const hubFiles = await api('/files');
+  check('Hub Files live view payload is metadata-only', Array.isArray(hubFiles.files) && hubFiles.files.every(item => fields(item, ['filename', 'size', 'modified_at']) && Object.keys(item).length === 3));
+  const appStoreSource = fs.readFileSync(path.join(UI, 'src/components/views/AppStoreView.tsx'), 'utf8');
+  check('App Store source has unified photo grid, dark hero, detail carousel, and no category/phase bars', appStoreSource.includes('grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4') && appStoreSource.includes('from-slate-950/90 via-slate-900/55 to-slate-900/20') && appStoreSource.includes('snap-x snap-mandatory') && appStoreSource.includes('const openApp') && !appStoreSource.includes("'Discover'") && !appStoreSource.includes("'Phase 1'") && !appStoreSource.includes('categories.map') && !appStoreSource.includes('phases.map'));
   const agentRun = await api('/agents/run', { method: 'POST', body: { name: 'Program Pulse', prompt: 'status?' } });
   check('Run Agent works with live offline engine', agentRun.engine === 'hub-live-engine' && typeof agentRun.reply === 'string' && agentRun.reply.length > 10);
   const agentExport = await api('/agents/export');
@@ -416,6 +433,7 @@ async function renderSmoke() {
       ['Time Reporting', '/src/components/views/TimeView.tsx', {}],
       ['Weekly Status Reports', '/src/components/views/StatusReportsView.tsx', {}],
       ['App Store', '/src/components/views/AppStoreView.tsx', {}],
+      ['Hub Files', '/src/components/views/FilesView.tsx', {}],
       ['Decisions', '/src/components/views/DecisionsView.tsx', {}],
       ['RAID', '/src/components/ModuleView.tsx', { endpoint: '/raid', title: 'RAID', columns: [] }],
       ['Expenses', '/src/components/ModuleView.tsx', { endpoint: '/expenses', title: 'Expenses', columns: [] }],

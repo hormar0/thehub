@@ -1637,7 +1637,7 @@ class NightlyAgent:
         self.expect(self.api("POST", "/api/admin/role-menus", self.token("consultant"), {"user_type": "viewer", "sidebar_items": [], "settings_submenus": []}), 403, "Non-admin role-menu write")
         role = self.expect(self.api("GET", "/api/admin/role-menus?user_type=viewer", self.token("admin")), 200, "Admin role-menu read")
         counts = [self.db_one(f"SELECT COUNT(*) AS n FROM {table}")["n"] for table in ("nav_catalog", "settings_catalog", "role_menu_configs")]
-        self.require(counts == [15, 11, 5], f"Database menu catalog counts changed: {counts}")
+        self.require(counts == [16, 11, 5], f"Database menu catalog counts changed: {counts}")
         sidebar = role["sidebar_items"]
         submenus = role["settings_submenus"]
         for tile in submenus:
@@ -1649,7 +1649,7 @@ class NightlyAgent:
         self.expect(self.api("POST", "/api/admin/role-menus", self.token("admin"), {"user_type": "viewer", "reset": True}), 200, "Reset viewer role menus")
         restored = self.expect(self.api("GET", "/api/menu-config", self.token("viewer")), 200, "Read reset viewer menu")
         self.require(any(tile["id"] == "display" for tile in restored["settings_submenus"]), "Viewer role-menu reset did not restore Display")
-        return "Role-menu 403/200, SQLite 15/11/5 catalogs, live menu change, and reset verified"
+        return "Role-menu 403/200, SQLite 16/11/5 catalogs, live menu change, and reset verified"
 
     def case_be_024(self):
         parent = self.expect(self.api("POST", "/api/entities", self.token("admin"), {"name": self.unique("BE024-Parent"), "code": "NPARENT"}), 200, "Create parent entity")

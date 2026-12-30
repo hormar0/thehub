@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { LayoutGrid, CalendarDays, ChartColumn, ChevronLeft, ChevronRight, Clock3, FileBarChart2, Flag, Gauge, Hexagon, Layers, ListChecks, MoreHorizontal, PiggyBank, Settings, TriangleAlert, Users, Workflow } from 'lucide-react';
+import { LayoutGrid, CalendarDays, ChartColumn, ChevronLeft, ChevronRight, Clock3, FileBarChart2, Flag, FolderOpen, Gauge, Hexagon, Layers, ListChecks, MoreHorizontal, PiggyBank, Settings, TriangleAlert, Users, Workflow } from 'lucide-react';
 import { createPortal } from 'react-dom';
 import { useHub } from '../store/HubContext';
 import type { ViewType } from '../types';
@@ -17,6 +17,7 @@ const ICONS: Record<string, React.ElementType> = {
   raid: TriangleAlert,
   time: Clock3,
   expenses: PiggyBank,
+  files: FolderOpen,
   resources: Users,
   readiness: Gauge,
   status: FileBarChart2,
