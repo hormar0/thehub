@@ -15,6 +15,10 @@
   --line: rgba(148, 163, 184, 0.32);
   --glass-blur: 24px;
   --unsplash-image: none;
+  --sidebar-logo-ring: linear-gradient(135deg, #fce0d6 0%, #df9386 38%, #b8656e 72%, #f2c1b6 100%);
+  --sidebar-logo-core: #08162e;
+  --sidebar-logo-mark: #f4c2b6;
+  --app-icon-bg: linear-gradient(145deg, #60a5fa 0%, #2563eb 46%, #1e40af 100%);
 }
 
 html[data-theme='dark'] {
@@ -207,6 +211,11 @@ html[data-theme='dark'] .text-blue-800 { color: #93c5fd !important; }
 
 .sidebar-dock { isolation: isolate; }
 .sidebar-logo { box-shadow: 0 7px 18px -8px rgba(184, 101, 110, 0.72), inset 0 1px 1px rgba(255, 255, 255, 0.72); }
+.sidebar-logo-ring { background: var(--sidebar-logo-ring) !important; }
+.sidebar-logo-core { background: var(--sidebar-logo-core) !important; }
+.sidebar-logo-mark { stroke: var(--sidebar-logo-mark) !important; }
+.app-icon-badge { background: var(--app-icon-bg) !important; }
+.app-photo-fallback { background: linear-gradient(135deg, #64748b 0%, #334155 52%, #0f172a 100%) !important; }
 .sidebar-nav-button { color: var(--ink-body); }
 .sidebar-nav-button .lucide { flex-shrink: 0; stroke-width: 1.8; }
 .sidebar-active {

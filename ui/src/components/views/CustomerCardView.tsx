@@ -1,13 +1,15 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Archive, ArrowLeft, Building2, Clock3, Image as ImageIcon, Link2, Mail, Pencil, Phone, Plus, RefreshCw, RotateCcw, Star, Trash2, Unlink, Upload, UserPlus, Users } from 'lucide-react';
+import { Archive, Building2, Clock3, FileText, Image as ImageIcon, Link2, Mail, Pencil, Phone, Plus, RefreshCw, RotateCcw, Star, Trash2, Unlink, Upload, UserPlus, Users } from 'lucide-react';
 import { api, ApiError } from '../../lib/api';
 import { useHub } from '../../store/HubContext';
-import { cn } from '../../utils';
+import { cn, formatStatus } from '../../utils';
 import { Card, EmptyState, ErrorState, LoadingState, inputCls } from '../ui';
 import { ConfirmDialog, FormField, Modal, useToast } from '../Dialog';
 import RowActionMenu, { ActionMenu } from '../RowActionMenu';
 import UserSelect from '../UserSelect';
 import IndustrySelect from '../IndustrySelect';
+import LinkedWorkModal, { type LinkedWorkKind } from '../LinkedWorkModal';
+import { publishBreadcrumb } from '../BreadcrumbBar';
 
 const buttonCls = 'rounded-lg bg-navy px-3 py-1.5 text-xs font-semibold text-white disabled:opacity-40';
 const secondaryCls = 'rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-semibold text-slate-600 disabled:opacity-40';
@@ -26,7 +28,7 @@ function LogoTile({ src, name }: { src: string; name: string }) {
   const [failed, setFailed] = useState(false);
   useEffect(() => setFailed(false), [src]);
   return (
-    <div className="flex h-16 w-16 shrink-0 items-center justify-center rounded-2xl border border-slate-200/80 bg-white/95 p-2 shadow-sm sm:h-20 sm:w-20">
+    <div className="flex h-20 w-20 shrink-0 items-center justify-center rounded-2xl border border-slate-200/80 bg-white/95 p-2 shadow-sm sm:h-24 sm:w-24">
       {src && !failed ? <img src={src} alt={`${name} logo`} className="h-full w-full object-contain" onError={() => setFailed(true)} /> : <span className="text-xl font-extrabold text-[#1e293b] sm:text-2xl">{initials(name)}</span>}
     </div>
   );
@@ -47,7 +49,8 @@ export default function CustomerCardView({ customerId, onBack, initialAddPerson 
   const canManageCustomers = Boolean(me?.role === 'admin' || me?.user_type === 'admin' || me?.permissions?.can_manage_customers);
   const isAdmin = Boolean(me?.role === 'admin' || me?.user_type === 'admin');
   const [customer, setCustomer] = useState<any | null>(null);
-  const [tab, setTab] = useState<'contacts' | 'profile' | 'links'>('contacts');
+  const [tab, setTab] = useState<'contacts' | 'profile' | 'links' | 'notes'>('contacts');
+  const [linkedWork, setLinkedWork] = useState<{ kind: LinkedWorkKind; mode: 'create' | 'link' } | null>(null);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   const [profileEdit, setProfileEdit] = useState<any | null>(null);
@@ -79,6 +82,19 @@ export default function CustomerCardView({ customerId, onBack, initialAddPerson 
   }, [customerId]);
 
   useEffect(() => { setCustomer(null); setTab('contacts'); load(); }, [load]);
+
+  useEffect(() => {
+    if (!customer) return;
+    publishBreadcrumb({
+      items: [
+        { label: 'Settings', view: 'settings', onClick: () => window.dispatchEvent(new CustomEvent('hub:open-settings', { detail: null })) },
+        { label: 'Customers', view: 'settings', onClick: () => window.dispatchEvent(new CustomEvent('hub:open-settings', { detail: 'customers' })) },
+        { label: customer.name },
+      ],
+      backLabel: 'Customers',
+      onBack,
+    });
+  }, [customer, onBack]);
 
   const openPerson = useCallback((contact?: any) => {
     if (!canManageCustomers) return;
@@ -205,18 +221,15 @@ export default function CustomerCardView({ customerId, onBack, initialAddPerson 
     } catch (reason) { setGrantError(errorText(reason)); } finally { setBusy(false); }
   };
 
-  if (!customer) return <div className="w-full min-w-0"><button type="button" onClick={onBack} className={secondaryCls + ' mb-3'}><ArrowLeft size={13} className="mr-1 inline" /> Customers</button>{error ? <ErrorState message={error} /> : <LoadingState label="Loading customer card…" />}</div>;
+  if (!customer) return <div className="w-full min-w-0">{error ? <ErrorState message={error} /> : <LoadingState label="Loading customer card…" />}</div>;
 
   const contacts = customer.contacts || [];
   const linkCounts = customer.link_counts || { contracts: 0, programs: 0, entities: 0, time_reports: 0 };
   const logoSource = customer.logo_data || customer.logo_url || '';
+  const linkedButtons = (kind: LinkedWorkKind) => canManageCustomers ? <div className="flex shrink-0 flex-wrap justify-end gap-1.5"><button type="button" onClick={() => setLinkedWork({ kind, mode: 'create' })} className="btn-glass-primary px-2.5 py-1 text-[10px] font-bold">+ Add</button><button type="button" onClick={() => setLinkedWork({ kind, mode: 'link' })} className="btn-glass px-2.5 py-1 text-[10px] font-bold"><Link2 size={11} className="mr-1 inline" />Link</button></div> : null;
 
   return (
     <div className="w-full min-w-0 space-y-4">
-      <div className="flex flex-wrap items-center gap-2">
-        <button type="button" onClick={onBack} className={secondaryCls}><ArrowLeft size={13} className="mr-1 inline" /> Customers</button>
-        <span className="text-[11px] text-slate-500">Settings › Customers › <span className="font-semibold text-navy">{customer.name}</span></span>
-      </div>
       {error && <ErrorState message={error} />}
       {me && !canManageCustomers && <div className="glass-panel rounded-xl px-3 py-2 text-[11px] leading-5 text-slate-600">{CUSTOMER_READ_ONLY_MESSAGE}</div>}
       <Card className="p-4 sm:p-5">
@@ -225,9 +238,9 @@ export default function CustomerCardView({ customerId, onBack, initialAddPerson 
           <div className="min-w-0 flex-1">
             <div className="flex flex-wrap items-center gap-2">
               <h1 className="min-w-0 break-words text-lg font-extrabold text-navy sm:text-xl">{customer.name}</h1>
-              <span className={cn('rounded-full px-2 py-0.5 text-[10px] font-bold', customer.status === 'active' ? 'bg-emerald-100 text-emerald-700' : 'bg-slate-100 text-slate-600')}>{customer.status}</span>
+              <span className={cn('rounded-full px-2 py-0.5 text-[10px] font-bold', customer.status === 'active' ? 'bg-emerald-100 text-emerald-700' : 'bg-slate-100 text-slate-600')}>{formatStatus(customer.status)}</span>
             </div>
-            <p className="mt-1 break-words text-[11px] text-slate-500">{customer.id}{customer.country ? ` · ${customer.country}` : ''}{customer.industry ? ` · ${customer.industry}` : ''}</p>
+            <p className="mt-1 break-words text-[11px] text-slate-500">{[customer.country, customer.industry].filter(Boolean).join(' · ') || 'Company profile'}</p>
             {customer.website && <a href={customer.website} target="_blank" rel="noreferrer" className="mt-1 block break-all text-xs font-semibold text-blue-600 hover:underline">{customer.website}</a>}
             {customer.logo_source && <span className="mt-2 inline-flex rounded-full bg-slate-100 px-2 py-0.5 text-[10px] font-semibold text-slate-600">Logo: {sourceLabels[customer.logo_source] || customer.logo_source}</span>}
           </div>
@@ -239,7 +252,7 @@ export default function CustomerCardView({ customerId, onBack, initialAddPerson 
           ]} />}
         </div>
         <div className="mt-4 flex gap-1 overflow-x-auto border-b border-slate-200" role="tablist" aria-label="Customer card sections">
-          {([['contacts', `Contacts / People (${contacts.length})`], ['profile', 'Company Profile'], ['links', `Linked Work (${Object.values(linkCounts).reduce((sum: number, value) => sum + Number(value), 0)})`]] as const).map(([id, label]) => <button key={id} type="button" role="tab" aria-selected={tab === id} onClick={() => setTab(id)} className={cn('shrink-0 rounded-t-lg px-3 py-2 text-xs font-bold', tab === id ? 'bg-blue-500/10 text-blue-700' : 'text-slate-500')}>{label}</button>)}
+          {([['contacts', `Contacts (${contacts.length})`], ['profile', 'Company Profile'], ['links', `Linked Work (${Object.values(linkCounts).reduce((sum: number, value) => sum + Number(value), 0)})`], ['notes', 'Notes']] as const).map(([id, label]) => <button key={id} type="button" role="tab" aria-selected={tab === id} onClick={() => setTab(id)} className={cn('shrink-0 rounded-t-lg px-3 py-2 text-xs font-bold', tab === id ? 'bg-blue-500/10 text-blue-700' : 'text-slate-500')}>{label}</button>)}
         </div>
       </Card>
 
@@ -261,7 +274,7 @@ export default function CustomerCardView({ customerId, onBack, initialAddPerson 
           </div>
           <div className="mt-3 flex flex-wrap gap-1.5">
             {contact.is_primary && <span className="rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-bold text-amber-800">Primary</span>}
-            {contact.is_hub_user ? <span className="rounded-full bg-blue-100 px-2 py-0.5 text-[10px] font-bold text-blue-700">Hub User · {contact.hub_user_type}{!contact.hub_user_active ? ' · inactive' : ''}</span> : <span className="rounded-full bg-slate-100 px-2 py-0.5 text-[10px] font-bold text-slate-600">External Contact</span>}
+            {contact.is_hub_user ? <span className="rounded-full bg-blue-100 px-2 py-0.5 text-[10px] font-bold text-blue-700">Hub User · {contact.hub_user_type}{!contact.hub_user_active ? ` · ${formatStatus('inactive')}` : ''}</span> : <span className="rounded-full bg-slate-100 px-2 py-0.5 text-[10px] font-bold text-slate-600">External Contact</span>}
           </div>
           <div className="mt-3 space-y-1 text-xs">
             {contact.email && <a href={`mailto:${contact.email}`} className="flex items-center gap-2 break-all text-blue-600 hover:underline"><Mail size={13} className="shrink-0" />{contact.email}</a>}
@@ -273,17 +286,20 @@ export default function CustomerCardView({ customerId, onBack, initialAddPerson 
 
       {tab === 'profile' && <Card className="p-4 sm:p-5">
         <div className="mb-4 flex items-center gap-2"><Building2 size={16} /><h2 className="text-sm font-bold text-navy">Company Profile</h2><span className="flex-1" />{canManageCustomers && <button type="button" className={secondaryCls} onClick={() => setProfileEdit({ ...customer })}>Edit Profile</button>}</div>
-        <dl className="grid grid-cols-1 gap-3 sm:grid-cols-2">{[['Legal name', customer.legal_name], ['Code', customer.code], ['Country', customer.country], ['Country code', customer.country_code], ['City', customer.city], ['Organization number', customer.org_number], ['LEI', customer.lei], ['Industry', customer.industry], ['Website', customer.website], ['Primary contact (legacy)', customer.primary_contact_name]].map(([label, value]) => <div key={String(label)} className="min-w-0 rounded-xl bg-slate-50 p-3"><dt className="text-[10px] font-bold uppercase tracking-wide text-slate-400">{label}</dt><dd className="mt-1 break-words text-xs font-semibold text-navy">{String(value || '—')}</dd></div>)}</dl>
+        <dl className="grid grid-cols-1 gap-3 sm:grid-cols-2">{[['Legal name', customer.legal_name], ['Country', customer.country], ['Country code', customer.country_code], ['City', customer.city], ['Organization number', customer.org_number], ['LEI', customer.lei], ['Industry', customer.industry], ['Website', customer.website], ['Primary contact (legacy)', customer.primary_contact_name]].map(([label, value]) => <div key={String(label)} className="min-w-0 rounded-xl bg-slate-50 p-3"><dt className="text-[10px] font-bold uppercase tracking-wide text-slate-400">{label}</dt><dd className="mt-1 break-words text-xs font-semibold text-navy">{String(value || '—')}</dd></div>)}</dl>
         {customer.summary && <div className="mt-4 rounded-xl bg-slate-50 p-3"><h3 className="text-[10px] font-bold uppercase tracking-wide text-slate-400">Summary</h3><p className="mt-1 whitespace-pre-wrap break-words text-xs leading-5 text-slate-600">{customer.summary}</p></div>}
-        {customer.notes && <div className="mt-3 rounded-xl bg-slate-50 p-3"><h3 className="text-[10px] font-bold uppercase tracking-wide text-slate-400">Notes</h3><p className="mt-1 whitespace-pre-wrap break-words text-xs leading-5 text-slate-600">{customer.notes}</p></div>}
       </Card>}
 
+      {tab === 'notes' && <Card className="p-4 sm:p-5"><div className="mb-3 flex items-center gap-2"><FileText size={16} /><h2 className="text-sm font-bold text-navy">Notes</h2><span className="flex-1" />{canManageCustomers && <button type="button" className={secondaryCls} onClick={() => setProfileEdit({ ...customer })}>Edit Notes</button>}</div>{customer.notes ? <p className="whitespace-pre-wrap break-words text-xs leading-6 text-slate-600">{customer.notes}</p> : <EmptyState>No notes yet. Use Edit Notes to add context for this customer.</EmptyState>}</Card>}
+
       {tab === 'links' && <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
-        <Card className="p-4"><h2 className="mb-3 flex items-center gap-2 text-sm font-bold text-navy"><Link2 size={15} /> Contracts ({linkCounts.contracts})</h2>{(customer.contracts || []).length ? <div className="space-y-2">{customer.contracts.map((row: any) => <div key={row.id} className="rounded-xl bg-slate-50 p-3 text-xs"><div className="font-bold text-navy">{row.name}</div><div className="mt-1 text-slate-500">{row.id} · {row.status}{row.total_budget ? ` · ${Number(row.total_budget).toLocaleString()} ${row.currency || ''}` : ''}</div></div>)}</div> : <EmptyState>No linked contracts.</EmptyState>}</Card>
-        <Card className="p-4"><h2 className="mb-3 flex items-center gap-2 text-sm font-bold text-navy"><Link2 size={15} /> Programs ({linkCounts.programs})</h2>{(customer.programs || []).length ? <div className="space-y-2">{customer.programs.map((row: any) => <div key={row.id} className="rounded-xl bg-slate-50 p-3 text-xs"><div className="font-bold text-navy">{row.name}</div><div className="mt-1 text-slate-500">{row.id}{row.code ? ` · ${row.code}` : ''} · {row.status}</div></div>)}</div> : <EmptyState>No linked programs.</EmptyState>}</Card>
-        <Card className="p-4"><h2 className="mb-3 flex items-center gap-2 text-sm font-bold text-navy"><Building2 size={15} /> Entities ({linkCounts.entities})</h2>{(customer.entities || []).length ? <div className="space-y-2">{customer.entities.map((row: any) => <div key={row.id} className="rounded-xl bg-slate-50 p-3 text-xs"><div className="font-bold text-navy">{row.name}</div><div className="mt-1 text-slate-500">{row.id}{row.code ? ` · ${row.code}` : ''} · {row.status}</div></div>)}</div> : <EmptyState>No linked entities.</EmptyState>}</Card>
-        <Card className="p-4"><h2 className="mb-3 flex items-center gap-2 text-sm font-bold text-navy"><Clock3 size={15} /> Time Reporting ({linkCounts.time_reports})</h2>{(customer.time_reports || []).length ? <div className="space-y-2">{customer.time_reports.map((row: any) => <div key={row.id} className="rounded-xl bg-slate-50 p-3 text-xs"><div className="font-bold text-navy">{row.id} · {row.period || row.period_start}</div><div className="mt-1 break-words text-slate-500">{row.status} · {row.owner} · Contract {row.contract_id || '—'} · Program {row.program_id || '—'}</div></div>)}</div> : <EmptyState>No linked time reports.</EmptyState>}</Card>
+        <Card className="min-w-0 p-4"><div className="mb-3 flex flex-wrap items-center gap-2"><h2 className="flex items-center gap-2 text-sm font-bold text-navy"><Link2 size={15} /> Contracts ({linkCounts.contracts})</h2><span className="flex-1" />{linkedButtons('contract')}</div>{(customer.contracts || []).length ? <div className="space-y-2">{customer.contracts.map((row: any) => <div key={row.id} className="rounded-xl bg-slate-50 p-3 text-xs"><div className="font-bold text-navy">{row.name}</div><div className="mt-1 text-slate-500">{formatStatus(row.status)}{row.supplier_contract_id ? ` · Supplier ref ${row.supplier_contract_id}` : ''}{row.total_budget ? ` · ${Number(row.total_budget).toLocaleString()} ${row.currency || ''}` : ''}</div></div>)}</div> : <EmptyState>No linked contracts. Add a new contract or link an unlinked one.</EmptyState>}</Card>
+        <Card className="min-w-0 p-4"><div className="mb-3 flex flex-wrap items-center gap-2"><h2 className="flex items-center gap-2 text-sm font-bold text-navy"><Link2 size={15} /> Programs ({linkCounts.programs})</h2><span className="flex-1" />{linkedButtons('program')}</div>{(customer.programs || []).length ? <div className="space-y-2">{customer.programs.map((row: any) => <div key={row.id} className="rounded-xl bg-slate-50 p-3 text-xs"><div className="font-bold text-navy">{row.name}</div><div className="mt-1 text-slate-500">{[row.code, formatStatus(row.status)].filter(Boolean).join(' · ')}</div></div>)}</div> : <EmptyState>No linked programs. Add a new program or link an unlinked one.</EmptyState>}</Card>
+        <Card className="min-w-0 p-4"><div className="mb-3 flex flex-wrap items-center gap-2"><h2 className="flex items-center gap-2 text-sm font-bold text-navy"><Building2 size={15} /> Entities ({linkCounts.entities})</h2><span className="flex-1" />{linkedButtons('entity')}</div>{(customer.entities || []).length ? <div className="space-y-2">{customer.entities.map((row: any) => <div key={row.id} className="rounded-xl bg-slate-50 p-3 text-xs"><div className="font-bold text-navy">{row.name}</div><div className="mt-1 text-slate-500">{[row.code, formatStatus(row.status)].filter(Boolean).join(' · ')}</div></div>)}</div> : <EmptyState>No linked entities. Add a new entity or link an unlinked one.</EmptyState>}</Card>
+        <Card className="min-w-0 p-4"><div className="mb-3 flex flex-wrap items-center gap-2"><h2 className="flex items-center gap-2 text-sm font-bold text-navy"><Clock3 size={15} /> Time Reporting ({linkCounts.time_reports})</h2><span className="flex-1" />{linkedButtons('time_report')}</div>{(customer.time_reports || []).length ? <div className="space-y-2">{customer.time_reports.map((row: any) => <div key={row.id} className="rounded-xl bg-slate-50 p-3 text-xs"><div className="font-bold text-navy">{row.period || row.period_start} · {row.owner}</div><div className="mt-1 break-words text-slate-500">{formatStatus(row.status)} · {row.id}</div></div>)}</div> : <EmptyState>No linked time reports. Add a period or link an unlinked draft.</EmptyState>}</Card>
       </div>}
+
+      {linkedWork && canManageCustomers && <LinkedWorkModal customer={customer} kind={linkedWork.kind} initialMode={linkedWork.mode} onClose={() => setLinkedWork(null)} onSaved={load} />}
 
       {profileEdit && canManageCustomers && <Modal wide title="Edit Company Profile" onClose={() => setProfileEdit(null)} footer={<><button type="button" className={secondaryCls} onClick={() => setProfileEdit(null)}>Cancel</button><button type="button" className={buttonCls} disabled={busy || !profileEdit.name?.trim()} onClick={saveProfile}>Save Profile</button></>}>
         {profileError && <div className="mb-3"><ErrorState message={profileError} /></div>}

@@ -32,6 +32,10 @@ export interface WorkspacePlan {
 export interface Me {
   username: string;
   name: string;
+  first_name?: string;
+  last_name?: string;
+  employer_company?: string;
+  employer_entity_id?: string;
   role: string;
   user_type?: string;
   user_type_label?: string;

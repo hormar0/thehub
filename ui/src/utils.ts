@@ -2,6 +2,12 @@ export function cn(...parts: Array<string | false | null | undefined>): string {
   return parts.filter(Boolean).join(' ');
 }
 
+export function formatStatus(value: unknown): string {
+  const text = String(value ?? '').trim();
+  if (!text) return '—';
+  return text.replace(/[_-]+/g, ' ').replace(/\b\p{L}/gu, letter => letter.toUpperCase());
+}
+
 export function parseDurationHours(value: string): number | null {
   const input = value.trim().toLowerCase().replace(',', '.');
   if (!input) return 0;

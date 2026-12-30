@@ -7,7 +7,8 @@ import { Modal, FormField, useToast } from '../Dialog';
 import RowActionMenu from '../RowActionMenu';
 import UserSelect from '../UserSelect';
 import CopyChartButton from '../CopyChartButton';
-import { ArrowLeft, Plus, Pencil } from 'lucide-react';
+import { Plus, Pencil } from 'lucide-react';
+import { publishBreadcrumb } from '../BreadcrumbBar';
 
 const RAG_PILL: Record<string, string> = { green: 'bg-emerald-100 text-emerald-700', amber: 'bg-amber-100 text-amber-800', red: 'bg-rose-100 text-rose-700' };
 const SAP_ORDER = ['Discover', 'Prepare', 'Explore', 'Realize', 'Deploy', 'Run'];
@@ -27,6 +28,19 @@ export default function ProjectDashboardView({ projectId }: { projectId: string 
     api<any>('/projects/' + projectId + '/dashboard').then(result => { setD(result); setError(''); }).catch(reason => setError(String(reason)));
   }, [projectId]);
   useEffect(() => { setD(null); load(); }, [load]);
+  useEffect(() => {
+    if (!d?.project) return;
+    publishBreadcrumb({
+      items: [
+        { label: 'Program Overview', view: 'home' },
+        { label: 'Projects', view: 'projects' },
+        ...(d.program?.name ? [{ label: d.program.name, view: 'roadmap' as const }] : []),
+        { label: d.project.name },
+      ],
+      backLabel: 'Back',
+      onBack: () => dispatch({ type: 'backFromProject' }),
+    });
+  }, [d, dispatch]);
   if (!projectId) return <EmptyState>No project selected.</EmptyState>;
   if (!d) return error ? <ErrorState message={error} /> : <LoadingState label="Loading project…" />;
   const p = d.project, k = d.kpis;
@@ -52,10 +66,7 @@ export default function ProjectDashboardView({ projectId }: { projectId: string 
     <div className="min-w-0 space-y-4">
       {error && <ErrorState message={error} />}
       <Card className="p-4">
-        <div className="flex flex-wrap items-center gap-2">
-          <button type="button" onClick={() => dispatch({ type: 'backFromProject' })} className="btn-glass flex items-center gap-1 px-3 py-1.5 text-xs font-bold"><ArrowLeft size={13} /> Back</button>
-          <div className="text-[11px] text-slate-500">Program Overview › {d.program?.name || '—'} › <b className="text-navy">{p.name}</b></div>
-          <span className="flex-1" />
+        <div className="flex flex-wrap items-center justify-end gap-2">
           <RowActionMenu actions={[
             { label: 'Edit Project & Charter', icon: Pencil, onClick: () => { setEdit({ name: p.name, pm: p.pm, sap_phase: p.sap_phase, status: p.status, start_date: p.start_date, end_date: p.end_date, department: p.department || '', region: p.region || '' }); setEditOpen(true); } },
             { label: '+ New Deliverable', icon: Plus, onClick: () => setDelOpen(true) },

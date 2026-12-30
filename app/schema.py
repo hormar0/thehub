@@ -168,6 +168,7 @@ CREATE TABLE IF NOT EXISTS entities (
     lead_username TEXT NOT NULL DEFAULT '',
     status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active','archived')),
     notes TEXT NOT NULL DEFAULT '',
+    customer_id TEXT,
     created_at TEXT,
     updated_at TEXT
 );
@@ -669,6 +670,38 @@ MOKAFOR_ADMIN_MIGRATION = "001_promote_mokafor_to_admin"
 ADMIN_SIDEBAR_MIGRATION = "002_align_admin_sidebar_menu"
 INDUSTRIES_SEED_MIGRATION = "003_seed_industries"
 INDUSTRIES_MENU_MIGRATION = "004_register_industries_settings"
+BATCH1_MIGRATION = "005_identity_and_working_time"
+
+SWEDISH_HOLIDAYS = [
+    ("2026-01-01", "New Year's Day", 0),
+    ("2026-01-06", "Epiphany", 0),
+    ("2026-04-03", "Good Friday", 0),
+    ("2026-04-06", "Easter Monday", 0),
+    ("2026-05-01", "Labour Day", 0),
+    ("2026-05-14", "Ascension Day", 0),
+    ("2026-06-06", "National Day of Sweden", 0),
+    ("2026-06-19", "Midsummer Eve", 1),
+    ("2026-06-20", "Midsummer Day", 0),
+    ("2026-10-31", "All Saints' Day", 0),
+    ("2026-12-24", "Christmas Eve", 1),
+    ("2026-12-25", "Christmas Day", 0),
+    ("2026-12-26", "Boxing Day", 0),
+    ("2026-12-31", "New Year's Eve", 1),
+    ("2027-01-01", "New Year's Day", 0),
+    ("2027-01-06", "Epiphany", 0),
+    ("2027-03-26", "Good Friday", 0),
+    ("2027-03-29", "Easter Monday", 0),
+    ("2027-05-01", "Labour Day", 0),
+    ("2027-05-06", "Ascension Day", 0),
+    ("2027-06-06", "National Day of Sweden", 0),
+    ("2027-06-25", "Midsummer Eve", 1),
+    ("2027-06-26", "Midsummer Day", 0),
+    ("2027-11-06", "All Saints' Day", 0),
+    ("2027-12-24", "Christmas Eve", 1),
+    ("2027-12-25", "Christmas Day", 0),
+    ("2027-12-26", "Boxing Day", 0),
+    ("2027-12-31", "New Year's Eve", 1),
+]
 
 INDUSTRIES_SEED = [
     "Life Sciences & Pharmaceuticals",
@@ -881,6 +914,74 @@ def migrate_industries(db: sqlite3.Connection):
     db.execute("UPDATE role_menu_configs SET settings_submenus_json=?, updated_at=CURRENT_TIMESTAMP WHERE user_type='admin'", (json.dumps(stored),))
     db.execute("INSERT OR IGNORE INTO schema_migrations (name) VALUES (?)", (INDUSTRIES_MENU_MIGRATION,))
     return True
+
+
+def migrate_batch1(db: sqlite3.Connection):
+    db.execute("""CREATE TABLE IF NOT EXISTS schema_migrations (
+        name TEXT PRIMARY KEY,
+        applied_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+    )""")
+    user_columns = {row[1] for row in db.execute("PRAGMA table_info(users)")}
+    for name, ddl in (
+        ("first_name", "ALTER TABLE users ADD COLUMN first_name TEXT NOT NULL DEFAULT ''"),
+        ("last_name", "ALTER TABLE users ADD COLUMN last_name TEXT NOT NULL DEFAULT ''"),
+        ("employer_company", "ALTER TABLE users ADD COLUMN employer_company TEXT NOT NULL DEFAULT ''"),
+        ("employer_entity_id", "ALTER TABLE users ADD COLUMN employer_entity_id TEXT"),
+    ):
+        if name not in user_columns:
+            db.execute(ddl)
+    entity_columns = {row[1] for row in db.execute("PRAGMA table_info(entities)")}
+    if "customer_id" not in entity_columns:
+        db.execute("ALTER TABLE entities ADD COLUMN customer_id TEXT")
+    contract_columns = {row[1] for row in db.execute("PRAGMA table_info(contracts)")}
+    for name, ddl in (
+        ("contract_country", "ALTER TABLE contracts ADD COLUMN contract_country TEXT NOT NULL DEFAULT ''"),
+        ("monthly_hours_json", "ALTER TABLE contracts ADD COLUMN monthly_hours_json TEXT NOT NULL DEFAULT '{}'"),
+    ):
+        if name not in contract_columns:
+            db.execute(ddl)
+    db.execute("""CREATE TABLE IF NOT EXISTS holiday_calendars (
+        id TEXT PRIMARY KEY,
+        country_code TEXT NOT NULL UNIQUE COLLATE NOCASE,
+        name TEXT NOT NULL,
+        active INTEGER NOT NULL DEFAULT 1,
+        created_at TEXT,
+        updated_at TEXT
+    )""")
+    db.execute("""CREATE TABLE IF NOT EXISTS public_holidays (
+        id TEXT PRIMARY KEY,
+        country_code TEXT NOT NULL COLLATE NOCASE,
+        holiday_date TEXT NOT NULL,
+        name TEXT NOT NULL,
+        day_type TEXT NOT NULL DEFAULT 'full' CHECK (day_type IN ('full','half')),
+        is_de_facto INTEGER NOT NULL DEFAULT 0,
+        active INTEGER NOT NULL DEFAULT 1,
+        created_at TEXT,
+        updated_at TEXT,
+        UNIQUE (country_code, holiday_date, name)
+    )""")
+    db.execute("CREATE INDEX IF NOT EXISTS idx_public_holidays_country_date ON public_holidays(country_code, holiday_date, active)")
+    applied = bool(db.execute("SELECT 1 FROM schema_migrations WHERE name=?", (BATCH1_MIGRATION,)).fetchone())
+    if not applied:
+        for row in db.execute("SELECT username, name, first_name, last_name FROM users").fetchall():
+            if str(row["first_name"] or "").strip() or str(row["last_name"] or "").strip():
+                continue
+            parts = str(row["name"] or "").strip().split()
+            if not parts:
+                continue
+            first_name = parts[0]
+            last_name = " ".join(parts[1:])
+            db.execute("UPDATE users SET first_name=?, last_name=? WHERE username=?", (first_name, last_name, row["username"]))
+        db.execute("INSERT OR IGNORE INTO holiday_calendars (id, country_code, name, active, created_at, updated_at) VALUES ('HC-SE','SE','Sweden',1,datetime('now'),datetime('now'))")
+        db.executemany("""INSERT OR IGNORE INTO public_holidays
+            (id, country_code, holiday_date, name, day_type, is_de_facto, active, created_at, updated_at)
+            VALUES (?,?,?,?,'full',?,1,datetime('now'),datetime('now'))""",
+            [("HOL-SE-" + holiday_date, "SE", holiday_date, name, de_facto) for holiday_date, name, de_facto in SWEDISH_HOLIDAYS])
+        db.execute("INSERT OR IGNORE INTO schema_migrations (name) VALUES (?)", (BATCH1_MIGRATION,))
+    db.execute("""UPDATE contracts SET contract_country=UPPER(COALESCE(NULLIF((SELECT c.country_code FROM customers c WHERE c.id=contracts.customer_id), ''),
+        CASE WHEN lower(COALESCE((SELECT c.country FROM customers c WHERE c.id=contracts.customer_id), '')) IN ('sweden','sverige','sverige ') THEN 'SE' ELSE '' END))
+        WHERE contract_country=''""")
+    return not applied
 
 
 STARTER_ENTITY_SEEDS = [

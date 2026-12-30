@@ -133,6 +133,14 @@ try:
     unsafe_svg = b'<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>'
     unsafe_event_svg = b'<svg xmlns="http://www.w3.org/2000/svg" onload="alert(1)"></svg>'
     chk("logo downloader rejects unsafe SVG scripts and handlers", fake_logo_download(unsafe_svg, "image/svg+xml") == ("", "") and fake_logo_download(unsafe_event_svg, "image/svg+xml") == ("", ""))
+    logo_urls = []
+    def fake_email_logo_download(url, source=""):
+        logo_urls.append(url)
+        return (png_data_uri, "favicon") if "domain=polypeptide.com" in url else ("", "")
+    with _logo_patch.object(_hub_server, "_wikidata_logo_filename", return_value=""), _logo_patch.object(_hub_server, "_fetch_public_logo_bytes", side_effect=RuntimeError("offline")), _logo_patch.object(_hub_server, "_validate_public_logo_url", return_value=None), _logo_patch.object(_hub_server, "download_safe_logo_data_uri", side_effect=fake_email_logo_download):
+        email_logo = _hub_server._fetch_company_logo("Polypeptide", "", None, None, "info@polypeptide.com")
+    chk("Polypeptide email domain derives and caches a safe favicon fallback", email_logo == (png_data_uri, "favicon") and any("domain=polypeptide.com" in url for url in logo_urls))
+    chk("email logo fallback rejects private and malformed domains", all(_hub_server._logo_site_from_email(value) == "" for value in ("info@127.0.0.1", "info@localhost", "info@polypeptide..com", "info@169.254.169.254")))
     s, r = call("/login", {"username": "mokafor", "password": "hub123"}); tok = r.get("token", "")
     _s, _ar = call("/login", {"username": "areinhart", "password": "hub123"}); atok = _ar.get("token", "")
     chk("login 200 + token", s == 200 and bool(tok))
@@ -980,7 +988,7 @@ try:
     chk("all agents have boundary+preconditions", all(a.get("boundary_not_do") and a.get("preconditions") for a in ag))
     store_items = st2["modules"] + st2["agents"]
     chk("store has 20 modules and 38 agents with unique metadata", len(st2["modules"]) == 20 and len(st2["agents"]) == 38 and len({item["icon_key"] for item in store_items}) == 58 and len({(item["kind"], item["id"]) for item in store_items}) == 58)
-    chk("store covers descriptions and gradients are unique and verified-format", len({item["cover_image_url"] for item in store_items}) == 58 and len({item["description"] for item in store_items}) == 58 and len({(item["accent_from"], item["accent_to"]) for item in store_items}) == 58 and all(item["cover_image_url"].startswith("https://images.unsplash.com/photo-") and "source.unsplash.com" not in item["cover_image_url"] for item in store_items))
+    chk("store covers are cohesive local office photos with one icon gradient", len({item["cover_image_url"] for item in store_items}) == 6 and len({item["description"] for item in store_items}) == 58 and {(item["accent_from"], item["accent_to"]) for item in store_items} == {("#60A5FA", "#1E40AF")} and all(item["cover_image_url"].startswith("/images/app-store/office-") and item["cover_image_url"].endswith(".jpg") and len(item.get("screenshots", [])) == 3 and all(slide["image_url"].startswith("/images/app-store/office-") for slide in item["screenshots"]) for item in store_items) and all(os.path.isfile(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "ui", "public", item["cover_image_url"].lstrip("/"))) for item in store_items))
     chk("store detail metadata includes three complete preview slides", all(item.get("long_description") and item.get("publisher") and item.get("usage_label") and item.get("app_size_label") and len(item.get("screenshots", [])) == 3 and all(set(("title", "image_url", "caption")) <= set(slide) for slide in item["screenshots"]) for item in store_items))
     expected_routes = {"status_reports": "status_reports", "roadmap": "roadmap", "time_reporting": "time", "timereport": "time", "gantt": "time", "resources": "resources", "allocation": "resources", "gates_readiness": "gates", "decisions": "ledger", "risks": "raid", "raid_decisions": "raid", "expenses": "expenses", "agents": "app_store", "kanban": "program", "hub_files": "files"}
     actual_routes = {module["id"]: module["route_view"] for module in st2["modules"]}
@@ -1236,34 +1244,70 @@ try:
     invite_db.close()
     chk('quick invite creates PBKDF2 user without returning credentials', s == 200 and invited.get('username') == 'quick_invite' and invited.get('reset_email_sent') is True and not {'password', 'token', 'reset_token'} & set(invited) and invite_row and invite_row[0].startswith('pbkdf2$') and invite_row[1] == 'consultant' and not server_module.verify_pw('', invite_row[0]) and not server_module.verify_pw('hub123', invite_row[0]))
     chk('quick invite blank password cannot sign in', call('/login', {'username': 'quick_invite', 'password': ''})[0] == 401)
-    direct_budget = server_module.calculate_contract_budget('2026-01-01', '2026-01-31', 1200, 40)
-    chk('contract budget helper uses inclusive period math', direct_budget['inclusive_days'] == 31 and abs(direct_budget['weeks'] - 31 / 7) < 1e-9 and abs(direct_budget['working_hours'] - (31 / 7 * 40)) < 1e-9 and direct_budget['calculated_budget'] == 212571.43)
+    direct_db = server_module.get_db()
+    direct_budget = server_module.calculate_contract_budget('2026-01-01', '2026-01-31', 1200, 40, direct_db, 'SE')
+    chk('contract budget helper uses SE weekday holiday monthly math', direct_budget['inclusive_days'] == 31 and direct_budget['working_hours'] == 160 and direct_budget['calculated_budget'] == 192000 and direct_budget['months'][0]['weekdays'] == 22 and direct_budget['months'][0]['holiday_count'] == 2 and direct_budget['months'][0]['workdays'] == 20)
     chk('contract calculate 401 unauthenticated', call('/contracts/calculate', {'start_date': '2026-01-01', 'end_date': '2026-01-31', 'default_hourly_rate': 1200, 'weekly_hours': 40})[0] == 401)
     chk('contract calculate 403 without permission', call('/contracts/calculate', {'start_date': '2026-01-01', 'end_date': '2026-01-31', 'default_hourly_rate': 1200, 'weekly_hours': 40}, tok=consultant_tok)[0] == 403)
-    s, calculated = call('/contracts/calculate', {'start_date': '2026-01-01', 'end_date': '2026-01-31', 'default_hourly_rate': 1200, 'weekly_hours': 40}, tok=atok)
-    chk('contract calculate API returns derived hours and budget', s == 200 and calculated.get('working_hours') == direct_budget['working_hours'] and calculated.get('calculated_budget') == 212571.43)
+    s, calculated = call('/contracts/calculate', {'start_date': '2026-01-01', 'end_date': '2026-01-31', 'default_hourly_rate': 1200, 'weekly_hours': 40, 'contract_country': 'SE'}, tok=atok)
+    chk('contract calculate API returns derived hours and budget', s == 200 and calculated.get('working_hours') == direct_budget['working_hours'] and calculated.get('calculated_budget') == 192000 and calculated.get('months')[0]['default_hours'] == 160)
     chk('contract calculate rejects inverted period', call('/contracts/calculate', {'start_date': '2026-02-01', 'end_date': '2026-01-01', 'default_hourly_rate': 1200, 'weekly_hours': 40}, tok=atok)[0] == 400)
     s, quick_customer = call('/customers', {'name': 'Budget Customer', 'country': 'Sweden', 'auto_enrich': False}, tok=atok)
     customer_id = quick_customer.get('id', '')
-    contract_body = {'name': 'Budget Contract', 'customer_id': customer_id, 'start_date': '2026-01-01', 'end_date': '2026-01-31', 'default_hourly_rate': 1200, 'weekly_hours': 40, 'budget_manual_override': False}
+    contract_body = {'name': 'Budget Contract', 'customer_id': customer_id, 'start_date': '2026-01-01', 'end_date': '2026-01-31', 'default_hourly_rate': 1200, 'weekly_hours': 40, 'contract_country': 'SE', 'budget_manual_override': False}
     s, created_budget_contract = call('/contracts', contract_body, tok=atok)
     contract_id = created_budget_contract.get('id', '')
     budget_db = _catalog_sqlite.connect(os.environ['HUB_DB_PATH'])
     budget_db.row_factory = _catalog_sqlite.Row
     stored_contract = budget_db.execute('SELECT client_name,total_budget,weekly_hours,budget_manual_override FROM contracts WHERE id=?', (contract_id,)).fetchone()
     chk('quick customer creation is offline-safe', s == 200 and customer_id and budget_db.execute('SELECT country FROM customers WHERE id=?', (customer_id,)).fetchone()[0] == 'Sweden')
-    chk('contract customer dropdown synchronizes client name and auto budget', s == 200 and stored_contract and stored_contract['client_name'] == 'Budget Customer' and stored_contract['total_budget'] == 212571.43 and stored_contract['weekly_hours'] == 40 and stored_contract['budget_manual_override'] == 0 and created_budget_contract.get('budget_calculation', {}).get('applied_budget') == 212571.43)
+    chk('contract customer dropdown synchronizes client name and auto budget', s == 200 and stored_contract and stored_contract['client_name'] == 'Budget Customer' and stored_contract['total_budget'] == 192000 and stored_contract['weekly_hours'] == 40 and stored_contract['budget_manual_override'] == 0 and created_budget_contract.get('budget_calculation', {}).get('applied_budget') == 192000)
     s, updated_budget_contract = call('/contracts', {**contract_body, 'id': contract_id, 'default_hourly_rate': 1450}, tok=atok)
-    expected_1450 = server_module.calculate_contract_budget('2026-01-01', '2026-01-31', 1450, 40)['calculated_budget']
+    expected_1450 = server_module.calculate_contract_budget('2026-01-01', '2026-01-31', 1450, 40, direct_db, 'SE')['calculated_budget']
     chk('automatic contract budget follows rate changes', s == 200 and updated_budget_contract.get('total_budget') == expected_1450 and updated_budget_contract.get('budget_manual_override') is False)
     s, manual_budget_contract = call('/contracts', {**contract_body, 'id': contract_id, 'default_hourly_rate': 1600, 'total_budget': 50000, 'budget_manual_override': True}, tok=atok)
     chk('manual contract cap overrides derived budget', s == 200 and manual_budget_contract.get('total_budget') == 50000 and manual_budget_contract.get('budget_manual_override') is True and manual_budget_contract.get('budget_calculation', {}).get('manual_override') is True)
     s, preserved_budget_contract = call('/contracts', {**contract_body, 'id': contract_id, 'default_hourly_rate': 1700, 'budget_manual_override': True}, tok=atok)
     chk('manual contract cap survives rate-only updates', s == 200 and preserved_budget_contract.get('total_budget') == 50000)
     s, reset_budget_contract = call('/contracts', {**contract_body, 'id': contract_id, 'default_hourly_rate': 1600, 'budget_manual_override': False}, tok=atok)
-    expected_1600 = server_module.calculate_contract_budget('2026-01-01', '2026-01-31', 1600, 40)['calculated_budget']
+    expected_1600 = server_module.calculate_contract_budget('2026-01-01', '2026-01-31', 1600, 40, direct_db, 'SE')['calculated_budget']
     chk('recalculate from period clears manual cap', s == 200 and reset_budget_contract.get('total_budget') == expected_1600 and reset_budget_contract.get('budget_manual_override') is False)
     budget_db.close()
+    holiday_counts = [tuple(row) for row in direct_db.execute("SELECT substr(holiday_date,1,4), COUNT(*), SUM(CASE WHEN CAST(strftime('%w',holiday_date) AS INTEGER) BETWEEN 1 AND 5 THEN 1 ELSE 0 END) FROM public_holidays WHERE country_code='SE' GROUP BY substr(holiday_date,1,4) ORDER BY 1")]
+    january_2027 = server_module.calculate_contract_budget('2027-01-01', '2027-01-31', 1550, 40, direct_db, 'SE')
+    chk('Sweden 2026 and 2027 seeds have exact entries and weekday deductions', holiday_counts == [('2026', 14, 10), ('2027', 14, 8)] and january_2027['months'][0]['workdays'] == 19 and january_2027['working_hours'] == 152)
+    exact_override = server_module.calculate_contract_budget('2026-01-01', '2026-01-31', 1550, 40, direct_db, 'SE', {'2026-01': 155.5})
+    chk('monthly override drives exact hours and budget without display rounding gap', exact_override['working_hours'] == 155.5 and exact_override['calculated_budget'] == 241025 and exact_override['months'][0]['override_hours'] == 155.5)
+    direct_db.execute("INSERT INTO public_holidays (id,country_code,holiday_date,name,day_type,is_de_facto,active) VALUES ('HOL-TEST-HALF','SE','2026-01-02','Half day test','half',0,1)")
+    half_day = server_module.calculate_contract_budget('2026-01-01', '2026-01-31', 1550, 40, direct_db, 'SE')
+    direct_db.rollback()
+    chk('half-day holidays deduct half a working day', half_day['months'][0]['holiday_days'] == 2.5 and half_day['months'][0]['workdays'] == 19.5 and half_day['working_hours'] == 156)
+    s, linked_customer = call('/customers', {'name': 'Batch1 Linked Customer', 'country': 'Sweden', 'country_code': 'SE', 'auto_enrich': False}, tok=atok)
+    linked_customer_id = linked_customer.get('id', '')
+    s1, linked_contract = call(f'/customers/{linked_customer_id}/linked-work', {'mode': 'create', 'kind': 'contract', 'name': 'Batch1 Monthly Contract', 'start_date': '2026-01-01', 'end_date': '2026-01-31', 'default_hourly_rate': 1550, 'weekly_hours': 40, 'currency': 'SEK'}, tok=atok)
+    s2, linked_program = call(f'/customers/{linked_customer_id}/linked-work', {'mode': 'create', 'kind': 'program', 'name': 'Batch1 Monthly Program', 'code': 'B1-PROGRAM'}, tok=atok)
+    s3, linked_period = call(f'/customers/{linked_customer_id}/linked-work', {'mode': 'create', 'kind': 'time_report', 'program_id': linked_program.get('id'), 'contract_id': linked_contract.get('id'), 'period_start': '2026-01-01', 'period_end': '2026-01-31', 'worker_name': 'areinhart'}, tok=atok)
+    allocated_row = direct_db.execute('SELECT allocated_hours FROM time_reports WHERE id=?', (linked_period.get('id'),)).fetchone()
+    chk('customer linked-work creates contract program and exact default period', s == 200 and s1 == 200 and s2 == 200 and s3 == 200 and allocated_row and allocated_row[0] == 160)
+    s4, unlinked_program = call('/programs/add', {'name': 'Batch1 Linkable Program'}, tok=atok)
+    s5, unlinked_contract = call('/contracts', {'name': 'Batch1 Linkable Contract', 'total_budget': 1000, 'budget_manual_override': True}, tok=atok)
+    s6, unlinked_entity = call('/entities', {'name': 'Batch1 Linkable Entity'}, tok=atok)
+    direct_db.execute("INSERT INTO time_reports (id,owner,project_id,period,period_start,period_end,status,worker_name,version,needs_link) VALUES ('TR-BATCH1-LINK','areinhart','','2026-02','2026-02-01','2026-02-28','draft','areinhart',1,1)")
+    direct_db.commit()
+    link_statuses = [
+        call(f'/customers/{linked_customer_id}/linked-work', {'mode': 'link', 'kind': 'program', 'id': unlinked_program.get('id')}, tok=atok)[0],
+        call(f'/customers/{linked_customer_id}/linked-work', {'mode': 'link', 'kind': 'contract', 'id': unlinked_contract.get('id')}, tok=atok)[0],
+        call(f'/customers/{linked_customer_id}/linked-work', {'mode': 'link', 'kind': 'entity', 'id': unlinked_entity.get('id')}, tok=atok)[0],
+        call(f'/customers/{linked_customer_id}/linked-work', {'mode': 'link', 'kind': 'time_report', 'id': 'TR-BATCH1-LINK', 'program_id': linked_program.get('id'), 'contract_id': linked_contract.get('id')}, tok=atok)[0],
+    ]
+    s7, linked_detail = call(f'/customers/{linked_customer_id}', tok=atok)
+    chk('customer linked-work links existing unlinked records and refreshes counts', s4 == 200 and s5 == 200 and s6 == 200 and link_statuses == [200, 200, 200, 200] and s7 == 200 and linked_detail.get('link_counts') == {'contracts': 2, 'programs': 2, 'entities': 1, 'time_reports': 2})
+    _s, entity_rows = call('/entities', tok=atok)
+    linked_entity = next(row for row in entity_rows if row.get('id') == unlinked_entity.get('id'))
+    call('/entities', {**linked_entity, 'status': 'archived'}, tok=atok)
+    preserved_entity_customer = direct_db.execute('SELECT customer_id FROM entities WHERE id=?', (unlinked_entity.get('id'),)).fetchone()[0]
+    chk('entity status updates preserve its customer link', preserved_entity_customer == linked_customer_id)
+    direct_db.close()
     guard_db = _catalog_sqlite.connect(':memory:')
     guard_db.row_factory = _catalog_sqlite.Row
     guard_db.execute('CREATE TABLE app_settings (key TEXT PRIMARY KEY, value TEXT NOT NULL DEFAULT \'\')')
@@ -1284,7 +1328,27 @@ try:
     account_db.close()
     chk('workspace plan GET returns seeded defaults and live usage', s == 200 and account_plan.get('name') == 'Self-Hosted · Pro' and account_plan.get('status') == 'active' and account_plan.get('billing_cycle') == 'Annual' and account_plan.get('seat_limit') == 25 and account_plan.get('seats_used') == live_seats and account_plan.get('modules_installed') == live_modules and account_plan.get('agents_installed') == live_agents and account_plan.get('notes') == 'Includes Milestone Hub & Implex AI Fabric')
     s, account_me = call('/me', tok=account_tok)
-    chk('GET me returns safe identity role label plan and version', s == 200 and account_me.get('username') == 'account_qa' and account_me.get('email') == 'account.qa@example.com' and account_me.get('user_type_label') == 'Executive / Viewer' and account_me.get('plan', {}).get('seats_used') == live_seats and account_me.get('version') == '34.9.0' and not {'password', 'password_hash'} & set(account_me) and 'pbkdf2$' not in json.dumps(account_me))
+    chk('GET me returns safe identity role label plan and version', s == 200 and account_me.get('username') == 'account_qa' and account_me.get('email') == 'account.qa@example.com' and account_me.get('user_type_label') == 'Executive / Viewer' and account_me.get('plan', {}).get('seats_used') == live_seats and account_me.get('version') == '34.10.0' and not {'password', 'password_hash'} & set(account_me) and 'pbkdf2$' not in json.dumps(account_me))
+    identity_db = server_module.get_db()
+    identity_db.execute("INSERT INTO users (username,name,password,role,user_type) VALUES ('legacy_split','Legacy Split','','user','consultant')")
+    identity_db.execute("DELETE FROM schema_migrations WHERE name=?", (server_module.BATCH1_MIGRATION,))
+    identity_db.commit()
+    server_module.migrate_batch1(identity_db)
+    backfilled = identity_db.execute("SELECT name,first_name,last_name FROM users WHERE username='legacy_split'").fetchone()
+    identity_db.execute("UPDATE users SET first_name='Edited',last_name='Name' WHERE username='legacy_split'")
+    identity_db.commit()
+    server_module.migrate_batch1(identity_db)
+    preserved = identity_db.execute("SELECT first_name,last_name FROM users WHERE username='legacy_split'").fetchone()
+    identity_db.execute("DELETE FROM users WHERE username='legacy_split'")
+    identity_db.commit()
+    chk('user split-name backfill is one-time and preserves later edits', tuple(backfilled) == ('Legacy Split', 'Legacy', 'Split') and tuple(preserved) == ('Edited', 'Name'))
+    s, split_created = call('/users/add', {'username': 'split_hopper', 'first_name': 'Grace', 'last_name': 'Hopper', 'password': 'pw123456', 'user_type': 'consultant', 'employer_company': 'Implex AB', 'employer_entity_id': 'ENT-CHINA-PLANT'}, tok=atok)
+    s_split_update, split_updated = call('/users/update', {'username': 'split_hopper', 'first_name': 'Grace', 'last_name': 'Brewer', 'employer_company': 'Analytical Engines AB', 'employer_entity_id': ''}, tok=atok)
+    s_users, user_rows = call('/users', tok=atok)
+    split_row = next((row for row in user_rows if row.get('username') == 'split_hopper'), {})
+    chk('user create update syncs full name and employer without password leakage', s == 200 and s_split_update == 200 and split_created.get('name') == 'Grace Hopper' and split_created.get('first_name') == 'Grace' and split_created.get('last_name') == 'Hopper' and split_created.get('employer_company') == 'Implex AB' and split_created.get('employer_entity_id') == 'ENT-CHINA-PLANT' and split_updated.get('user', {}).get('name') == 'Grace Brewer' and split_row.get('first_name') == 'Grace' and split_row.get('last_name') == 'Brewer' and split_row.get('employer_company') == 'Analytical Engines AB' and split_row.get('employer_entity_id') is None and s_users == 200 and not {'password', 'password_hash'} & set(split_created) and not {'password', 'password_hash'} & set(split_updated.get('user', {})) and all(not {'password', 'password_hash'} & set(row) for row in user_rows) and 'pbkdf2$' not in json.dumps([split_created, split_updated, user_rows]))
+    chk('user employer entity must exist', call('/users/add', {'username': 'bad_employer', 'first_name': 'Bad', 'last_name': 'Employer', 'password': 'pw123456', 'employer_entity_id': 'ENT-NOT-REAL'}, tok=atok)[0] == 400)
+    identity_db.close()
     expected_type_labels = {'admin': 'Administrator', 'program_manager': 'Program / Project Manager', 'consultant': 'Consultant / Delivery', 'client_stakeholder': 'Client / Stakeholder', 'viewer': 'Executive / Viewer'}
     chk('all five user type labels are explicit', _hub_server.USER_TYPE_LABELS == expected_type_labels)
     plan_update = {'name': 'Self-Hosted · Enterprise', 'status': 'enterprise', 'billing_cycle': 'Monthly', 'seat_limit': 42, 'renewal_date': '2027-12-31', 'notes': 'Account menu contract test'}

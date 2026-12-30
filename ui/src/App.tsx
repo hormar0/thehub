@@ -3,6 +3,7 @@ import { useHub } from './store/HubContext';
 import { api, getToken } from './lib/api';
 import { applyCachedPreferences, applyPreferences, watchSystemTheme, type Preferences } from './lib/preferences';
 import Sidebar from './components/Sidebar';
+import BreadcrumbBar from './components/BreadcrumbBar';
 import Login from './components/Login';
 import { ToastProvider } from './components/Dialog';
 import ModuleView from './components/ModuleView';
@@ -71,6 +72,7 @@ export default function App() {
           <div className="flex min-w-0 flex-1 flex-col">
             <main className="min-w-0 flex-1 overflow-y-auto overflow-x-hidden px-3 py-3 sm:px-5 sm:py-5 lg:px-7">
               <div className="mx-auto w-full max-w-[1600px]">
+                <BreadcrumbBar key={`${state.view}:${state.activeProjectId || ''}`} />
                 {state.view === 'time' && <TimeView />}
                 {state.view === 'resources' && <ResourcesView />}
                 {state.view === 'status_reports' && <StatusReportsView />}

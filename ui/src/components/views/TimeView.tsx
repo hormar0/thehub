@@ -7,6 +7,7 @@ import RowActionMenu from '../RowActionMenu';
 import PeriodOverview from './PeriodOverview';
 import UserSelect from '../UserSelect';
 import GanttOverview from './GanttOverview';
+import { publishBreadcrumb } from '../BreadcrumbBar';
 
 const errorText = (reason: unknown) => reason instanceof ApiError ? String(reason.data?.error || reason.message) : String(reason);
 const fmtHm = (hours: number) => { const minutes = Math.round((hours || 0) * 60); return `${Math.floor(minutes / 60)}h ${minutes % 60}m`; };
@@ -56,7 +57,7 @@ function NewPeriodModal({ onClose, onCreated, prefill }: { onClose: () => void; 
       <div className="grid grid-cols-2 gap-2"><FormField label="Month"><select value={month} onChange={event => setMonth(Number(event.target.value))} className={inputCls + ' py-1.5 text-xs'}>{Array.from({ length: 12 }, (_, index) => index + 1).map(monthNumber => <option key={monthNumber} value={monthNumber}>{new Date(2000, monthNumber - 1).toLocaleDateString('en-GB', { month: 'long' })}</option>)}</select></FormField><FormField label="Year"><select value={year} onChange={event => setYear(Number(event.target.value))} className={inputCls + ' py-1.5 text-xs'}>{Array.from({ length: 5 }, (_, index) => now.getFullYear() - 2 + index).map(option => <option key={option}>{option}</option>)}</select></FormField></div>
       <div className="mb-2 rounded-lg bg-slate-50 px-2 py-1 text-[11px] tabular text-slate-500">Period: {periodStart} → {periodEnd}</div>
       <FormField label="Worker"><UserSelect ariaLabel="Period worker" onlyTimeReporters value={worker} onChange={setWorker} className="mb-2" /></FormField>
-      <FormField label={`Allocated hours (default ${selectedContract?.default_period_hours ?? '—'})`}><input aria-label="Allocated hours" type="number" min="0" step="any" value={allocated} onChange={event => setAllocated(event.target.value)} className={inputCls + ' py-1.5 text-xs'} /></FormField>
+      <FormField label={`Allocated hours (blank = ${periodStart.slice(0, 7)} contract calendar)`}><input aria-label="Allocated hours" type="number" min="0" step="any" value={allocated} onChange={event => setAllocated(event.target.value)} className={inputCls + ' py-1.5 text-xs'} /><p className="mt-1 text-[10px] text-slate-500">Monthly overrides and {selectedContract?.contract_country || 'weekday'} holidays are applied automatically. Legacy fallback: {selectedContract?.default_period_hours ?? 0} hours.</p></FormField>
       {duplicate && <div className="mb-2 rounded-lg bg-amber-50 p-2 text-[11px] text-amber-800">A report already exists (v{duplicate.next_version - 1}). <button type="button" className="font-bold underline" onClick={() => submit(true)}>Create new version v{duplicate.next_version}</button></div>}
       {error && <ErrorState message={error} />}
     </Modal>
@@ -122,12 +123,20 @@ function ReportDetail({ reportId, onBack, initialTab, initialWeek }: { reportId:
   const [error, setError] = useState('');
   const load = useCallback(() => api<any>('/timereport/' + reportId + '/detail').then(setDetail).catch(reason => setError(errorText(reason))), [reportId]);
   useEffect(() => { load(); }, [load]);
+  useEffect(() => {
+    if (!detail?.report) return;
+    const report = detail.report;
+    publishBreadcrumb({
+      items: [{ label: 'Time Reporting', view: 'time', onClick: onBack }, { label: `${report.period || report.period_start?.slice(0, 7)} · ${report.id}` }],
+      backLabel: 'Time Reports',
+      onBack,
+    });
+  }, [detail, onBack]);
   if (!detail) return error ? <ErrorState message={error} /> : <LoadingState label="Loading report…" />;
-  if (detail.error) return <div><button type="button" onClick={onBack} className="mb-2 text-sm font-semibold text-blue-600">← Back to Time Reports</button><EmptyState>Report not found.</EmptyState></div>;
+  if (detail.error) return <EmptyState>Report not found.</EmptyState>;
   const report = detail.report;
   return (
     <div className="min-w-0">
-      <button type="button" onClick={onBack} className="mb-2 rounded text-sm font-semibold text-blue-600 hover:underline">← Back to Time Reports</button>
       <div className="mb-2 flex flex-wrap items-center gap-2 text-xs text-slate-500"><span>{report.period_start} → {report.period_end}</span><span className={cn('rounded-full px-2 py-0.5 text-[10px] font-bold', report.status === 'approved' ? 'bg-emerald-100 text-emerald-700' : report.status === 'submitted' ? 'bg-amber-100 text-amber-800' : 'bg-slate-100 text-slate-600')}>{report.status}</span><span>{report.id} · Version {report.version || 1} · {report.worker_name || report.owner}</span>{detail.program && <span className="rounded-full bg-navy/10 px-2 py-0.5 text-[10px] font-bold text-navy">{detail.program.name}</span>}{detail.contract && <span className="rounded-full bg-blue-100 px-2 py-0.5 text-[10px] font-bold text-blue-700">{detail.contract.name} ({detail.contract.supplier_contract_id || detail.contract.id})</span>}</div>
       <div className="mb-3 flex flex-wrap gap-1">{['Overview', 'Time Entries', 'History'].map(item => <button type="button" key={item} aria-pressed={tab === item} onClick={() => setTab(item)} className={cn('rounded-lg border px-3 py-1.5 text-xs font-semibold', tab === item ? 'border-slate-300 bg-white text-navy' : 'border-transparent text-slate-500 hover:text-slate-700')}>{item}</button>)}</div>
       {tab === 'Overview' && <PeriodOverview detail={detail} onChanged={load} />}
@@ -202,6 +211,7 @@ export default function TimeView() {
   const [view, setView] = useState<'gantt' | 'list'>('gantt');
   const [initial, setInitial] = useState<{ tab?: string; week?: string }>({});
   const [newPrefill, setNewPrefill] = useState<{ year: number; month: number; week?: string } | null>(null);
+  useEffect(() => { if (!reportId) publishBreadcrumb(null); }, [reportId]);
   if (reportId) return <ReportDetail reportId={reportId} initialTab={initial.tab} initialWeek={initial.week} onBack={() => { setReportId(null); setInitial({}); }} />;
   return (
     <div className="min-w-0">

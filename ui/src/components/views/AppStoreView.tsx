@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState, type MouseEvent as ReactMouseEvent } from 'react';
-import { ArrowLeft, Check, Info, Play, Search, Star } from 'lucide-react';
+import { Check, Info, Play, Search, Star } from 'lucide-react';
 import { api } from '../../lib/api';
 import { getAppIcon } from '../../lib/appIcons';
 import { downloadTextToHub } from '../../lib/fileExport';
@@ -9,6 +9,7 @@ import type { ViewType } from '../../types';
 import { EmptyState, ErrorState, LoadingState, inputCls } from '../ui';
 import { ConfirmDialog, Modal, useToast } from '../Dialog';
 import RowActionMenu, { ActionMenu, type RowAction } from '../RowActionMenu';
+import { publishBreadcrumb } from '../BreadcrumbBar';
 
 type Screenshot = { title: string; image_url: string; caption: string };
 type StoreItem = {
@@ -71,7 +72,7 @@ const cycleLabel = (cycle: StoreItem['billing_cycle']) => cycle === 'monthly' ? 
 
 function AppIconBadge({ item, size = 48, className }: { item: StoreItem; size?: number; className?: string }) {
   const Icon = getAppIcon(item.icon_key);
-  return <span className={cn('flex shrink-0 items-center justify-center rounded-[14px] text-white shadow-lg shadow-slate-950/15', className)} style={{ width: size, height: size, background: `linear-gradient(145deg, ${item.accent_from}, ${item.accent_to})` }}><Icon size={size * 0.52} strokeWidth={1.8} aria-hidden="true" /></span>;
+  return <span className={cn('app-icon-badge flex shrink-0 items-center justify-center rounded-[14px] text-white shadow-lg shadow-slate-950/15', className)} style={{ width: size, height: size }}><Icon size={size * 0.52} strokeWidth={1.8} aria-hidden="true" /></span>;
 }
 
 function Photo({ item, url, className, imageClassName }: { item: StoreItem; url: string; className?: string; imageClassName?: string }) {
@@ -79,8 +80,8 @@ function Photo({ item, url, className, imageClassName }: { item: StoreItem; url:
   const Icon = getAppIcon(item.icon_key);
   useEffect(() => setFailed(false), [url]);
   return (
-    <div className={cn('relative overflow-hidden', className)} style={{ background: `linear-gradient(135deg, ${item.accent_from}, ${item.accent_to})` }}>
-      {!failed && <img src={url} alt="" className={cn('h-full w-full object-cover', imageClassName)} onError={() => setFailed(true)} />}
+    <div className={cn('app-photo-fallback relative overflow-hidden', className)}>
+      {!failed && <><img src={url} alt="" className={cn('h-full w-full object-cover', imageClassName)} onError={() => setFailed(true)} /><div className="pointer-events-none absolute inset-0 bg-gradient-to-br from-slate-900/25 via-slate-800/10 to-[#0f1e3a]/45" /></>}
       {failed && <Icon className="absolute left-1/2 top-1/2 h-24 w-24 -translate-x-1/2 -translate-y-1/2 text-white/20" strokeWidth={1} aria-hidden="true" />}
     </div>
   );
@@ -185,10 +186,22 @@ export default function AppStoreView() {
     });
   }, [focusAgentConsole]);
 
-  const backToStore = () => {
+  const backToStore = useCallback(() => {
     if (window.history.state?.hubAppDetail) window.history.back();
     else closeDetail();
-  };
+  }, [closeDetail]);
+
+  useEffect(() => {
+    if (!selected) {
+      publishBreadcrumb(null);
+      return;
+    }
+    publishBreadcrumb({
+      items: [{ label: 'Hub App Store', view: 'app_store', onClick: backToStore }, { label: detail?.label || 'Loading app…' }],
+      backLabel: 'App Store',
+      onBack: backToStore,
+    });
+  }, [selected, detail, backToStore]);
 
   const openApp = (item: StoreItem, event?: ReactMouseEvent) => {
     event?.stopPropagation();
@@ -458,9 +471,7 @@ export default function AppStoreView() {
 
   const renderDetail = () => (
     <div className="min-w-0">
-      <div className="mb-5 flex flex-wrap items-center gap-3">
-        <button type="button" aria-label="Back to App Store" onClick={backToStore} className="flex items-center gap-2 rounded-full border border-slate-200/70 glass-panel px-3 py-2 text-xs font-bold text-navy backdrop-blur-md hover:border-blue-300"><ArrowLeft size={16} />App Store</button>
-        <span className="flex-1" />
+      <div className="mb-5 flex flex-wrap items-center justify-end gap-3">
         {selectedDetail && <span className={cn('rounded-full px-3 py-1 text-[10px] font-extrabold', selectedDetail.enabled && selectedDetail.owned ? 'bg-emerald-100 text-emerald-700' : 'glass-panel text-slate-600')}>{detailStatus}</span>}
         {isAdmin && selectedDetail && <ActionMenu label={`Actions for ${selectedDetail.label}`} actions={detailActions} />}
       </div>

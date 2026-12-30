@@ -31,10 +31,10 @@ type NavMetrics = { availableHeight: number; buttonHeight: number; gap: number }
 
 function LogoMedallion() {
   return (
-    <span className="relative flex aspect-square h-10 w-10 shrink-0 items-center justify-center rounded-full p-[3px]" style={{ background: 'linear-gradient(135deg,#FCE0D6 0%,#DF9386 38%,#B8656E 72%,#F2C1B6 100%)' }}>
-      <span className="relative flex h-full w-full items-center justify-center overflow-hidden rounded-full bg-[#08162E]">
+    <span className="sidebar-logo-ring relative flex aspect-square h-10 w-10 shrink-0 items-center justify-center rounded-full p-[3px]">
+      <span className="sidebar-logo-core relative flex h-full w-full items-center justify-center overflow-hidden rounded-full">
         <svg viewBox="0 0 24 24" className="h-5 w-5" aria-hidden="true">
-          <path d="M6 4v16M18 4v16M6 12h12" stroke="#F4C2B6" strokeWidth="3.2" strokeLinecap="round" fill="none" />
+          <path d="M6 4v16M18 4v16M6 12h12" className="sidebar-logo-mark" strokeWidth="3.2" strokeLinecap="round" fill="none" />
         </svg>
       </span>
     </span>

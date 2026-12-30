@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useId, useRef, useState } from 'react';
-import { ArrowLeft, Plus, Save } from 'lucide-react';
+import { Plus, Save } from 'lucide-react';
 import { api, ApiError } from '../../lib/api';
 import { cn, isoWeekInfo, stringArray } from '../../utils';
 import { Card, EmptyState, ErrorState, LoadingState, inputCls } from '../ui';
@@ -7,6 +7,7 @@ import { FormField, Modal, useToast } from '../Dialog';
 import RowActionMenu from '../RowActionMenu';
 import UserSelect from '../UserSelect';
 import { copyStatusSlide } from '../../lib/statusSlideExport';
+import { publishBreadcrumb } from '../BreadcrumbBar';
 
 const RAG_PILL: Record<string, string> = { green: 'bg-emerald-100 text-emerald-700', amber: 'bg-amber-100 text-amber-800', red: 'bg-rose-100 text-rose-700' };
 const RAG_DOT: Record<string, string> = { green: '#10B981', amber: '#F59E0B', red: '#EF4444' };
@@ -43,6 +44,14 @@ function ReportPage({ id, onBack, onChanged }: { id: string; onBack: () => void;
     }).catch(reason => setError(errorText(reason)));
   }, [id]);
   useEffect(() => { load(); }, [load]);
+  useEffect(() => {
+    if (!report) return;
+    publishBreadcrumb({
+      items: [{ label: 'Weekly Status Reports', view: 'status_reports', onClick: onBack }, { label: `${report.week_label} · ${report.project_name || report.project_id}` }],
+      backLabel: 'Reports',
+      onBack,
+    });
+  }, [report, onBack]);
   if (!report || !form) return error ? <ErrorState message={error} /> : <LoadingState />;
   const draft = report.status === 'draft';
   const rag = report.hub_rag || 'green';
@@ -69,7 +78,7 @@ function ReportPage({ id, onBack, onChanged }: { id: string; onBack: () => void;
   return (
     <div className="min-w-0 space-y-3">
       {error && <ErrorState message={error} />}
-      <div className="flex flex-wrap items-center gap-2"><button type="button" onClick={onBack} className="btn-glass flex items-center gap-1 px-3 py-1.5 text-xs font-bold"><ArrowLeft size={13} />Back to Overview</button><span className="flex-1" /><RowActionMenu label="Report export actions" actions={[{ label: 'Copy Slide to PPT', onClick: () => exportSlide('clipboard') }, { label: 'Download Slide PNG (2×)', onClick: () => exportSlide('download') }, { label: 'Print / PDF', divider: true, onClick: () => window.print() }]} />{draft ? <button type="button" disabled={busy} onClick={freeze} className="btn-glass-primary flex items-center gap-1 px-3 py-1.5 text-xs font-bold disabled:opacity-40"><Save size={13} />Save Week Report</button> : <button type="button" disabled={busy} onClick={async () => { setBusy(true); try { await api('/status-reports/reopen', 'POST', { id: report.id }); load(); onChanged(); } catch (reason) { setError(errorText(reason)); } finally { setBusy(false); } }} className="btn-glass px-3 py-1.5 text-xs font-bold disabled:opacity-40">Saved ✓ · Reopen</button>}</div>
+      <div className="flex flex-wrap items-center justify-end gap-2"><RowActionMenu label="Report export actions" actions={[{ label: 'Copy Slide to PPT', onClick: () => exportSlide('clipboard') }, { label: 'Download Slide PNG (2×)', onClick: () => exportSlide('download') }, { label: 'Print / PDF', divider: true, onClick: () => window.print() }]} />{draft ? <button type="button" disabled={busy} onClick={freeze} className="btn-glass-primary flex items-center gap-1 px-3 py-1.5 text-xs font-bold disabled:opacity-40"><Save size={13} />Save Week Report</button> : <button type="button" disabled={busy} onClick={async () => { setBusy(true); try { await api('/status-reports/reopen', 'POST', { id: report.id }); load(); onChanged(); } catch (reason) { setError(errorText(reason)); } finally { setBusy(false); } }} className="btn-glass px-3 py-1.5 text-xs font-bold disabled:opacity-40">Saved ✓ · Reopen</button>}</div>
       <Card className="min-w-0 p-4 sm:p-5">
         <div className="rounded-2xl bg-navy p-4 text-white"><div className="break-words text-lg font-extrabold">Weekly Status Report · {report.project_id} {report.project_name}</div><div className="mt-1 flex flex-wrap items-center gap-2 text-xs text-white/70"><span>{report.week_label} ({report.week_start} → {report.week_end})</span><span>·</span><span>Lead:</span>{draft ? <span className="inline-block w-48 max-w-full align-middle"><UserSelect ariaLabel="Report lead" value={form.lead} onChange={value => setForm({ ...form, lead: value })} /></span> : <span>{report.lead_name || report.lead_username}</span>}</div></div>
         <div className="mt-3 flex flex-wrap items-center gap-3"><span className={cn('flex items-center gap-1.5 rounded-full px-3 py-1.5 text-xs font-bold', RAG_PILL[rag] || RAG_PILL.green)}><span className="h-2 w-2 rounded-full" style={{ background: RAG_DOT[rag] || RAG_DOT.green }} />{rag.toUpperCase()}</span><span className="min-w-0 flex-1 text-[11px] text-slate-500">{report.hub_rag_reason}{report.status === 'saved' ? ' · Frozen snapshot' : ' · Live Hub RAG'}</span></div>
@@ -101,6 +110,7 @@ export default function StatusReportsView() {
     api<any[]>('/programs').then(setPrograms).catch(reason => setError(errorText(reason)));
   }, [filters]);
   useEffect(() => { load(); }, [load]);
+  useEffect(() => { if (!openId) publishBreadcrumb(null); }, [openId]);
   if (openId) return <ReportPage id={openId} onBack={() => setOpenId(null)} onChanged={load} />;
   const reports = [...(data?.reports || [])].sort((a, b) => b.iso_year - a.iso_year || b.iso_week - a.iso_week || a.project_id.localeCompare(b.project_id));
   const currentWeek = isoWeekInfo();

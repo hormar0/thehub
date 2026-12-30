@@ -31,7 +31,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse, parse_qs
 from xml.etree import ElementTree as ET
 
-from schema import SCHEMA, seed, seed_columns, seed_menu_catalogs, migrate_menu_configs, reset_role_menu, seed_starter_entities, seed_workspace_plan, WORKSPACE_PLAN_DEFAULTS, MOKAFOR_ADMIN_MIGRATION, migrate_mokafor_admin, ADMIN_SIDEBAR_MIGRATION, migrate_admin_sidebar, INDUSTRIES_SEED_MIGRATION, INDUSTRIES_MENU_MIGRATION, migrate_industries
+from schema import SCHEMA, seed, seed_columns, seed_menu_catalogs, migrate_menu_configs, reset_role_menu, seed_starter_entities, seed_workspace_plan, WORKSPACE_PLAN_DEFAULTS, MOKAFOR_ADMIN_MIGRATION, migrate_mokafor_admin, ADMIN_SIDEBAR_MIGRATION, migrate_admin_sidebar, INDUSTRIES_SEED_MIGRATION, INDUSTRIES_MENU_MIGRATION, migrate_industries, BATCH1_MIGRATION, SWEDISH_HOLIDAYS, migrate_batch1
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 PROJECT_ROOT = os.path.dirname(BASE_DIR)
@@ -40,7 +40,7 @@ NIGHTLY_SCRIPT = os.path.join(PROJECT_ROOT, "scripts", "nightly_test_agent.py")
 NIGHTLY_RUN_LOCK = threading.Lock()
 MAX_BODY_BYTES = 12 * 1024 * 1024
 LOGO_MAX_BYTES = 200 * 1024
-APP_VERSION = "34.9.0"
+APP_VERSION = "34.10.0"
 WORKSPACE_PLAN_STATUSES = {"trial", "active", "past_due", "enterprise"}
 USER_TYPE_LABELS = {
     "admin": "Administrator",
@@ -508,12 +508,27 @@ def _contact_rows(db, customer_id):
     return [_contact_row(db, customer_id, contact_id) for contact_id in ids]
 
 
+def _split_full_name(value):
+    parts = str(value or "").strip().split()
+    return (parts[0], " ".join(parts[1:])) if parts else ("", "")
+
+
+def _user_identity(body, current=None):
+    current = dict(current or {})
+    if "first_name" in body or "last_name" in body:
+        first_name = str(body.get("first_name", current.get("first_name", "")) or "").strip()
+        last_name = str(body.get("last_name", current.get("last_name", "")) or "").strip()
+    else:
+        first_name, last_name = _split_full_name(body.get("name", current.get("name", "")))
+    return first_name, last_name, f"{first_name} {last_name}".strip()
+
+
 def _safe_hub_user(db, username):
     row = db.execute("SELECT * FROM users WHERE username=?", (username,)).fetchone()
     if not row:
         return None
     columns = [row[1] for row in db.execute("PRAGMA table_info(users)")]
-    user = {key: row[key] for key in ("username", "name", "email", "phone", "role", "user_type", "labels") if key in columns}
+    user = {key: row[key] for key in ("username", "name", "first_name", "last_name", "employer_company", "employer_entity_id", "email", "phone", "role", "user_type", "labels") if key in columns}
     for key in PERM_KEYS:
         if key in columns:
             user[key] = int(row[key] or 0)
@@ -538,10 +553,11 @@ def _create_contact_hub_user(db, contact, body):
     if len(password) < 4:
         raise ValueError("password must contain at least 4 characters")
     defaults = USER_TYPE_DEFAULTS[user_type]
-    db.execute("""INSERT INTO users (username, name, email, phone, project_id, skills, password, role, user_type, labels,
+    first_name, last_name, full_name = _user_identity({"name": contact["name"]})
+    db.execute("""INSERT INTO users (username, name, first_name, last_name, email, phone, project_id, skills, password, role, user_type, labels,
         can_time_report, can_approve_time, can_expenses, can_manage_contracts, can_manage_customers, can_edit_work)
-        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""", (
-        username, contact["name"], contact.get("email", ""), contact.get("phone", ""), "", "", hash_pw(password),
+        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""", (
+        username, full_name, first_name, last_name, contact.get("email", ""), contact.get("phone", ""), "", "", hash_pw(password),
         "admin" if user_type == "admin" else "user", user_type, "",
         defaults["can_time_report"], defaults["can_approve_time"], defaults["can_expenses"],
         defaults["can_manage_contracts"], defaults["can_manage_customers"], defaults["can_edit_work"]))
@@ -558,9 +574,11 @@ def _customer_detail(db, customer_id):
         return None
     result = dict(customer)
     result["contacts"] = _contact_rows(db, customer_id)
-    result["contracts"] = rows(db.execute("SELECT id, name, status, currency, total_budget FROM contracts WHERE customer_id=? ORDER BY name", (customer_id,)))
+    result["contracts"] = rows(db.execute("SELECT id, name, supplier_contract_id, status, currency, total_budget FROM contracts WHERE customer_id=? ORDER BY name", (customer_id,)))
     result["programs"] = rows(db.execute("SELECT id, name, code, status FROM programs WHERE customer_id=? ORDER BY name", (customer_id,)))
     entities = {}
+    for row in rows(db.execute("SELECT id, name, code, status FROM entities WHERE customer_id=?", (customer_id,))):
+        entities[row["id"]] = row
     for row in rows(db.execute("""SELECT DISTINCT e.id, e.name, e.code, e.status FROM entities e
         JOIN projects pr ON pr.entity_id=e.id JOIN programs p ON p.id=pr.program_id WHERE p.customer_id=?""", (customer_id,))):
         entities[row["id"]] = row
@@ -895,6 +913,7 @@ def init_db():
     migrate_menu_configs(db)
     migrate_admin_sidebar(db)
     migrate_industries(db)
+    migrate_batch1(db)
     seed_starter_entities(db)
     db.commit()
 
@@ -1190,14 +1209,27 @@ def _wikidata_logo_filename(wikidata_entity):
     return ""
 
 
-def _fetch_company_logo(name, website, wikidata_entity, wiki_summary):
+def _logo_site_from_email(email):
+    value = str(email or "").strip()
+    if not re.fullmatch(r"[^\s@]+@([^\s@]+)", value):
+        return ""
+    domain = value.rsplit("@", 1)[-1].strip().strip(".").lower()
+    labels = domain.split(".")
+    if not 3 <= len(domain) <= 253 or len(labels) < 2 or not re.fullmatch(r"[a-z]{2,63}", labels[-1]):
+        return ""
+    if any(not re.fullmatch(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?", label) for label in labels):
+        return ""
+    return "https://" + domain
+
+
+def _fetch_company_logo(name, website, wikidata_entity, wiki_summary, primary_email=""):
     filename = _wikidata_logo_filename(wikidata_entity)
     if filename:
         url = f"https://commons.wikimedia.org/wiki/Special:FilePath/{urllib.parse.quote(filename, safe='')}?width=256"
         data_uri, source = download_safe_logo_data_uri(url, "wikidata")
         if data_uri:
             return data_uri, source
-    site = (website or "").strip()
+    site = (website or "").strip() or _logo_site_from_email(primary_email)
     if site and not urlparse(site).scheme:
         site = "https://" + site
     if site:
@@ -1231,9 +1263,9 @@ def _fetch_company_logo(name, website, wikidata_entity, wiki_summary):
     return "", ""
 
 
-def fetch_company_logo(name, website, wikidata_entity, wiki_summary):
+def fetch_company_logo(name, website, wikidata_entity, wiki_summary, primary_email=""):
     try:
-        return _fetch_company_logo(name, website, wikidata_entity, wiki_summary)
+        return _fetch_company_logo(name, website, wikidata_entity, wiki_summary, primary_email)
     except Exception:
         return "", ""
 
@@ -1286,7 +1318,7 @@ def _canonical_active_industry(value):
             db.close()
 
 
-def enrich_customer_from_web(name, country="", country_code=""):
+def enrich_customer_from_web(name, country="", country_code="", website="", primary_email=""):
     name = _enrich_text(name)
     country = _enrich_text(country)
     cc = _enrich_text(country_code).upper()
@@ -1457,9 +1489,11 @@ def enrich_customer_from_web(name, country="", country_code=""):
     except Exception as exc:
         _enrich_warning(out, "Wikipedia", exc)
     e2 = out["enriched"] if isinstance(out["enriched"], dict) else {}
+    e2["website"] = _enrich_text(e2.get("website")) or _enrich_text(website)
+    primary_email = _enrich_text(primary_email) or _enrich_text(e2.get("primary_contact_email"))
     out["enriched"] = e2
     try:
-        logo_data, logo_source = fetch_company_logo(name, _enrich_text(e2.get("website")), wikidata_entity, wiki_summary)
+        logo_data, logo_source = fetch_company_logo(name, _enrich_text(e2.get("website")), wikidata_entity, wiki_summary, primary_email)
         if logo_data:
             e2["logo_data"] = _enrich_text(logo_data)
             e2["logo_source"] = _enrich_text(logo_source)
@@ -1573,41 +1607,16 @@ AGENTS_SEED += [
 ]
 
 
-MODULE_PHOTO_IDS = [
-    "photo-1551288049-bebda4e38f71", "photo-1633526543814-9718c8922b7a",
-    "photo-1611988615248-5d4f0b9ac31e", "photo-1522071820081-009f0129c71c",
-    "photo-1582213782179-e0d53f98f2ca", "photo-1561900478-5001f6b4d8ed",
-    "photo-1554224155-6726b3ff858f", "photo-1667984390538-3dea7a3fe33d",
-    "photo-1556740758-90de374c12ad", "photo-1523875194681-bedd468c58bf",
-    "photo-1526374965328-7f61d4dc18c5", "photo-1460925895917-afdab827c52f",
-    "photo-1531403009284-440f080d1e12", "photo-1501504905252-473c47e087f8",
-    "photo-1677442135703-1787eea5ce01", "photo-1556761175-b413da4baf72",
-    "photo-1707157284454-553ef0a4ed0d", "photo-1486406146926-c627a92ad1ab",
-    "photo-1628348068343-c6a848d2b6dd", "photo-1603796846097-bee99e4a601f",
+STORE_PHOTO_POOL = [
+    "/images/app-store/office-conference.jpg",
+    "/images/app-store/office-corridor.jpg",
+    "/images/app-store/office-lounge.jpg",
+    "/images/app-store/office-collaboration.jpg",
+    "/images/app-store/office-architecture.jpg",
+    "/images/app-store/office-campus.jpg",
 ]
-AGENT_PHOTO_IDS = [
-    "photo-1697577418970-95d99b5a55cf", "photo-1737644467636-6b0053476bb2",
-    "photo-1674027444485-cec3da58eef4", "photo-1677442136019-21780ecad995",
-    "photo-1770233621425-5d9ee7a0a700", "photo-1666875753105-c63a6f3bdc86",
-    "photo-1649478680984-01586ce84ac0", "photo-1787839227786-17f3149942a5",
-    "photo-1680781632910-3afb25316c34", "photo-1541888946425-d81bb19240f5",
-    "photo-1572177812156-58036aae439c", "photo-1542744173-8e7e53415bb0",
-    "photo-1776057441344-38e0587ad1e6", "photo-1758691736872-61a1f75fe2d5",
-    "photo-1568992687947-868a62a9f521", "photo-1517048676732-d65bc937f952",
-    "photo-1557804506-669a67965ba0", "photo-1709880945165-d2208c6ad2ec",
-    "photo-1768055105012-4c53791b2877", "photo-1763259217584-c131ae0a8d2d",
-    "photo-1695388474402-ed805a890d8d", "photo-1583521214690-73421a1829a9",
-    "photo-1562654501-a0ccc0fc3fb1", "photo-1771758249853-415175dc29b9",
-    "photo-1523961131990-5ea7c61b2107", "photo-1667984390535-6d03cff0b11a",
-    "photo-1690627931320-16ac56eb2588", "photo-1569428034239-f9565e32e224",
-    "photo-1601370552761-d129028bd833", "photo-1550751827-4bd374c3f58b",
-    "photo-1614064641938-3bbee52942c7", "photo-1542903660-eedba2cda473",
-    "photo-1548092372-0d1bd40894a3", "photo-1587293852726-70cdb56c2866",
-    "photo-1494412651409-8963ce7935a7", "photo-1759272840538-ae4b07214c71",
-    "photo-1606964212858-c215029db704", "photo-1734366513184-8c44c7527d85",
-    "photo-1494412519320-aa613dfb7738",
-]
-STORE_PHOTO_POOL = MODULE_PHOTO_IDS + AGENT_PHOTO_IDS
+
+
 STORE_LIVE_VIEWS = {"home", "program", "projects", "work", "gates", "ledger", "raid", "time", "resources", "status_reports", "project_dashboard", "roadmap", "app_store", "expenses", "readiness", "settings", "files"}
 
 
@@ -1737,31 +1746,25 @@ def _normalize_role_items(db, raw_items, kind):
     return normalized
 
 def _store_gradient(index):
-    import colorsys
-    def color(hue, light):
-        rgb = colorsys.hls_to_rgb(hue % 1.0, light, 0.68)
-        return "#" + "".join(f"{round(channel * 255):02X}" for channel in rgb)
-    hue = (index * 0.61803398875) % 1.0
-    return color(hue, 0.46), color(hue + 0.075, 0.30)
+    return "#60A5FA", "#1E40AF"
 
 
 def _store_cover(index, title, description):
     pool_size = len(STORE_PHOTO_POOL)
-    photo_id = STORE_PHOTO_POOL[index % pool_size]
-    slide_indexes = (index, (index + 7) % pool_size, (index + 19) % pool_size)
+    photo_url = STORE_PHOTO_POOL[index % pool_size]
+    slide_indexes = (index % pool_size, (index + 1) % pool_size, (index + 2) % pool_size)
     slide_titles = (title + " overview", "Grounded workflow", "Trust & control")
     screenshots = []
     for slide_index, slide_title in zip(slide_indexes, slide_titles):
-        slide_photo = STORE_PHOTO_POOL[slide_index]
         screenshots.append({
             "title": slide_title,
-            "image_url": f"https://images.unsplash.com/{slide_photo}?auto=format&fit=crop&w=900&q=80",
+            "image_url": STORE_PHOTO_POOL[slide_index],
             "caption": description,
         })
     return {
-        "cover_image_url": f"https://images.unsplash.com/{photo_id}?auto=format&fit=crop&w=800&q=80",
-        "cover_credit_name": UNSPLASH_PHOTOGRAPHERS.get(photo_id, "Unsplash"),
-        "cover_credit_url": "https://unsplash.com?utm_source=thehub&utm_medium=referral",
+        "cover_image_url": photo_url,
+        "cover_credit_name": "Unsplash",
+        "cover_credit_url": "https://unsplash.com/license",
         "screenshots_json": json.dumps(screenshots),
     }
 
@@ -1810,6 +1813,7 @@ def seed_appstore(db, initialize_ownership=False):
     module_columns = ["name", "id", "label", "tagline", "description", "long_description", "category", "icon_key", "accent_from", "accent_to", "featured", "availability", "enabled", "version", "route_view", "highlights_json", "sort_order", "cover_image_url", "cover_credit_name", "cover_credit_url", "screenshots_json", "publisher", "price_cents", "billing_cycle", "owned", "rating", "rating_count", "usage_label", "app_size_label", "whats_new"]
     for index, module in enumerate(MODULES_SEED):
         metadata = dict(module)
+        metadata["accent_from"], metadata["accent_to"] = _store_gradient(index)
         metadata["name"] = module["id"]
         metadata["highlights_json"] = json.dumps(module["highlights"])
         metadata["publisher"] = "The Hub"
@@ -2532,7 +2536,7 @@ def _mistral_chat(api_key, base_url, model, system, user, history=None):
     return res["choices"][0]["message"]["content"]
 
 
-def calculate_contract_budget(start_date, end_date, hourly_rate, weekly_hours=40):
+def calculate_contract_budget(start_date, end_date, hourly_rate, weekly_hours=40, db=None, country_code="", monthly_overrides=None):
     try:
         start = date.fromisoformat(str(start_date))
         end = date.fromisoformat(str(end_date))
@@ -2546,19 +2550,104 @@ def calculate_contract_budget(start_date, end_date, hourly_rate, weekly_hours=40
         raise ValueError("Hourly rate must be a finite non-negative number")
     if not math.isfinite(hours_per_week) or hours_per_week <= 0:
         raise ValueError("Weekly hours must be greater than zero")
+    if isinstance(monthly_overrides, str):
+        try:
+            monthly_overrides = json.loads(monthly_overrides or "{}")
+        except (TypeError, ValueError, json.JSONDecodeError) as exc:
+            raise ValueError("monthly_hours_json must be a valid JSON object") from exc
+    if monthly_overrides in (None, ""):
+        monthly_overrides = {}
+    if not isinstance(monthly_overrides, dict):
+        raise ValueError("monthly_hours_json must be a JSON object keyed by YYYY-MM")
+    overrides = {}
+    for month, raw_value in monthly_overrides.items():
+        if not re.fullmatch(r"\d{4}-\d{2}", str(month)):
+            raise ValueError("Monthly override keys must use YYYY-MM")
+        value = raw_value.get("hours", raw_value.get("override_hours")) if isinstance(raw_value, dict) else raw_value
+        if value in (None, ""):
+            continue
+        try:
+            hours = float(value)
+        except (TypeError, ValueError) as exc:
+            raise ValueError(f"Monthly hours for {month} must be a number") from exc
+        if not math.isfinite(hours) or hours < 0:
+            raise ValueError(f"Monthly hours for {month} must be finite and non-negative")
+        overrides[str(month)] = hours
+    country = str(country_code or "").strip().upper()
+    holidays = {}
+    if db is not None and country:
+        for row in db.execute("""SELECT holiday_date, name, day_type, is_de_facto FROM public_holidays
+            WHERE UPPER(country_code)=? AND active=1 AND holiday_date BETWEEN ? AND ?
+            ORDER BY holiday_date, name""", (country, start.isoformat(), end.isoformat())):
+            holidays.setdefault(row["holiday_date"], []).append(dict(row))
+    months = []
+    cursor = date(start.year, start.month, 1)
+    while cursor <= end:
+        if cursor.month == 12:
+            next_month = date(cursor.year + 1, 1, 1)
+        else:
+            next_month = date(cursor.year, cursor.month + 1, 1)
+        month_end = next_month - timedelta(days=1)
+        period_start = max(start, cursor)
+        period_end = min(end, month_end)
+        month_key = cursor.isoformat()[:7]
+        weekdays = 0
+        holiday_days = 0.0
+        holiday_rows = []
+        day = period_start
+        while day <= period_end:
+            if day.weekday() < 5:
+                weekdays += 1
+                day_holidays = holidays.get(day.isoformat(), [])
+                if day_holidays:
+                    deduction = sum(0.5 if item["day_type"] == "half" else 1.0 for item in day_holidays)
+                    holiday_days += min(1.0, deduction)
+                    holiday_rows.extend({**item, "holiday_date": day.isoformat()} for item in day_holidays)
+            day += timedelta(days=1)
+        workdays = max(0.0, weekdays - holiday_days)
+        default_hours = workdays * hours_per_week / 5.0
+        override_hours = overrides.get(month_key)
+        hours = default_hours if override_hours is None else override_hours
+        months.append({
+            "month": month_key,
+            "period_start": period_start.isoformat(),
+            "period_end": period_end.isoformat(),
+            "weekdays": weekdays,
+            "holiday_count": len(holiday_rows),
+            "holiday_days": holiday_days,
+            "holidays": holiday_rows,
+            "workdays": workdays,
+            "default_hours": default_hours,
+            "override_hours": override_hours,
+            "hours": hours,
+        })
+        cursor = next_month
     inclusive_days = (end - start).days + 1
-    weeks = inclusive_days / 7
-    working_hours = weeks * hours_per_week
+    working_hours = sum(item["hours"] for item in months)
     return {
         "start_date": start.isoformat(),
         "end_date": end.isoformat(),
+        "country_code": country,
         "inclusive_days": inclusive_days,
-        "weeks": weeks,
+        "weeks": inclusive_days / 7,
         "weekly_hours": hours_per_week,
         "working_hours": working_hours,
         "hourly_rate": rate,
         "calculated_budget": round(rate * working_hours, 2),
+        "months": months,
+        "monthly_overrides": overrides,
     }
+
+
+def _contract_period_hours(db, contract, period_start):
+    if not contract:
+        return None
+    try:
+        calculation = calculate_contract_budget(contract.get("start_date"), contract.get("end_date"), contract.get("default_hourly_rate", 0), contract.get("weekly_hours", 40), db, contract.get("contract_country", ""), contract.get("monthly_hours_json", {}))
+    except (TypeError, ValueError):
+        return None
+    month = next((item for item in calculation["months"] if item["month"] == str(period_start or "")[:7]), None)
+    return month["hours"] if month else None
 
 
 def _gdrive_upload(token, filename, text):
@@ -2750,7 +2839,9 @@ async function go(){const m=document.getElementById('m');m.className='';
             return rate
         reported_hours = sum(e["hours"] for e in entries)
         reported_amount = round(sum(e["hours"] * entry_rate(e) for e in entries), 2)
-        allocated = r.get("allocated_hours") if r.get("allocated_hours") is not None else (contract or {}).get("default_period_hours", 0) or 0
+        allocated = r.get("allocated_hours") if r.get("allocated_hours") is not None else _contract_period_hours(db, contract, r.get("period_start"))
+        if allocated is None:
+            allocated = (contract or {}).get("default_period_hours", 0) or 0
         remaining_hours = allocated - reported_hours
         total_budget = (contract or {}).get("total_budget", 0) or 0
         opening = (contract or {}).get("opening_remaining_budget")
@@ -3251,6 +3342,10 @@ async function go(){const m=document.getElementById('m');m.className='';
             return self._send(200, {
                 "username": u["username"],
                 "name": u["name"],
+                "first_name": str(_perm_value(u, "first_name", "") or ""),
+                "last_name": str(_perm_value(u, "last_name", "") or ""),
+                "employer_company": str(_perm_value(u, "employer_company", "") or ""),
+                "employer_entity_id": str(_perm_value(u, "employer_entity_id", "") or ""),
                 "role": u["role"],
                 "user_type": user_type,
                 "user_type_label": USER_TYPE_LABELS.get(user_type, "Team Member"),
@@ -3265,6 +3360,48 @@ async function go(){const m=document.getElementById('m');m.className='';
             if not me: return self._send(401, {"error": "Not logged in"})
             include_inactive = _bool_value(query_value(query_params(self.path), "include_inactive"))
             return self._send(200, {"items": _industry_items(db, include_inactive)})
+        if path == "/api/holiday-calendars":
+            me = self._user()
+            if not me: return self._send(401, {"error": "Not logged in"})
+            params = query_params(self.path)
+            country = query_value(params, "country_code").strip().upper()
+            include_inactive = _bool_value(query_value(params, "include_inactive"))
+            sql = "SELECT * FROM holiday_calendars"
+            args = []
+            clauses = []
+            if country:
+                clauses.append("UPPER(country_code)=?")
+                args.append(country)
+            if not include_inactive:
+                clauses.append("active=1")
+            if clauses:
+                sql += " WHERE " + " AND ".join(clauses)
+            items = []
+            for calendar in rows(db.execute(sql + " ORDER BY country_code", args)):
+                holiday_sql = "SELECT id, country_code, holiday_date, name, day_type, is_de_facto, active FROM public_holidays WHERE UPPER(country_code)=?"
+                holiday_args = [calendar["country_code"].upper()]
+                if not include_inactive:
+                    holiday_sql += " AND active=1"
+                calendar["holidays"] = rows(db.execute(holiday_sql + " ORDER BY holiday_date, name", holiday_args))
+                items.append(calendar)
+            return self._send(200, {"items": items})
+        link_options_match = re.fullmatch(r"/api/customers/([^/]+)/link-options", path)
+        if link_options_match:
+            me = self._user()
+            if not me: return self._send(401, {"error": "Not logged in"})
+            customer_id = link_options_match.group(1)
+            if not db.execute("SELECT 1 FROM customers WHERE id=?", (customer_id,)).fetchone():
+                return self._send(404, {"error": "customer not found"})
+            return self._send(200, {
+                "contracts": rows(db.execute("SELECT id, name, supplier_contract_id, status FROM contracts WHERE customer_id IS NULL OR TRIM(customer_id)='' ORDER BY name LIMIT 100")),
+                "programs": rows(db.execute("SELECT id, name, code, status FROM programs WHERE customer_id IS NULL OR TRIM(customer_id)='' ORDER BY name LIMIT 100")),
+                "entities": rows(db.execute("SELECT id, name, code, status FROM entities WHERE customer_id IS NULL OR TRIM(customer_id)='' ORDER BY name LIMIT 100")),
+                "time_reports": rows(db.execute("""SELECT id, owner, period, period_start, period_end, status, contract_id, program_id FROM time_reports
+                    WHERE needs_link=1 OR contract_id IS NULL OR TRIM(contract_id)='' OR program_id IS NULL OR TRIM(program_id)=''
+                    ORDER BY period_start DESC, id DESC LIMIT 100""")),
+                "linked_programs": rows(db.execute("SELECT id, name, code FROM programs WHERE customer_id=? ORDER BY name", (customer_id,))),
+                "linked_contracts": rows(db.execute("SELECT id, name, supplier_contract_id FROM contracts WHERE customer_id=? ORDER BY name", (customer_id,))),
+            })
         customer_match = re.fullmatch(r"/api/customers/([^/]+)", path)
         if customer_match:
             me = self._user()
@@ -3718,7 +3855,7 @@ async function go(){const m=document.getElementById('m');m.className='';
             rps = db.execute("SELECT report_on FROM program_settings WHERE id=1").fetchone()
             return self._send(200, {"phases": phases, "projects": projects, "doc_repo": dict(repo) if repo else None, "program_light": ps["light"] if ps else "green", "report_on": rps["report_on"] if rps else "deliverables"})
         if path == "/api/users":
-            return self._send(200, rows(db.execute("SELECT u.username, u.name, u.email, u.phone, u.project_id, u.skills, u.role, u.labels, u.user_type, u.can_time_report, u.can_approve_time, u.can_expenses, u.can_manage_contracts, u.can_manage_customers, u.can_edit_work, p.name AS project_name FROM users u LEFT JOIN projects p ON p.id = u.project_id ORDER BY u.username")))
+            return self._send(200, rows(db.execute("SELECT u.username, u.name, u.first_name, u.last_name, u.employer_company, u.employer_entity_id, u.email, u.phone, u.project_id, u.skills, u.role, u.labels, u.user_type, u.can_time_report, u.can_approve_time, u.can_expenses, u.can_manage_contracts, u.can_manage_customers, u.can_edit_work, p.name AS project_name FROM users u LEFT JOIN projects p ON p.id = u.project_id ORDER BY u.username")))
         if path == "/api/readiness":
             out = {}
             for g in db.execute("SELECT id FROM gates"):
@@ -3743,7 +3880,7 @@ async function go(){const m=document.getElementById('m');m.className='';
             out["configured"] = bool((cfg and cfg["enabled"] == 1 and cfg["api_key"]) or os.environ.get("MISTRAL_API_KEY"))
             return self._send(200, out)
         if path == "/api/allocation":
-            users = rows(db.execute("SELECT u.username, u.name, u.email, u.phone, u.project_id, u.skills, u.role, u.labels, u.user_type, u.can_time_report, u.can_approve_time, u.can_expenses, u.can_manage_contracts, u.can_manage_customers, u.can_edit_work, p.name AS project_name FROM users u LEFT JOIN projects p ON p.id = u.project_id ORDER BY u.username"))
+            users = rows(db.execute("SELECT u.username, u.name, u.first_name, u.last_name, u.employer_company, u.employer_entity_id, u.email, u.phone, u.project_id, u.skills, u.role, u.labels, u.user_type, u.can_time_report, u.can_approve_time, u.can_expenses, u.can_manage_contracts, u.can_manage_customers, u.can_edit_work, p.name AS project_name FROM users u LEFT JOIN projects p ON p.id = u.project_id ORDER BY u.username"))
             hours = {}
             for e in db.execute("SELECT owner, project_id, SUM(hours) h FROM time_entries GROUP BY owner, project_id"):
                 hours[(e["owner"], e["project_id"])] = e["h"]
@@ -4474,23 +4611,28 @@ async function go(){const m=document.getElementById('m');m.className='';
             return self._send(200, {"ok": True})
         if path == "/api/users/add":
             un = (body.get("username") or "").strip().lower()
-            name = (body.get("name") or "").strip()
+            first_name, last_name, name = _user_identity(body)
             email = (body.get("email") or "").strip()
+            employer_company = str(body.get("employer_company") or "").strip()
+            employer_entity_id = str(body.get("employer_entity_id") or "").strip() or None
             invite = body.get("invite") is True
             pw = _sec.token_urlsafe(32) if invite else (body.get("password") or "")
             ut = body.get("user_type", "consultant")
-            if not re.match(r"^[a-z0-9][a-z0-9_.-]{2,63}$", un) or not name or (not invite and len(pw) < 4):
-                message = "Valid username and name required" if invite else "Valid username, name, and password (min 4 chars) required"
+            split_name_required = ("first_name" in body or "last_name" in body) and (not first_name or not last_name)
+            if not re.match(r"^[a-z0-9][a-z0-9_.-]{2,63}$", un) or not name or split_name_required or (not invite and len(pw) < 4):
+                message = "Valid username, first name, and last name required" if invite else "Valid username, first name, last name, and password (min 4 chars) required"
                 return self._send(400, {"error": message})
             if ut not in USER_TYPE_DEFAULTS:
                 return self._send(400, {"error": "invalid user_type"})
+            if employer_entity_id and not db.execute("SELECT 1 FROM entities WHERE id=?", (employer_entity_id,)).fetchone():
+                return self._send(400, {"error": "employer_entity_id not found"})
             if db.execute("SELECT username FROM users WHERE username=?", (un,)).fetchone():
                 return self._send(400, {"error": "username taken"})
             d = USER_TYPE_DEFAULTS[ut]
-            db.execute("INSERT INTO users (username, name, email, phone, project_id, skills, password, role, user_type, labels, can_time_report, can_approve_time, can_expenses, can_manage_contracts, can_manage_customers, can_edit_work) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-                       (un, name, email, body.get("phone", ""), body.get("project_id", ""), body.get("skills", ""), hash_pw(pw), "admin" if ut == "admin" else "user", ut, body.get("labels", ""), _perm_input(body, "can_time_report", d["can_time_report"]), _perm_input(body, "can_approve_time", d["can_approve_time"]), _perm_input(body, "can_expenses", d["can_expenses"]), _perm_input(body, "can_manage_contracts", d["can_manage_contracts"]), _perm_input(body, "can_manage_customers", d["can_manage_customers"]), _perm_input(body, "can_edit_work", d["can_edit_work"])))
+            db.execute("INSERT INTO users (username, name, first_name, last_name, employer_company, employer_entity_id, email, phone, project_id, skills, password, role, user_type, labels, can_time_report, can_approve_time, can_expenses, can_manage_contracts, can_manage_customers, can_edit_work) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                       (un, name, first_name, last_name, employer_company, employer_entity_id, email, body.get("phone", ""), body.get("project_id", ""), body.get("skills", ""), hash_pw(pw), "admin" if ut == "admin" else "user", ut, body.get("labels", ""), _perm_input(body, "can_time_report", d["can_time_report"]), _perm_input(body, "can_approve_time", d["can_approve_time"]), _perm_input(body, "can_expenses", d["can_expenses"]), _perm_input(body, "can_manage_contracts", d["can_manage_contracts"]), _perm_input(body, "can_manage_customers", d["can_manage_customers"]), _perm_input(body, "can_edit_work", d["can_edit_work"])))
             db.commit()
-            result = {"ok": True, "username": un}
+            result = {"ok": True, "username": un, "name": name, "first_name": first_name, "last_name": last_name, "employer_company": employer_company, "employer_entity_id": employer_entity_id}
             if invite:
                 result.update({"invite": True, "reset_email_sent": False})
                 if email:
@@ -4526,17 +4668,31 @@ async function go(){const m=document.getElementById('m');m.className='';
                 return self._send(400, {"error": "invalid role"})
             if body.get("user_type") and body["user_type"] not in USER_TYPE_DEFAULTS:
                 return self._send(400, {"error": "invalid user_type"})
-            target = db.execute("SELECT username, role FROM users WHERE username=?", (un,)).fetchone()
+            target = db.execute("SELECT * FROM users WHERE username=?", (un,)).fetchone()
             if not target:
                 return self._send(404, {"error": "user not found"})
             if un == me0["username"] and target["role"] == "admin" and ((body.get("role") and body["role"] != "admin") or (body.get("user_type") and body["user_type"] != "admin")):
                 return self._send(400, {"error": "you cannot remove your own admin access"})
-            cols = [c for c in ("name","email","phone","project_id","skills","role","labels","user_type","can_time_report","can_approve_time","can_expenses","can_manage_contracts","can_manage_customers","can_edit_work") if c in [r[1] for r in db.execute("PRAGMA table_info(users)")] and body.get(c) is not None]
-            if cols:
-                values = [_perm_input(body, c) if c in PERM_KEYS else body.get(c) for c in cols]
-                db.execute(f"UPDATE users SET {', '.join(c+'=?' for c in cols)} WHERE username=?", values + [un])
+            updates = {}
+            for column in ("email", "phone", "project_id", "skills", "role", "labels", "user_type", "can_time_report", "can_approve_time", "can_expenses", "can_manage_contracts", "can_manage_customers", "can_edit_work"):
+                if column in body and body.get(column) is not None:
+                    updates[column] = _perm_input(body, column) if column in PERM_KEYS else body.get(column)
+            if any(key in body for key in ("name", "first_name", "last_name")):
+                first_name, last_name, full_name = _user_identity(body, target)
+                if ("first_name" in body or "last_name" in body) and (not first_name or not last_name):
+                    return self._send(400, {"error": "first_name and last_name are required"})
+                updates.update({"first_name": first_name, "last_name": last_name, "name": full_name})
+            if "employer_company" in body:
+                updates["employer_company"] = str(body.get("employer_company") or "").strip()
+            if "employer_entity_id" in body:
+                updates["employer_entity_id"] = str(body.get("employer_entity_id") or "").strip() or None
+            if updates.get("employer_entity_id") and not db.execute("SELECT 1 FROM entities WHERE id=?", (updates["employer_entity_id"],)).fetchone():
+                return self._send(400, {"error": "employer_entity_id not found"})
+            if updates:
+                columns = list(updates)
+                db.execute(f"UPDATE users SET {', '.join(column + '=?' for column in columns)} WHERE username=?", [updates[column] for column in columns] + [un])
             db.commit()
-            return self._send(200, {"ok": True})
+            return self._send(200, {"ok": True, "user": _safe_hub_user(db, un)})
         if path == "/api/kanban/columns/add":
             label = (body.get("label") or "").strip()
             if not label:
@@ -4602,13 +4758,13 @@ async function go(){const m=document.getElementById('m');m.className='';
         if path == "/api/register":
             un = (body.get("username") or "").strip().lower()
             pw = body.get("password") or ""
-            name = (body.get("name") or un).strip()
+            first_name, last_name, name = _user_identity({"name": body.get("name") or un})
             if not re.match(r"^[a-z0-9][a-z0-9_.-]{2,63}$", un) or len(pw) < 4 or not name:
                 return self._send(400, {"error": "Valid username, name, and password (min 4 chars) required"})
             if db.execute("SELECT 1 FROM users WHERE username=?", (un,)).fetchone():
                 return self._send(409, {"error": "Username already taken"})
-            db.execute("INSERT INTO users (username, name, email, phone, project_id, skills, password, role) VALUES (?,?,?,?,?,?,?,?)",
-                       (un, name, body.get("email", ""), "", "", "", hash_pw(pw), "user"))
+            db.execute("INSERT INTO users (username, name, first_name, last_name, email, phone, project_id, skills, password, role) VALUES (?,?,?,?,?,?,?,?,?,?)",
+                       (un, name, first_name, last_name, body.get("email", ""), "", "", "", hash_pw(pw), "user"))
             db.commit()
             tok = uuid.uuid4().hex
             db.execute("INSERT INTO sessions VALUES (?,?,?)", (tok, un, datetime.now(timezone.utc).isoformat()))
@@ -4663,13 +4819,61 @@ async function go(){const m=document.getElementById('m');m.className='';
         if path == "/api/logout":
             db.execute("DELETE FROM sessions WHERE token=?", (self.headers.get("X-Auth-Token",""),))
             db.commit(); return self._send(200, {"ok": True})
+        if path == "/api/holiday-calendars":
+            me = self._user()
+            if not me: return self._send(401, {"error": "Not logged in"})
+            if me["role"] != "admin": return self._send(403, {"error": "admin only"})
+            country = str(body.get("country_code") or "").strip().upper()
+            name = str(body.get("name") or "").strip()
+            if not re.fullmatch(r"[A-Z]{2}", country) or not name:
+                return self._send(400, {"error": "A two-letter country_code and name are required"})
+            calendar_id = str(body.get("id") or ("HC-" + country)).strip()
+            active = 1 if body.get("active", True) else 0
+            if db.execute("SELECT 1 FROM holiday_calendars WHERE id=?", (calendar_id,)).fetchone():
+                db.execute("UPDATE holiday_calendars SET country_code=?, name=?, active=?, updated_at=datetime('now') WHERE id=?", (country, name, active, calendar_id))
+            else:
+                db.execute("INSERT INTO holiday_calendars (id, country_code, name, active, created_at, updated_at) VALUES (?,?,?,?,datetime('now'),datetime('now'))", (calendar_id, country, name, active))
+            db.commit()
+            return self._send(200, {"ok": True, "id": calendar_id})
+        if path == "/api/holidays":
+            me = self._user()
+            if not me: return self._send(401, {"error": "Not logged in"})
+            if me["role"] != "admin": return self._send(403, {"error": "admin only"})
+            country = str(body.get("country_code") or "").strip().upper()
+            holiday_date = str(body.get("holiday_date") or "").strip()
+            name = str(body.get("name") or "").strip()
+            day_type = str(body.get("day_type") or "full")
+            try:
+                date.fromisoformat(holiday_date)
+            except ValueError:
+                return self._send(400, {"error": "holiday_date must be a valid ISO date"})
+            if not re.fullmatch(r"[A-Z]{2}", country) or not name or day_type not in ("full", "half"):
+                return self._send(400, {"error": "country_code, name, and day_type full/half are required"})
+            if not db.execute("SELECT 1 FROM holiday_calendars WHERE UPPER(country_code)=?", (country,)).fetchone():
+                return self._send(400, {"error": "Create the holiday calendar first"})
+            holiday_id = str(body.get("id") or "").strip()
+            values = (country, holiday_date, name, day_type, 1 if body.get("is_de_facto") else 0, 1 if body.get("active", True) else 0)
+            try:
+                if holiday_id and db.execute("SELECT 1 FROM public_holidays WHERE id=?", (holiday_id,)).fetchone():
+                    db.execute("UPDATE public_holidays SET country_code=?, holiday_date=?, name=?, day_type=?, is_de_facto=?, active=?, updated_at=datetime('now') WHERE id=?", values + (holiday_id,))
+                else:
+                    holiday_id = holiday_id or ("HOL-" + country + "-" + holiday_date + "-" + uuid.uuid4().hex[:6].upper())
+                    db.execute("INSERT INTO public_holidays (id, country_code, holiday_date, name, day_type, is_de_facto, active, created_at, updated_at) VALUES (?,?,?,?,?,?,?,datetime('now'),datetime('now'))", (holiday_id,) + values)
+            except sqlite3.IntegrityError:
+                db.rollback()
+                return self._send(409, {"error": "A holiday with that country, date, and name already exists"})
+            db.commit()
+            return self._send(200, {"ok": True, "id": holiday_id})
         if path == "/api/contracts/calculate":
             me = self._user()
             if not me:
                 return self._send(401, {"error": "Not logged in"})
             if not _perms(me)["can_manage_contracts"] and me["role"] != "admin":
                 return self._send(403, {"error": "Contract management not enabled for your user type"})
-            calculation = calculate_contract_budget(body.get("start_date"), body.get("end_date"), body.get("default_hourly_rate", body.get("hourly_rate")), body.get("weekly_hours", 40))
+            try:
+                calculation = calculate_contract_budget(body.get("start_date"), body.get("end_date"), body.get("default_hourly_rate", body.get("hourly_rate")), body.get("weekly_hours", 40), db, body.get("contract_country", body.get("country_code", "")), body.get("monthly_hours_json", body.get("monthly_overrides", {})))
+            except ValueError as exc:
+                return self._send(400, {"error": str(exc)})
             return self._send(200, calculation)
         if path == "/api/contracts":
             me = self._user()
@@ -4686,6 +4890,14 @@ async function go(){const m=document.getElementById('m');m.className='';
                 body["client_name"] = customer["name"]
             effective = dict(existing) if existing else {}
             effective.update({key: value for key, value in body.items() if value is not None})
+            if not str(effective.get("contract_country") or "").strip() and effective.get("customer_id"):
+                customer_country = db.execute("SELECT country_code, country FROM customers WHERE id=?", (effective["customer_id"],)).fetchone()
+                if customer_country:
+                    country_code = str(customer_country["country_code"] or "").strip().upper()
+                    if not country_code and str(customer_country["country"] or "").strip().lower() in ("sweden", "sverige"):
+                        country_code = "SE"
+                    effective["contract_country"] = country_code
+                    body["contract_country"] = country_code
             for field in ("start_date", "end_date"):
                 if effective.get(field):
                     try:
@@ -4724,13 +4936,28 @@ async function go(){const m=document.getElementById('m');m.className='';
                 return self._send(400, {"error": "default_hourly_rate must be finite and non-negative"})
             calculation = None
             if effective.get("start_date") and effective.get("end_date"):
-                calculation = calculate_contract_budget(effective["start_date"], effective["end_date"], rate, weekly_hours)
+                try:
+                    calculation = calculate_contract_budget(effective["start_date"], effective["end_date"], rate, weekly_hours, db, effective.get("contract_country", ""), effective.get("monthly_hours_json", effective.get("monthly_overrides", {})))
+                except ValueError as exc:
+                    return self._send(400, {"error": str(exc)})
+                body["contract_country"] = calculation["country_code"]
+                body["monthly_hours_json"] = json.dumps(calculation["monthly_overrides"], separators=(",", ":"), sort_keys=True)
+            elif "monthly_hours_json" in body:
+                raw_monthly = body.get("monthly_hours_json")
+                if isinstance(raw_monthly, str):
+                    try:
+                        raw_monthly = json.loads(raw_monthly or "{}")
+                    except (TypeError, ValueError, json.JSONDecodeError):
+                        return self._send(400, {"error": "monthly_hours_json must be valid JSON"})
+                if not isinstance(raw_monthly, dict):
+                    return self._send(400, {"error": "monthly_hours_json must be a JSON object keyed by YYYY-MM"})
+                body["monthly_hours_json"] = json.dumps(raw_monthly, separators=(",", ":"), sort_keys=True)
             if calculation and not manual:
                 body["total_budget"] = calculation["calculated_budget"]
             elif exists and manual and body.get("total_budget") in (None, ""):
                 body["total_budget"] = existing["total_budget"]
             cols = "name, supplier_contract_id, client_name, supplier_entity, start_date, end_date, currency, total_budget, opening_remaining_budget, default_hourly_rate, default_task_label, default_period_hours, overtime_rate, standby_rate, travel_rate, worker_name, worker_email, worker_phone, worker_color, client_contact_name, client_contact_email, client_contact_phone, client_contact_color, supplier_contact_name, supplier_contact_email, supplier_contact_phone, supplier_contact_color, time_reporter_name, time_reporter_email, time_reporter_phone, time_reporter_color, time_reporter_same_as_worker, notice_text, allow_pdf_attachment, status, is_default"
-            extra_cols = [c for c in ("customer_id", "billing_email", "weekly_hours", "budget_manual_override") if not exists or c in body]
+            extra_cols = [c for c in ("customer_id", "billing_email", "weekly_hours", "budget_manual_override", "contract_country", "monthly_hours_json") if not exists or c in body]
             if extra_cols:
                 cols += ", " + ", ".join(extra_cols)
             clist = cols.replace(", ", ",").split(",")
@@ -4738,7 +4965,8 @@ async function go(){const m=document.getElementById('m');m.className='';
             for c in clist:
                 v = body.get(c)
                 if v is None or v == "":
-                    if c.endswith(("budget", "rate", "hours")): v = 0 if c != "opening_remaining_budget" else None
+                    if c == "monthly_hours_json": v = "{}"
+                    elif c.endswith(("budget", "rate", "hours")): v = 0 if c != "opening_remaining_budget" else None
                     elif c in ("status",): v = "active"
                     elif c in ("allow_pdf_attachment", "is_default", "time_reporter_same_as_worker"): v = 1 if c != "is_default" else 0
                     elif c == "currency": v = "SEK"
@@ -4954,6 +5182,141 @@ async function go(){const m=document.getElementById('m');m.className='';
             db.execute("UPDATE customers SET logo_data=?, logo_source=?, logo_url='', updated_at=datetime('now') WHERE id=?", (data_uri, source, customer_id))
             db.commit()
             return self._send(200, {"ok": True, "logo_data": data_uri, "logo_source": source})
+        linked_work_match = re.fullmatch(r"/api/customers/([^/]+)/linked-work", path)
+        if linked_work_match:
+            me = self._user()
+            if not me: return self._send(401, {"error": "Not logged in"})
+            if not _can_manage_customer(me): return self._send(403, {"error": CUSTOMER_MANAGEMENT_ERROR})
+            customer_id = linked_work_match.group(1)
+            customer = db.execute("SELECT * FROM customers WHERE id=?", (customer_id,)).fetchone()
+            if not customer: return self._send(404, {"error": "customer not found"})
+            kind = str(body.get("kind") or "")
+            mode = str(body.get("mode") or "")
+            if kind not in ("contract", "program", "entity", "time_report") or mode not in ("create", "link"):
+                return self._send(400, {"error": "valid kind and mode are required"})
+            if kind == "contract" and not _perms(me)["can_manage_contracts"] and me["role"] != "admin":
+                return self._send(403, {"error": "Contract management not enabled for your user type"})
+            if kind == "program" and not _can_manage_programs(me):
+                return self._send(403, {"error": "Program management not enabled for your user type"})
+            if kind == "time_report" and not _perms(me)["can_time_report"] and me["role"] != "admin":
+                return self._send(403, {"error": "Time reporting is not enabled for your user type"})
+            record_id = str(body.get("id") or "").strip()
+            if mode == "link" and not record_id:
+                return self._send(400, {"error": "Select a record to link"})
+            if kind in ("contract", "program", "entity") and mode == "create" and not str(body.get("name") or "").strip():
+                return self._send(400, {"error": "name required"})
+            if kind == "contract":
+                country = str(customer["country_code"] or "").upper()
+                if not country and str(customer["country"] or "").lower() in ("sweden", "sverige"):
+                    country = "SE"
+                if mode == "link":
+                    contract = db.execute("SELECT * FROM contracts WHERE id=?", (record_id,)).fetchone()
+                    if not contract: return self._send(404, {"error": "contract not found"})
+                    if str(contract["customer_id"] or "").strip(): return self._send(409, {"error": "contract is already linked to a customer"})
+                    db.execute("UPDATE contracts SET customer_id=?, client_name=?, contract_country=CASE WHEN contract_country='' THEN ? ELSE contract_country END, updated_at=datetime('now') WHERE id=?", (customer_id, customer["name"], country, record_id))
+                else:
+                    record_id = "CTR-" + uuid.uuid4().hex[:6].upper()
+                    try:
+                        rate = float(body.get("default_hourly_rate", 0) or 0)
+                        weekly_hours = float(body.get("weekly_hours", 40) or 40)
+                    except (TypeError, ValueError):
+                        return self._send(400, {"error": "Hourly rate and weekly hours must be numbers"})
+                    if not math.isfinite(rate) or rate < 0 or not math.isfinite(weekly_hours) or weekly_hours <= 0:
+                        return self._send(400, {"error": "Invalid hourly rate or weekly hours"})
+                    start_date = str(body.get("start_date") or "") or None
+                    end_date = str(body.get("end_date") or "") or None
+                    total_budget = 0.0
+                    monthly_json = "{}"
+                    if start_date and end_date:
+                        try:
+                            calculation = calculate_contract_budget(start_date, end_date, rate, weekly_hours, db, country, body.get("monthly_hours_json", {}))
+                        except ValueError as exc:
+                            return self._send(400, {"error": str(exc)})
+                        total_budget = calculation["calculated_budget"]
+                        monthly_json = json.dumps(calculation["monthly_overrides"], separators=(",", ":"), sort_keys=True)
+                    currency = str(body.get("currency") or "SEK").strip().upper()
+                    if not re.fullmatch(r"[A-Z]{3}", currency): return self._send(400, {"error": "currency must be a three-letter code"})
+                    db.execute("""INSERT INTO contracts (id, name, supplier_contract_id, client_name, customer_id, contract_country,
+                        start_date, end_date, currency, total_budget, default_hourly_rate, weekly_hours, monthly_hours_json, status, created_at, updated_at)
+                        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,'active',datetime('now'),datetime('now'))""",
+                        (record_id, str(body["name"]).strip(), str(body.get("supplier_contract_id") or "").strip(), customer["name"], customer_id, country,
+                         start_date, end_date, currency, total_budget, rate, weekly_hours, monthly_json))
+            elif kind == "program":
+                if mode == "link":
+                    program = db.execute("SELECT * FROM programs WHERE id=?", (record_id,)).fetchone()
+                    if not program: return self._send(404, {"error": "program not found"})
+                    if str(program["customer_id"] or "").strip(): return self._send(409, {"error": "program is already linked to a customer"})
+                    db.execute("UPDATE programs SET customer_id=?, customer=? WHERE id=?", (customer_id, customer["name"], record_id))
+                else:
+                    record_id = "PRG-" + uuid.uuid4().hex[:6].upper()
+                    sort_order = db.execute("SELECT COALESCE(MAX(sort_order),-1)+1 FROM programs").fetchone()[0]
+                    db.execute("""INSERT INTO programs (id, name, code, description, owner, status, customer, customer_id, program_type, color, sort_order)
+                        VALUES (?,?,?,?,?,'active',?,?, 'transformation','#0a6ed1',?)""",
+                        (record_id, str(body["name"]).strip(), str(body.get("code") or "").strip(), str(body.get("description") or "").strip(),
+                         str(body.get("owner") or "").strip(), customer["name"], customer_id, sort_order))
+            elif kind == "entity":
+                if mode == "link":
+                    entity = db.execute("SELECT * FROM entities WHERE id=?", (record_id,)).fetchone()
+                    if not entity: return self._send(404, {"error": "entity not found"})
+                    if str(entity["customer_id"] or "").strip(): return self._send(409, {"error": "entity is already linked to a customer"})
+                    db.execute("UPDATE entities SET customer_id=?, updated_at=datetime('now') WHERE id=?", (customer_id, record_id))
+                else:
+                    name = str(body["name"]).strip()
+                    if db.execute("SELECT 1 FROM entities WHERE name=? COLLATE NOCASE", (name,)).fetchone():
+                        return self._send(409, {"error": "entity name already exists"})
+                    record_id = "ENT-" + uuid.uuid4().hex[:6].upper()
+                    db.execute("""INSERT INTO entities (id, name, code, legal_name, country, city, parent_id, lead_username, status, notes, customer_id, created_at, updated_at)
+                        VALUES (?,?,?,?,?,?,NULL,'','active','',?,datetime('now'),datetime('now'))""",
+                        (record_id, name, str(body.get("code") or "").strip(), str(body.get("legal_name") or "").strip(),
+                         str(body.get("country") or customer["country"] or "").strip(), str(body.get("city") or "").strip(), customer_id))
+            else:
+                program_id = str(body.get("program_id") or "").strip()
+                contract_id = str(body.get("contract_id") or "").strip()
+                program = db.execute("SELECT * FROM programs WHERE id=? AND customer_id=?", (program_id, customer_id)).fetchone()
+                contract = db.execute("SELECT * FROM contracts WHERE id=? AND customer_id=?", (contract_id, customer_id)).fetchone()
+                if not program or not contract:
+                    return self._send(400, {"error": "Choose a program and contract linked to this customer"})
+                if mode == "link":
+                    report = db.execute("SELECT * FROM time_reports WHERE id=?", (record_id,)).fetchone()
+                    if not report: return self._send(404, {"error": "time report not found"})
+                    if report["owner"] != me["username"] and me["role"] != "admin": return self._send(403, {"error": "forbidden"})
+                    linked_customer = db.execute("""SELECT 1 FROM time_reports r LEFT JOIN contracts c ON c.id=r.contract_id LEFT JOIN programs p ON p.id=r.program_id
+                        WHERE r.id=? AND (c.customer_id<>'' OR p.customer_id<>'')""", (record_id,)).fetchone()
+                    if linked_customer: return self._send(409, {"error": "time report is already linked to a customer"})
+                    if report["status"] != "draft" and me["role"] != "admin": return self._send(409, {"error": "time report is locked"})
+                else:
+                    try:
+                        period_start = date.fromisoformat(str(body.get("period_start") or ""))
+                        period_end = date.fromisoformat(str(body.get("period_end") or ""))
+                    except ValueError:
+                        return self._send(400, {"error": "valid period_start and period_end are required"})
+                    if period_end < period_start or period_start.isoformat()[:7] != period_end.isoformat()[:7]:
+                        return self._send(400, {"error": "Period must be one calendar month"})
+                    worker = str(body.get("worker_name") or me["username"]).strip()
+                    if worker != me["username"] and me["role"] != "admin": return self._send(403, {"error": "you can only create your own time reports"})
+                    period = period_start.isoformat()[:7]
+                    duplicate = db.execute("SELECT id FROM time_reports WHERE program_id=? AND contract_id=? AND period=? AND COALESCE(worker_name,owner)=?", (program_id, contract_id, period, worker)).fetchone()
+                    if duplicate: return self._send(409, {"error": "A time report already exists for this program, contract, period and worker"})
+                    record_id = "TR-" + uuid.uuid4().hex[:6].upper()
+                    allocated = body.get("allocated_hours")
+                    if allocated is None: allocated = _contract_period_hours(db, dict(contract), period_start.isoformat())
+                    if allocated is not None:
+                        try:
+                            allocated = float(allocated)
+                        except (TypeError, ValueError):
+                            return self._send(400, {"error": "allocated_hours must be a number"})
+                        if not math.isfinite(allocated) or allocated < 0:
+                            return self._send(400, {"error": "allocated_hours must be finite and non-negative"})
+                    db.execute("""INSERT INTO time_reports (id, owner, project_id, period, period_start, period_end, status, program_id, contract_id, worker_name, version, allocated_hours, needs_link, created_at, updated_at)
+                        VALUES (?,?, '',?, ?,?,'draft',?,?,?,1,?,0,datetime('now'),datetime('now'))""",
+                        (record_id, me["username"], period, period_start.isoformat(), period_end.isoformat(), program_id, contract_id, worker, allocated))
+                    db.execute("INSERT OR IGNORE INTO program_contracts (program_id, contract_id, is_primary) VALUES (?,?,?)", (program_id, contract_id, 0))
+                    db.commit()
+                    return self._send(200, {"ok": True, "id": record_id, "kind": kind, "mode": mode})
+                db.execute("INSERT OR IGNORE INTO program_contracts (program_id, contract_id, is_primary) VALUES (?,?,0)", (program_id, contract_id))
+                db.execute("UPDATE time_reports SET program_id=?, contract_id=?, needs_link=0, updated_at=datetime('now') WHERE id=?", (program_id, contract_id, record_id))
+            db.commit()
+            return self._send(200, {"ok": True, "id": record_id, "kind": kind, "mode": mode})
         if path == "/api/customers":
             me = self._user()
             if not me: return self._send(401, {"error": "Not logged in"})
@@ -4968,7 +5331,7 @@ async function go(){const m=document.getElementById('m');m.className='';
             logo_data = ""
             logo_source = ""
             if is_new and body.get("auto_enrich") in (True, 1) and body.get("name"):
-                r = enrich_customer_from_web(body.get("name", ""), body.get("country", ""), body.get("country_code", ""))
+                r = enrich_customer_from_web(body.get("name", ""), body.get("country", ""), body.get("country_code", ""), body.get("website", ""), body.get("primary_contact_email", ""))
                 e = r["enriched"]
                 for k, v in e.items():
                     if k != "status" and v and not body.get(k): body[k] = v
@@ -5037,9 +5400,10 @@ async function go(){const m=document.getElementById('m');m.className='';
                     cursor = row["parent_id"] if row else None
                 if cursor:
                     return self._send(409, {"error": "existing entity hierarchy contains a cycle"})
-            cols = ["name","code","legal_name","country","city","parent_id","lead_username","status","notes"]
-            vals = [body.get(c) if body.get(c) not in (None, "") else ("active" if c == "status" else None if c == "parent_id" else "") for c in cols]
-            if db.execute("SELECT 1 FROM entities WHERE id=?", (eid,)).fetchone():
+            cols = ["name","code","legal_name","country","city","parent_id","lead_username","status","notes","customer_id"]
+            existing_entity = db.execute("SELECT * FROM entities WHERE id=?", (eid,)).fetchone()
+            vals = [body.get(c) if body.get(c) not in (None, "") else (existing_entity["customer_id"] if c == "customer_id" and existing_entity else ("active" if c == "status" else None if c == "parent_id" else "")) for c in cols]
+            if existing_entity:
                 db.execute(f"UPDATE entities SET {', '.join(c+'=?' for c in cols)}, updated_at=datetime('now') WHERE id=?", vals + [eid])
             else:
                 db.execute(f"INSERT INTO entities (id, {', '.join(cols)}, created_at, updated_at) VALUES (?, {', '.join('?' * len(cols))}, datetime('now'), datetime('now'))", [eid] + vals)
@@ -5405,7 +5769,7 @@ async function go(){const m=document.getElementById('m');m.className='';
             me = self._user()
             if not me: return self._send(401, {"error": "Not logged in"})
             if not _can_manage_customer(me): return self._send(403, {"error": CUSTOMER_MANAGEMENT_ERROR})
-            return self._send(200, enrich_customer_from_web(body.get("name", ""), body.get("country", ""), body.get("country_code", "")))
+            return self._send(200, enrich_customer_from_web(body.get("name", ""), body.get("country", ""), body.get("country_code", ""), body.get("website", ""), body.get("primary_contact_email", "")))
         if path.endswith("/refresh") and path.startswith("/api/customers/"):
             me = self._user()
             if not me: return self._send(401, {"error": "Not logged in"})
@@ -5413,7 +5777,9 @@ async function go(){const m=document.getElementById('m');m.className='';
             cid = path.split("/api/customers/")[-1].split("/")[0]
             cu = db.execute("SELECT * FROM customers WHERE id=?", (cid,)).fetchone()
             if not cu: return self._send(404, {"error": "not found"})
-            r = enrich_customer_from_web(cu["name"], cu["country"], cu["country_code"])
+            primary_contact = db.execute("SELECT email FROM customer_contacts WHERE customer_id=? AND is_primary=1 ORDER BY updated_at DESC, created_at DESC LIMIT 1", (cid,)).fetchone()
+            primary_email = (primary_contact["email"] if primary_contact else "") or cu["primary_contact_email"]
+            r = enrich_customer_from_web(cu["name"], cu["country"], cu["country_code"], cu["website"], primary_email)
             e = r["enriched"]
             if e:
                 db.execute("UPDATE customers SET legal_name=COALESCE(NULLIF(?, ''), legal_name), lei=COALESCE(NULLIF(?, ''), lei), org_number=COALESCE(NULLIF(?, ''), org_number), address=COALESCE(NULLIF(?, ''), address), city=COALESCE(NULLIF(?, ''), city), postal_code=COALESCE(NULLIF(?, ''), postal_code), industry=COALESCE(NULLIF(?, ''), industry), website=COALESCE(NULLIF(?, ''), website), logo_url=COALESCE(NULLIF(?, ''), logo_url), logo_data=COALESCE(NULLIF(?, ''), logo_data), logo_source=COALESCE(NULLIF(?, ''), logo_source), summary=COALESCE(NULLIF(?, ''), summary), enrichment_sources=?, enriched_at=datetime('now'), updated_at=datetime('now') WHERE id=?",
@@ -5701,8 +6067,16 @@ async function go(){const m=document.getElementById('m');m.className='';
             ver = (dup["version"] + 1) if (dup and body.get("create_new_version")) else 1
             rid = "TR-" + uuid.uuid4().hex[:6].upper()
             allocated = body.get("allocated_hours")
-            if allocated is not None and float(allocated) < 0:
-                return self._send(400, {"error": "allocated_hours cannot be negative"})
+            if allocated is None:
+                contract_row = db.execute("SELECT * FROM contracts WHERE id=?", (cid,)).fetchone()
+                allocated = _contract_period_hours(db, dict(contract_row) if contract_row else None, ps)
+            if allocated is not None:
+                try:
+                    allocated = float(allocated)
+                except (TypeError, ValueError):
+                    return self._send(400, {"error": "allocated_hours must be a number"})
+                if not math.isfinite(allocated) or allocated < 0:
+                    return self._send(400, {"error": "allocated_hours must be finite and non-negative"})
             db.execute("INSERT INTO time_reports (id, owner, project_id, period, period_start, period_end, status, program_id, contract_id, worker_name, version, allocated_hours, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,datetime('now'),datetime('now'))",
                        (rid, me["username"], project_id, period, ps, pe, "draft", pg, cid, worker, ver, allocated))
             log_history(db, rid, "Created", "Report", "New report", "draft", me["username"])

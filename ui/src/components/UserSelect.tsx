@@ -3,8 +3,9 @@ import { api } from '../lib/api';
 import { useHub } from '../store/HubContext';
 import { ErrorState, inputCls } from './ui';
 import { Modal, FormField, useToast } from './Dialog';
+import EmployerSelect from './EmployerSelect';
 
-const EMPTY_USER = { username: '', name: '', email: '', user_type: 'consultant' };
+const EMPTY_USER = { username: '', first_name: '', last_name: '', email: '', employer_company: '', employer_entity_id: '', user_type: 'consultant' };
 const USER_TYPES = ['admin', 'program_manager', 'consultant', 'client_stakeholder', 'viewer'];
 
 export default function UserSelect({ value, onChange, labelFilter, showAllToggle, onlyTimeReporters, className, ariaLabel = 'User', allowCreate = true }: {
@@ -39,11 +40,11 @@ export default function UserSelect({ value, onChange, labelFilter, showAllToggle
   if (labelFilter && !showAll) filtered = filtered.filter(user => (user.labels || '').toLowerCase().split(',').some((label: string) => labelFilter.includes(label.trim().toLowerCase())));
   const legacy = value && !users.some(user => user.username === value) ? [value] : [];
   const create = async () => {
-    if (!newUser.username.trim() || !newUser.name.trim()) return;
+    if (!newUser.username.trim() || !newUser.first_name.trim() || !newUser.last_name.trim()) return;
     setBusy(true);
     setError('');
     try {
-      const result = await api<any>('/users/add', 'POST', { username: newUser.username.trim(), name: newUser.name.trim(), email: newUser.email.trim(), user_type: newUser.user_type, invite: true });
+      const result = await api<any>('/users/add', 'POST', { username: newUser.username.trim(), first_name: newUser.first_name.trim(), last_name: newUser.last_name.trim(), email: newUser.email.trim(), employer_company: newUser.employer_company.trim(), employer_entity_id: newUser.employer_entity_id || null, user_type: newUser.user_type, invite: true });
       await load();
       onChange(result.username);
       setShowNew(false);
@@ -68,11 +69,12 @@ export default function UserSelect({ value, onChange, labelFilter, showAllToggle
       </div>
       {labelFilter && showAllToggle && <label className="mt-1 flex items-center gap-1 text-[10px] font-semibold text-slate-500"><input type="checkbox" checked={showAll} onChange={event => setShowAll(event.target.checked)} />Show all users</label>}
       {error && !showNew && <div className="mt-1"><ErrorState message={error} /></div>}
-      {showNew && <Modal title="New user" onClose={() => setShowNew(false)} footer={<><button type="button" onClick={() => setShowNew(false)} className="rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-semibold text-slate-600">Cancel</button><button type="button" onClick={() => void create()} disabled={busy || !newUser.username.trim() || !newUser.name.trim()} className="rounded-lg bg-navy px-3 py-1.5 text-xs font-semibold text-white disabled:opacity-40">{busy ? 'Creating…' : 'Create'}</button></>}>
+      {showNew && <Modal title="New user" onClose={() => setShowNew(false)} footer={<><button type="button" onClick={() => setShowNew(false)} className="rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-semibold text-slate-600">Cancel</button><button type="button" onClick={() => void create()} disabled={busy || !newUser.username.trim() || !newUser.first_name.trim() || !newUser.last_name.trim()} className="rounded-lg bg-navy px-3 py-1.5 text-xs font-semibold text-white disabled:opacity-40">{busy ? 'Creating…' : 'Create'}</button></>}>
         {error && <div className="mb-2"><ErrorState message={error} /></div>}
         <FormField label="Username *"><input autoFocus required value={newUser.username} onChange={event => setNewUser({ ...newUser, username: event.target.value })} className={inputCls + ' py-1.5 text-xs'} /></FormField>
-        <FormField label="Full Name *"><input required value={newUser.name} onChange={event => setNewUser({ ...newUser, name: event.target.value })} className={inputCls + ' py-1.5 text-xs'} /></FormField>
+        <div className="grid gap-3 sm:grid-cols-2"><FormField label="First Name *"><input required value={newUser.first_name} onChange={event => setNewUser({ ...newUser, first_name: event.target.value })} className={inputCls + ' py-1.5 text-xs'} /></FormField><FormField label="Last Name *"><input required value={newUser.last_name} onChange={event => setNewUser({ ...newUser, last_name: event.target.value })} className={inputCls + ' py-1.5 text-xs'} /></FormField></div>
         <FormField label="Email"><input type="email" value={newUser.email} onChange={event => setNewUser({ ...newUser, email: event.target.value })} className={inputCls + ' py-1.5 text-xs'} /></FormField>
+        <FormField label="Employer / Payroll Company"><EmployerSelect company={newUser.employer_company} entityId={newUser.employer_entity_id} onChange={(company, entityId) => setNewUser({ ...newUser, employer_company: company, employer_entity_id: entityId })} /></FormField>
         <FormField label="User Type"><select value={newUser.user_type} onChange={event => setNewUser({ ...newUser, user_type: event.target.value })} className={inputCls + ' py-1.5 text-xs'}>{USER_TYPES.map(type => <option key={type} value={type}>{type}</option>)}</select></FormField>
         <p className="text-[11px] leading-5 text-slate-500">No temporary password is stored or shown. If an email is supplied, The Hub sends a single-use password reset link.</p>
       </Modal>}
