@@ -31,7 +31,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse, parse_qs
 from xml.etree import ElementTree as ET
 
-from schema import SCHEMA, seed, seed_columns, seed_menu_catalogs, migrate_menu_configs, reset_role_menu, seed_starter_entities
+from schema import SCHEMA, seed, seed_columns, seed_menu_catalogs, migrate_menu_configs, reset_role_menu, seed_starter_entities, MOKAFOR_ADMIN_MIGRATION, migrate_mokafor_admin
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 PROJECT_ROOT = os.path.dirname(BASE_DIR)
@@ -725,8 +725,9 @@ def init_db():
         if c not in [r[1] for r in db.execute("PRAGMA table_info(contracts)")]: db.execute(ddl)
     for c, ddl in [("user_type","ALTER TABLE users ADD COLUMN user_type TEXT NOT NULL DEFAULT 'consultant'"),("can_time_report","ALTER TABLE users ADD COLUMN can_time_report INTEGER NOT NULL DEFAULT 1"),("can_approve_time","ALTER TABLE users ADD COLUMN can_approve_time INTEGER NOT NULL DEFAULT 0"),("can_expenses","ALTER TABLE users ADD COLUMN can_expenses INTEGER NOT NULL DEFAULT 1"),("can_manage_contracts","ALTER TABLE users ADD COLUMN can_manage_contracts INTEGER NOT NULL DEFAULT 0"),("can_manage_customers","ALTER TABLE users ADD COLUMN can_manage_customers INTEGER NOT NULL DEFAULT 0"),("can_edit_work","ALTER TABLE users ADD COLUMN can_edit_work INTEGER NOT NULL DEFAULT 1")]:
         if c not in [r[1] for r in db.execute("PRAGMA table_info(users)")]: db.execute(ddl)
-    db.execute("UPDATE users SET user_type='admin', can_time_report=1, can_approve_time=1, can_expenses=1, can_manage_contracts=1, can_manage_customers=1, can_edit_work=1 WHERE role='admin'")
-    db.execute("UPDATE users SET role='admin' WHERE user_type='admin'")
+    db.execute("UPDATE users SET user_type='admin', can_time_report=1, can_approve_time=1, can_expenses=1, can_manage_contracts=1, can_manage_customers=1, can_edit_work=1 WHERE role='admin' AND username<>'mokafor'")
+    db.execute("UPDATE users SET role='admin' WHERE user_type='admin' AND username<>'mokafor'")
+    migrate_mokafor_admin(db)
     for c, ddl in [("legal_name","ALTER TABLE customers ADD COLUMN legal_name TEXT NOT NULL DEFAULT ''"),("country_code","ALTER TABLE customers ADD COLUMN country_code TEXT NOT NULL DEFAULT ''"),("city","ALTER TABLE customers ADD COLUMN city TEXT NOT NULL DEFAULT ''"),("postal_code","ALTER TABLE customers ADD COLUMN postal_code TEXT NOT NULL DEFAULT ''"),("address","ALTER TABLE customers ADD COLUMN address TEXT NOT NULL DEFAULT ''"),("org_number","ALTER TABLE customers ADD COLUMN org_number TEXT NOT NULL DEFAULT ''"),("lei","ALTER TABLE customers ADD COLUMN lei TEXT NOT NULL DEFAULT ''"),("website","ALTER TABLE customers ADD COLUMN website TEXT NOT NULL DEFAULT ''"),("logo_url","ALTER TABLE customers ADD COLUMN logo_url TEXT NOT NULL DEFAULT ''"),("logo_data","ALTER TABLE customers ADD COLUMN logo_data TEXT NOT NULL DEFAULT ''"),("logo_source","ALTER TABLE customers ADD COLUMN logo_source TEXT NOT NULL DEFAULT ''"),("summary","ALTER TABLE customers ADD COLUMN summary TEXT NOT NULL DEFAULT ''"),("enrichment_sources","ALTER TABLE customers ADD COLUMN enrichment_sources TEXT NOT NULL DEFAULT ''"),("enriched_at","ALTER TABLE customers ADD COLUMN enriched_at TEXT")]:
         if c not in [r[1] for r in db.execute("PRAGMA table_info(customers)")]: db.execute(ddl)
     db.execute("""CREATE TABLE IF NOT EXISTS customer_contacts (

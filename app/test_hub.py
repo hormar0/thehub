@@ -135,6 +135,64 @@ try:
     s, r = call("/login", {"username": "mokafor", "password": "hub123"}); tok = r.get("token", "")
     _s, _ar = call("/login", {"username": "areinhart", "password": "hub123"}); atok = _ar.get("token", "")
     chk("login 200 + token", s == 200 and bool(tok))
+    mo_permission_keys = ("can_time_report", "can_approve_time", "can_expenses", "can_manage_contracts", "can_manage_customers", "can_edit_work")
+
+    def set_mokafor_consultant():
+        connection = _hub_server.get_db()
+        connection.execute("""UPDATE users SET role='user', user_type='consultant', can_time_report=1, can_approve_time=0,
+            can_expenses=1, can_manage_contracts=0, can_manage_customers=0, can_edit_work=1 WHERE username='mokafor'""")
+        connection.commit()
+        connection.close()
+
+    def user_role_row(username):
+        connection = _hub_server.get_db()
+        row = connection.execute("""SELECT role, user_type, can_time_report, can_approve_time, can_expenses,
+            can_manage_contracts, can_manage_customers, can_edit_work FROM users WHERE username=?""", (username,)).fetchone()
+        connection.close()
+        return dict(row) if row else {}
+
+    def mo_migration_marker_count():
+        connection = _hub_server.get_db()
+        count = connection.execute("SELECT COUNT(*) FROM schema_migrations WHERE name=?", (_hub_server.MOKAFOR_ADMIN_MIGRATION,)).fetchone()[0]
+        connection.close()
+        return count
+
+    s, fresh_mo_me = call("/me", tok=tok)
+    chk("fresh seed promotes exact username mokafor to full administrator", s == 200 and fresh_mo_me.get("username") == "mokafor" and fresh_mo_me.get("role") == "admin" and fresh_mo_me.get("user_type") == "admin" and all(fresh_mo_me.get("permissions", {}).get(key) is True for key in mo_permission_keys) and mo_migration_marker_count() == 1)
+    s, fresh_mo_customer = call("/customers", {"name": "MO Fresh Seed Admin", "auto_enrich": False}, tok=tok)
+    chk("fresh seed mokafor can POST customers with 200", s == 200 and fresh_mo_customer.get("id", "").startswith("CUST-"))
+    set_mokafor_consultant()
+    connection = _hub_server.get_db()
+    connection.execute("DELETE FROM schema_migrations WHERE name=?", (_hub_server.MOKAFOR_ADMIN_MIGRATION,))
+    connection.execute("INSERT INTO users (username,name,role,user_type,can_manage_customers) VALUES ('mo','MO Decoy','user','consultant',0)")
+    connection.commit()
+    connection.close()
+    _hub_server.init_db()
+    migrated_mo = user_role_row("mokafor")
+    s, migrated_mo_me = call("/me", tok=tok)
+    customer_status, existing_mo_customer = call("/customers", {"name": "MO Existing DB Admin", "auto_enrich": False}, tok=tok)
+    chk("existing DB migration sets every mokafor admin column once", migrated_mo.get("role") == "admin" and migrated_mo.get("user_type") == "admin" and all(migrated_mo.get(key) == 1 for key in mo_permission_keys) and mo_migration_marker_count() == 1)
+    chk("migrated mokafor POST customers returns 200 and me permissions are all true", customer_status == 200 and existing_mo_customer.get("id", "").startswith("CUST-") and s == 200 and all(migrated_mo_me.get("permissions", {}).get(key) is True for key in mo_permission_keys))
+    decoy_mo = user_role_row("mo")
+    chk("migration targets mokafor and never username mo", decoy_mo.get("role") == "user" and decoy_mo.get("user_type") == "consultant" and decoy_mo.get("can_manage_customers") == 0)
+    connection = _hub_server.get_db()
+    connection.execute("UPDATE users SET can_manage_customers=0 WHERE username='mokafor'")
+    connection.commit()
+    connection.close()
+    _hub_server.init_db()
+    capability_mo = user_role_row("mokafor")
+    chk("restart guard preserves later capability revocation", capability_mo.get("role") == "admin" and capability_mo.get("user_type") == "admin" and capability_mo.get("can_manage_customers") == 0 and mo_migration_marker_count() == 1)
+    set_mokafor_consultant()
+    _hub_server.init_db()
+    preserved_mo = user_role_row("mokafor")
+    chk("schema_migrations guard preserves later admin edits on restart", preserved_mo.get("role") == "user" and preserved_mo.get("user_type") == "consultant" and preserved_mo.get("can_manage_customers") == 0 and mo_migration_marker_count() == 1)
+    connection = _hub_server.get_db()
+    connection.execute("DELETE FROM users WHERE username='mo'")
+    connection.commit()
+    connection.close()
+    for mo_customer in (fresh_mo_customer, existing_mo_customer):
+        if mo_customer.get("id"):
+            call("/customers/delete", {"id": mo_customer["id"]}, tok=atok)
     s, consultant_menu = call("/menu-config", tok=tok)
     consultant_ids = [item["id"] for item in consultant_menu.get("sidebar_items", [])]
     chk("consultant menu includes Roadmap + App Store + Settings", s == 200 and all(item in consultant_ids for item in ("roadmap", "app_store", "settings")))

@@ -648,6 +648,11 @@ CREATE TABLE IF NOT EXISTS doc_repo (
     enabled INTEGER NOT NULL DEFAULT 0
 );
 
+CREATE TABLE IF NOT EXISTS schema_migrations (
+    name TEXT PRIMARY KEY,
+    applied_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
 CREATE TABLE IF NOT EXISTS evidence (
     id TEXT PRIMARY KEY,
     deliverable_id TEXT NOT NULL REFERENCES deliverables(id),
@@ -658,6 +663,32 @@ CREATE TABLE IF NOT EXISTS evidence (
     checked_date TEXT NOT NULL
 );
 """
+
+MOKAFOR_ADMIN_MIGRATION = "001_promote_mokafor_to_admin"
+
+
+def migrate_mokafor_admin(db: sqlite3.Connection):
+    db.execute("""CREATE TABLE IF NOT EXISTS schema_migrations (
+        name TEXT PRIMARY KEY,
+        applied_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+    )""")
+    if db.execute("SELECT 1 FROM schema_migrations WHERE name=?", (MOKAFOR_ADMIN_MIGRATION,)).fetchone():
+        return False
+    cursor = db.execute("""UPDATE users SET
+        role='admin',
+        user_type='admin',
+        can_time_report=1,
+        can_approve_time=1,
+        can_expenses=1,
+        can_manage_contracts=1,
+        can_manage_customers=1,
+        can_edit_work=1
+        WHERE username='mokafor'""")
+    if cursor.rowcount != 1:
+        return False
+    db.execute("INSERT OR IGNORE INTO schema_migrations (name) VALUES (?)", (MOKAFOR_ADMIN_MIGRATION,))
+    return True
+
 
 NAV_CATALOG_SEED = [
     ("home", "Program Overview", "home", 1, 0, "", "", 0),
