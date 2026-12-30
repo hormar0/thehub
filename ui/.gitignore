@@ -1,18 +1,6 @@
-<<<<<<< HEAD
-app/milestonehub.db
-app/server.log
-__pycache__/
-*.pyc
-=======
 node_modules/
-dist/
 logs/
 *.local
 .DS_Store
->>>>>>> vibe__redesign
-app/milestonehub.db
-app/server.log
-ui/node_modules/
-
-app/test_hub.py
-app/mail_outbox.log
+__pycache__/
+*.pyc

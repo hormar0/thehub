@@ -1,0 +1,11 @@
+app/milestonehub.db
+app/server.log
+app/mail_outbox.log
+app/*.db-wal
+app/*.db-shm
+app/*.db-journal
+.github_token
+__pycache__/
+*.pyc
+ui/logs/
+ui/node_modules/

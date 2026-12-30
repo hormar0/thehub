@@ -1,7 +1,7 @@
 {
   "name": "the-hub",
   "private": true,
-  "version": "1.1.0",
+  "version": "34.10.0",
   "type": "module",
   "scripts": {
     "dev": "vite",
@@ -9,8 +9,8 @@
     "typecheck": "tsc --noEmit",
     "preview": "vite preview",
     "postbuild": "echo \"UI built -> served by The Hub at http://127.0.0.1:8080 (NOT 4173; stop vite preview with: pkill -f vite)\"",
-    "prepreview": "echo \"NOTE: dev preview only on 4173 \u2014 the real app is http://127.0.0.1:8080 (run: update)\"",
-    "predev": "echo \"NOTE: dev preview only on 4173 \u2014 the real app is http://127.0.0.1:8080 (run: update)\""
+    "prepreview": "echo \"NOTE: dev preview only on 4173 — the real app is http://127.0.0.1:8080 (run: update)\"",
+    "predev": "echo \"NOTE: dev preview only on 4173 — the real app is http://127.0.0.1:8080 (run: update)\""
   },
   "dependencies": {
     "lucide-react": "0.462.0",
@@ -22,9 +22,9 @@
     "@types/react-dom": "18.3.1",
     "@vitejs/plugin-react": "4.3.4",
     "autoprefixer": "10.4.20",
-    "postcss": "8.4.49",
+    "postcss": "8.5.35",
     "tailwindcss": "3.4.15",
     "typescript": "5.6.3",
-    "vite": "5.4.11"
+    "vite": "6.4.6"
   }
 }

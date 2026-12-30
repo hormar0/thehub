@@ -1,349 +1,224 @@
-import { useEffect, useState } from 'react';
-import { api } from '../../lib/api';
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import { api, ApiError } from '../../lib/api';
+import { cn, parseDurationHours } from '../../utils';
+import { Card, EmptyState, ErrorState, LoadingState, inputCls } from '../ui';
+import { FormField, Modal } from '../Dialog';
+import RowActionMenu from '../RowActionMenu';
 import PeriodOverview from './PeriodOverview';
-import { Card, inputCls } from '../ui';
-import { cn } from '../../utils';
+import UserSelect from '../UserSelect';
+import GanttOverview from './GanttOverview';
+import { publishBreadcrumb } from '../BreadcrumbBar';
 
+const errorText = (reason: unknown) => reason instanceof ApiError ? String(reason.data?.error || reason.message) : String(reason);
+const fmtHm = (hours: number) => { const minutes = Math.round((hours || 0) * 60); return `${Math.floor(minutes / 60)}h ${minutes % 60}m`; };
+const fmtMoney = (value: number, currency = 'SEK') => `${(value || 0).toLocaleString('sv-SE', { maximumFractionDigits: 0 })} ${currency}`;
+const secondaryCls = 'rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-semibold text-slate-600';
+const primaryCls = 'rounded-lg bg-navy px-3 py-1.5 text-xs font-semibold text-white disabled:opacity-40';
 
+function NewPeriodModal({ onClose, onCreated, prefill }: { onClose: () => void; onCreated: (id: string) => void; prefill?: { year: number; month: number; week?: string } }) {
+  const now = new Date();
+  const [programs, setPrograms] = useState<any[]>([]);
+  const [contracts, setContracts] = useState<any[]>([]);
+  const [programId, setProgramId] = useState('');
+  const [contractId, setContractId] = useState('');
+  const [year, setYear] = useState(prefill?.year ?? now.getFullYear());
+  const [month, setMonth] = useState(prefill?.month ?? now.getMonth() + 1);
+  const [worker, setWorker] = useState('');
+  const [allocated, setAllocated] = useState('');
+  const [error, setError] = useState('');
+  const [duplicate, setDuplicate] = useState<any>(null);
+  const [busy, setBusy] = useState(false);
+  useEffect(() => {
+    api<any[]>('/programs').then(result => setPrograms((result || []).filter(program => program.status !== 'archived'))).catch(reason => setError(errorText(reason)));
+    api<any[]>('/contracts?status=active').then(result => setContracts(result || [])).catch(reason => setError(errorText(reason)));
+  }, []);
+  const linked = useMemo(() => contracts.filter(contract => (programs.find(program => program.id === programId)?.contract_ids || []).includes(contract.id)), [contracts, programs, programId]);
+  const daysInMonth = new Date(year, month, 0).getDate();
+  const periodStart = `${year}-${String(month).padStart(2, '0')}-01`;
+  const periodEnd = `${year}-${String(month).padStart(2, '0')}-${daysInMonth}`;
+  const selectedContract = contracts.find(contract => contract.id === contractId);
+  const submit = async (newVersion = false) => {
+    setBusy(true);
+    setError('');
+    setDuplicate(null);
+    try {
+      const result = await api<any>('/timereports/add', 'POST', { program_id: programId, contract_id: contractId, period: periodStart.slice(0, 7), period_start: periodStart, period_end: periodEnd, worker_name: worker || undefined, allocated_hours: allocated ? Number(allocated) : undefined, create_new_version: newVersion });
+      onCreated(result.id);
+    } catch (reason) {
+      if (reason instanceof ApiError && reason.data?.id) setDuplicate(reason.data);
+      else setError(errorText(reason));
+    } finally { setBusy(false); }
+  };
+  return (
+    <Modal title="New Period" onClose={onClose} footer={<><button type="button" onClick={onClose} className={secondaryCls}>Cancel</button><button type="button" onClick={() => submit(false)} disabled={busy || !programId || !contractId} className={primaryCls}>{busy ? 'Creating…' : 'Create period'}</button></>}>
+      {programs.length === 0 && <div className="mb-2 rounded-lg bg-amber-50 p-2 text-[11px] text-amber-800">No programs yet. Create one in Settings first.</div>}
+      <FormField label="Program *"><select value={programId} onChange={event => { setProgramId(event.target.value); setContractId(''); }} className={inputCls + ' py-1.5 text-xs'}><option value="">— choose program —</option>{programs.map(program => <option key={program.id} value={program.id}>{program.name}</option>)}</select></FormField>
+      <FormField label="Contract * (linked to program)"><select value={contractId} onChange={event => { setContractId(event.target.value); const contract = contracts.find(item => item.id === event.target.value); const programIds = String(contract?.program_ids || '').split(',').filter(Boolean); if (programIds.length === 1) setProgramId(programIds[0]); }} className={inputCls + ' py-1.5 text-xs'}><option value="">— choose contract —</option>{(programId ? linked : contracts).map(contract => <option key={contract.id} value={contract.id}>{contract.name} ({contract.supplier_contract_id || contract.id})</option>)}</select></FormField>
+      <div className="grid grid-cols-2 gap-2"><FormField label="Month"><select value={month} onChange={event => setMonth(Number(event.target.value))} className={inputCls + ' py-1.5 text-xs'}>{Array.from({ length: 12 }, (_, index) => index + 1).map(monthNumber => <option key={monthNumber} value={monthNumber}>{new Date(2000, monthNumber - 1).toLocaleDateString('en-GB', { month: 'long' })}</option>)}</select></FormField><FormField label="Year"><select value={year} onChange={event => setYear(Number(event.target.value))} className={inputCls + ' py-1.5 text-xs'}>{Array.from({ length: 5 }, (_, index) => now.getFullYear() - 2 + index).map(option => <option key={option}>{option}</option>)}</select></FormField></div>
+      <div className="mb-2 rounded-lg bg-slate-50 px-2 py-1 text-[11px] tabular text-slate-500">Period: {periodStart} → {periodEnd}</div>
+      <FormField label="Worker"><UserSelect ariaLabel="Period worker" onlyTimeReporters value={worker} onChange={setWorker} className="mb-2" /></FormField>
+      <FormField label={`Allocated hours (blank = ${periodStart.slice(0, 7)} contract calendar)`}><input aria-label="Allocated hours" type="number" min="0" step="any" value={allocated} onChange={event => setAllocated(event.target.value)} className={inputCls + ' py-1.5 text-xs'} /><p className="mt-1 text-[10px] text-slate-500">Monthly overrides and {selectedContract?.contract_country || 'weekday'} holidays are applied automatically. Legacy fallback: {selectedContract?.default_period_hours ?? 0} hours.</p></FormField>
+      {duplicate && <div className="mb-2 rounded-lg bg-amber-50 p-2 text-[11px] text-amber-800">A report already exists (v{duplicate.next_version - 1}). <button type="button" className="font-bold underline" onClick={() => submit(true)}>Create new version v{duplicate.next_version}</button></div>}
+      {error && <ErrorState message={error} />}
+    </Modal>
+  );
+}
 
-
-function fmtHm(h: number) {
-  const m = Math.round(h * 60);
-  const hh = Math.floor(m / 60), mm = m % 60;
-  return `${hh}h${mm ? ' ' + mm + 'm' : ' 0m'}`;
+function LinkModal({ reportId, onClose, onLinked }: { reportId: string; onClose: () => void; onLinked: () => void }) {
+  const [programs, setPrograms] = useState<any[]>([]);
+  const [contracts, setContracts] = useState<any[]>([]);
+  const [programId, setProgramId] = useState('');
+  const [contractId, setContractId] = useState('');
+  const [error, setError] = useState('');
+  useEffect(() => {
+    api<any[]>('/programs').then(setPrograms).catch(reason => setError(errorText(reason)));
+    api<any[]>('/contracts?status=active').then(setContracts).catch(reason => setError(errorText(reason)));
+  }, []);
+  return (
+    <Modal title={`Link report ${reportId}`} onClose={onClose} footer={<><button type="button" onClick={onClose} className={secondaryCls}>Cancel</button><button type="button" onClick={async () => { try { await api('/timereport/' + reportId + '/link', 'POST', { program_id: programId, contract_id: contractId }); onLinked(); } catch (reason) { setError(errorText(reason)); } }} disabled={!programId || !contractId} className={primaryCls}>Link</button></>}>
+      <FormField label="Program"><select value={programId} onChange={event => setProgramId(event.target.value)} className={inputCls + ' mb-2 py-1.5 text-xs'}><option value="">— program —</option>{programs.map(program => <option key={program.id} value={program.id}>{program.name}</option>)}</select></FormField>
+      <FormField label="Contract"><select value={contractId} onChange={event => setContractId(event.target.value)} className={inputCls + ' py-1.5 text-xs'}><option value="">— contract —</option>{contracts.map(contract => <option key={contract.id} value={contract.id}>{contract.name}</option>)}</select></FormField>
+      {error && <div className="mt-2"><ErrorState message={error} /></div>}
+    </Modal>
+  );
 }
 
 function ReportsOverview({ onOpen }: { onOpen: (id: string) => void }) {
+  const [reports, setReports] = useState<any[] | null>(null);
+  const [programs, setPrograms] = useState<any[]>([]);
+  const [contracts, setContracts] = useState<any[]>([]);
   const [showNew, setShowNew] = useState(false);
-  const [reps, setReps] = useState<any[] | null>(null);
-  const [t, setT] = useState<any>(null);
-  const [budget, setBudget] = useState(0);
-  const load = () => api<any[]>('/timereports').then(setReps).catch(() => {});
+  const [linkId, setLinkId] = useState<string | null>(null);
+  const [error, setError] = useState('');
+  const [filters, setFilters] = useState({ q: '', program_id: '', contract_id: '', supplier_entity: '' });
+  const load = useCallback(() => {
+    const params = new URLSearchParams(Object.fromEntries(Object.entries(filters).filter(([, value]) => value)));
+    api<any[]>('/timereports' + (params.toString() ? '?' + params : '')).then(setReports).catch(reason => setError(errorText(reason)));
+  }, [filters]);
+  useEffect(() => { load(); }, [load]);
   useEffect(() => {
-    load();
-    api<any>('/timereport').then(setT).catch(() => {});
-    api<any>('/settings').then(s => {
-      const b = (s.program_settings || []).find((x: any) => x.key === 'time_budget_monthly_hours');
-      setBudget(parseFloat(b?.value || '0') || 0);
-    }).catch(() => {});
+    api<any[]>('/programs').then(setPrograms).catch(reason => setError(errorText(reason)));
+    api<any[]>('/contracts?status=active').then(setContracts).catch(reason => setError(errorText(reason)));
   }, []);
-  if (!reps) return <div className="text-sm text-slate-400">Loading…</div>;
-  const drafts = reps.filter(r => r.status === 'draft').length;
-  const hoursByRep: Record<string, number> = {};
-  (t?.entries || []).forEach((e: any) => {
-    const rep = reps.find(r => e.day && e.day >= r.period_start && e.day <= r.period_end);
-    if (rep) hoursByRep[rep.id] = (hoursByRep[rep.id] || 0) + e.hours;
-  });
+  const suppliers = Array.from(new Set(contracts.map(contract => contract.supplier_entity).filter(Boolean)));
+  const statusPill = (status: string) => status === 'approved' || status === 'paid' ? 'bg-emerald-100 text-emerald-700' : status === 'submitted' ? 'bg-amber-100 text-amber-800' : 'bg-slate-100 text-slate-600';
   return (
-    <div>
-      <div className="mb-2 flex items-center">
-        <h2 className="text-lg font-bold text-navy">
-          Time Reports {drafts > 0 && <span className="ml-1 rounded-full bg-amber-100 px-1.5 py-0.5 align-middle text-[10px] font-bold text-amber-800">{drafts}</span>}
-        </h2>
-        <span className="flex-1" />
-        <button onClick={() => setShowNew(true)} className="rounded-lg bg-navy px-3 py-1.5 text-xs font-semibold text-white hover:bg-navy-deep">+ New Period</button>
-      </div>
-      {showNew && <NewPeriodModal existing={reps} onClose={() => setShowNew(false)} onCreated={(id) => { setShowNew(false); load(); onOpen(id); }} />}
-      <div className="mb-3 flex flex-wrap items-center gap-2">
-        <input placeholder="Search by contract name or ID" className={cn(inputCls, 'w-64 py-1.5 text-xs')} />
-        <select className={cn(inputCls, 'w-auto py-1.5 text-xs')}><option>Created: newest</option></select>
-        <select className={cn(inputCls, 'w-auto py-1.5 text-xs')}><option>PayExpress</option></select>
-        <button className="rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs font-semibold text-slate-600">All filters</button>
-      </div>
-      <Card className="overflow-x-auto p-0">
-        <table className="w-full min-w-[1000px] text-xs">
-          <thead>
-            <tr className="border-b border-slate-200 text-left text-[10px] uppercase tracking-wide text-slate-400">
-              {['Period', 'Time Report ID', 'Worker', 'Contract Name / ID', 'Client / Hiring Manager', 'Reported Time', 'Remaining Time / Budget', 'Status'].map(h => <th key={h} className="px-3 py-2">{h}</th>)}
-            </tr>
-          </thead>
-          <tbody>
-            {reps.map(r => {
-              const hrs = hoursByRep[r.id] || 0;
-              const rem = budget ? Math.max(0, budget - hrs) : null;
-              return (
-                <tr key={r.id} onClick={() => onOpen(r.id)} className="cursor-pointer border-b border-slate-100 hover:bg-slate-50">
-                  <td className="px-3 py-2 tabular">{r.period_start?.slice(0, 7)}</td>
-                  <td className="px-3 py-2">{r.id}</td>
-                  <td className="px-3 py-2">{r.owner}</td>
-                  <td className="px-3 py-2">{r.project_name || r.project_id}</td>
-                  <td className="px-3 py-2 text-slate-400">—</td>
-                  <td className="px-3 py-2 font-bold tabular">{fmtHm(hrs)}</td>
-                  <td className="px-3 py-2 tabular text-slate-500">{rem !== null ? fmtHm(rem) : '—'}</td>
-                  <td className="px-3 py-2">
-                    {r.status === 'approved'
-                      ? <span className="rounded-full bg-emerald-100 px-2 py-0.5 text-[10px] font-semibold text-emerald-700">Approved</span>
-                      : <span className="cursor-pointer rounded-full border-2 border-amber-400 bg-slate-100 px-2 py-0.5 text-[10px] font-semibold text-slate-600">Draft</span>}
-                  </td>
-                </tr>
-              );
-            })}
-            {reps.length === 0 && <tr><td colSpan={8} className="px-3 py-4 text-center text-slate-400">No reports yet.</td></tr>}
-          </tbody>
-        </table>
-      </Card>
+    <div className="min-w-0">
+      <div className="mb-2 flex items-center gap-2"><h2 className="text-lg font-bold text-navy">Time Reports {reports && <span className="ml-1 rounded-full bg-navy/10 px-1.5 py-0.5 align-middle text-[10px] font-bold text-navy tabular">{reports.length}</span>}</h2><span className="flex-1" /><button type="button" onClick={() => setShowNew(true)} className={primaryCls}>+ New Period</button></div>
+      {error && <div className="mb-2"><ErrorState message={error} /></div>}
+      <div className="mb-3 grid grid-cols-1 gap-2 sm:grid-cols-2 xl:grid-cols-4"><input aria-label="Search time reports" value={filters.q} onChange={event => setFilters({ ...filters, q: event.target.value })} placeholder="Search period, ID, contract, program" className={inputCls + ' py-1.5 text-xs'} /><select aria-label="Supplier filter" value={filters.supplier_entity} onChange={event => setFilters({ ...filters, supplier_entity: event.target.value })} className={inputCls + ' py-1.5 text-xs'}><option value="">All suppliers</option>{suppliers.map(supplier => <option key={supplier}>{supplier}</option>)}</select><select aria-label="Program filter" value={filters.program_id} onChange={event => setFilters({ ...filters, program_id: event.target.value, contract_id: '' })} className={inputCls + ' py-1.5 text-xs'}><option value="">All Programs</option>{programs.map(program => <option key={program.id} value={program.id}>{program.name}</option>)}</select><select aria-label="Contract filter" value={filters.contract_id} onChange={event => setFilters({ ...filters, contract_id: event.target.value })} className={inputCls + ' py-1.5 text-xs'}><option value="">All Contracts</option>{contracts.filter(contract => !filters.program_id || (programs.find(program => program.id === filters.program_id)?.contract_ids || []).includes(contract.id)).map(contract => <option key={contract.id} value={contract.id}>{contract.name}</option>)}</select></div>
+      {!reports && !error ? <LoadingState /> : reports?.length === 0 ? <EmptyState>No created time reports match these filters.</EmptyState> : <>
+        <Card className="hidden min-w-0 overflow-hidden p-0 md:block"><div className="max-w-full overflow-x-auto"><table className="w-full min-w-[900px] text-xs"><thead><tr className="border-b border-slate-200 text-left text-[10px] uppercase text-slate-400">{['Period', 'Time Report ID', 'Status', 'Worker', 'Program', 'Contract Name / ID', 'Client / Hiring', 'Hours / Amount', ''].map(header => <th key={header} className="px-3 py-2">{header}</th>)}</tr></thead><tbody>{reports?.map(report => <tr key={report.id} role="link" tabIndex={0} onClick={() => onOpen(report.id)} onKeyDown={event => { if (event.key === 'Enter') onOpen(report.id); }} className="cursor-pointer border-b border-slate-100 hover:bg-slate-50"><td className="px-3 py-2 tabular">{report.period || report.period_start?.slice(0, 7)}</td><td className="px-3 py-2">{report.id}{report.version > 1 ? ` v${report.version}` : ''}</td><td className="px-3 py-2"><span className={cn('rounded-full px-2 py-0.5 text-[10px] font-semibold', statusPill(report.status))}>{report.status}</span>{report.needs_link === 1 && <span className="ml-1 rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-bold text-amber-800">Needs Link</span>}</td><td className="px-3 py-2">{report.worker_name || report.owner}</td><td className="px-3 py-2">{report.program_name || '—'}</td><td className="px-3 py-2">{report.contract_name || report.legacy_raw_label || '—'}<div className="text-[10px] text-slate-400">{report.supplier_contract_id || ''}</div></td><td className="px-3 py-2">{report.client_name || '—'}</td><td className="px-3 py-2 tabular">{fmtHm(report.reported_hours)} · {fmtMoney(report.reported_amount, report.currency)}</td><td className="px-3 py-2 text-right"><RowActionMenu label={`Actions for ${report.id}`} actions={[{ label: 'Open report', onClick: () => onOpen(report.id) }, ...(report.needs_link === 1 ? [{ label: 'Link program and contract', onClick: () => setLinkId(report.id) }] : [])]} /></td></tr>)}</tbody></table></div></Card>
+        <div className="space-y-2 md:hidden">{reports?.map(report => <Card key={report.id} className="min-w-0 p-3"><button type="button" onClick={() => onOpen(report.id)} className="block w-full text-left"><div className="flex flex-wrap items-center gap-2"><span className="text-sm font-bold text-navy">{report.period || report.period_start?.slice(0, 7)}</span><span className={cn('rounded-full px-2 py-0.5 text-[10px] font-semibold', statusPill(report.status))}>{report.status}</span>{report.needs_link === 1 && <span className="rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-bold text-amber-800">Needs Link</span>}</div><div className="mt-1 text-[11px] text-slate-500">{report.id}{report.version > 1 ? ` v${report.version}` : ''} · {report.worker_name || report.owner}</div><div className="mt-0.5 break-words text-[11px]">{report.program_name || '—'} · {report.contract_name || '—'}</div><div className="text-[11px] text-slate-500">Client: {report.client_name || '—'} · {fmtHm(report.reported_hours)} · {fmtMoney(report.reported_amount, report.currency)}</div></button><div className="mt-1 flex justify-end"><RowActionMenu label={`Actions for ${report.id}`} actions={[{ label: 'Open report', onClick: () => onOpen(report.id) }, ...(report.needs_link === 1 ? [{ label: 'Link program and contract', onClick: () => setLinkId(report.id) }] : [])]} /></div></Card>)}</div>
+      </>}
+      {showNew && <NewPeriodModal onClose={() => setShowNew(false)} onCreated={id => { setShowNew(false); load(); onOpen(id); }} />}
+      {linkId && <LinkModal reportId={linkId} onClose={() => setLinkId(null)} onLinked={() => { setLinkId(null); load(); }} />}
     </div>
   );
 }
 
-function NewPeriodModal({ existing, onClose, onCreated }: { existing: any[]; onClose: () => void; onCreated: (id: string) => void }) {
-  const now = new Date();
-  const [year, setYear] = useState(now.getFullYear());
-  const [month, setMonth] = useState(now.getMonth() + 1);
-  const [projectId, setProjectId] = useState('');
-  const [owner, setOwner] = useState('A. Reinhart');
-  const [users, setUsers] = useState<any[]>([]);
-  const [projects, setProjects] = useState<any[]>([]);
-  const [programs, setPrograms] = useState<any[]>([]);
-  const [err, setErr] = useState('');
+function ReportDetail({ reportId, onBack, initialTab, initialWeek }: { reportId: string; onBack: () => void; initialTab?: string; initialWeek?: string }) {
+  const [detail, setDetail] = useState<any>(null);
+  const [tab, setTab] = useState(initialTab || 'Overview');
+  const [error, setError] = useState('');
+  const load = useCallback(() => api<any>('/timereport/' + reportId + '/detail').then(setDetail).catch(reason => setError(errorText(reason))), [reportId]);
+  useEffect(() => { load(); }, [load]);
   useEffect(() => {
-    api<any>('/program').then(d => setProjects(d.projects || [])).catch(() => {});
-    api<any[]>('/programs').then(setPrograms).catch(() => {});
-    api<any[]>('/users').then(u => { setUsers(u || []); if (u?.length && !owner) setOwner(u[0].username); }).catch(() => {});
-  }, []);
-  const daysInMonth = new Date(year, month, 0).getDate();
-  const ps = `${year}-${String(month).padStart(2, '0')}-01`;
-  const pe = `${year}-${String(month).padStart(2, '0')}-${daysInMonth}`;
-  const dup = existing.find(r => r.project_id === projectId && r.period_start === ps);
-  const submit = async () => {
-    if (!projectId || dup) return;
-    try {
-      const r = await api<any>('/timereports/add', 'POST', { owner, project_id: projectId, period_start: ps, period_end: pe });
-      onCreated(r.id);
-    } catch (e: any) {
-      let msg = String(e);
-      try { msg = JSON.parse(String(e).replace(/^Error: /, '')).error || msg; } catch {}
-      setErr(msg);
+    if (!detail?.report) return;
+    const report = detail.report;
+    publishBreadcrumb({
+      items: [{ label: 'Time Reporting', view: 'time', onClick: onBack }, { label: `${report.period || report.period_start?.slice(0, 7)} · ${report.id}` }],
+      backLabel: 'Time Reports',
+      onBack,
+    });
+  }, [detail, onBack]);
+  if (!detail) return error ? <ErrorState message={error} /> : <LoadingState label="Loading report…" />;
+  if (detail.error) return <EmptyState>Report not found.</EmptyState>;
+  const report = detail.report;
+  return (
+    <div className="min-w-0">
+      <div className="mb-2 flex flex-wrap items-center gap-2 text-xs text-slate-500"><span>{report.period_start} → {report.period_end}</span><span className={cn('rounded-full px-2 py-0.5 text-[10px] font-bold', report.status === 'approved' ? 'bg-emerald-100 text-emerald-700' : report.status === 'submitted' ? 'bg-amber-100 text-amber-800' : 'bg-slate-100 text-slate-600')}>{report.status}</span><span>{report.id} · Version {report.version || 1} · {report.worker_name || report.owner}</span>{detail.program && <span className="rounded-full bg-navy/10 px-2 py-0.5 text-[10px] font-bold text-navy">{detail.program.name}</span>}{detail.contract && <span className="rounded-full bg-blue-100 px-2 py-0.5 text-[10px] font-bold text-blue-700">{detail.contract.name} ({detail.contract.supplier_contract_id || detail.contract.id})</span>}</div>
+      <div className="mb-3 flex flex-wrap gap-1">{['Overview', 'Time Entries', 'History'].map(item => <button type="button" key={item} aria-pressed={tab === item} onClick={() => setTab(item)} className={cn('rounded-lg border px-3 py-1.5 text-xs font-semibold', tab === item ? 'border-slate-300 bg-white text-navy' : 'border-transparent text-slate-500 hover:text-slate-700')}>{item}</button>)}</div>
+      {tab === 'Overview' && <PeriodOverview detail={detail} onChanged={load} />}
+      {tab === 'Time Entries' && <TimeEntries detail={detail} initialWeek={initialWeek} onChanged={load} />}
+      {tab === 'History' && <HistoryTab detail={detail} />}
+    </div>
+  );
+}
+
+function DurationCell({ value, disabled, label, onSave }: { value: number; disabled: boolean; label: string; onSave: (hours: number) => Promise<void> }) {
+  const [text, setText] = useState(value ? fmtHm(value) : '');
+  const [error, setError] = useState('');
+  const [saving, setSaving] = useState(false);
+  useEffect(() => { setText(value ? fmtHm(value) : ''); setError(''); }, [value]);
+  const save = async () => {
+    const parsed = parseDurationHours(text);
+    if (parsed === null || parsed < 0 || parsed > 24) {
+      setError('Use hours like 1.5 or 1h 30m (max 24h)');
+      return;
     }
+    if (Math.abs(parsed - value) < 0.001) {
+      setText(parsed ? fmtHm(parsed) : '');
+      return;
+    }
+    setSaving(true);
+    setError('');
+    try { await onSave(parsed); } catch (reason) { setError(errorText(reason)); } finally { setSaving(false); }
   };
-  return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4" onClick={onClose}>
-      <div className="w-full max-w-md rounded-2xl border border-slate-200 bg-white p-5 shadow-xl" onClick={(e) => e.stopPropagation()}>
-        <div className="mb-3 text-sm font-bold text-navy">+ New Period</div>
-        <label className="text-[11px] font-semibold text-slate-500">Month</label>
-        <select value={month} onChange={(e) => setMonth(+e.target.value)} className={cn(inputCls, 'mb-2 w-full py-1.5 text-xs')}>
-          {Array.from({ length: 12 }, (_, i) => <option key={i + 1} value={i + 1}>{new Date(2000, i).toLocaleDateString('en-GB', { month: 'long' })}</option>)}
-        </select>
-        <label className="text-[11px] font-semibold text-slate-500">Year</label>
-        <select value={year} onChange={(e) => setYear(+e.target.value)} className={cn(inputCls, 'mb-2 w-full py-1.5 text-xs')}>
-          {[now.getFullYear() - 1, now.getFullYear(), now.getFullYear() + 1].map(y => <option key={y}>{y}</option>)}
-        </select>
-        <div className="mb-2 rounded bg-slate-50 px-2 py-1 text-[11px] tabular text-slate-500">Period: {ps} → {pe} ({daysInMonth} days)</div>
-        <label className="text-[11px] font-semibold text-slate-500">Contract / Project</label>
-        <select value={projectId} onChange={(e) => setProjectId(e.target.value)} className={cn(inputCls, 'mb-2 w-full py-1.5 text-xs')}>
-          <option value="">— choose —</option>
-          {programs.map((pg: any) => (
-            <optgroup key={pg.id} label={pg.name}>
-              <option value={pg.id}>◆ {pg.name} — whole program</option>
-              {projects.filter((p: any) => !p.program_id || p.program_id === pg.id).map((p: any) => (
-                <option key={p.id} value={p.id}>{p.name} ({p.id})</option>
-              ))}
-            </optgroup>
-          ))}
-        </select>
-        <label className="text-[11px] font-semibold text-slate-500">Worker</label>
-        <select value={owner} onChange={(e) => setOwner(e.target.value)} className={cn(inputCls, 'mb-2 w-full py-1.5 text-xs')}>
-          {(users.length ? users : [{ username: owner, name: owner }]).map(u => (
-            <option key={u.username} value={u.username}>{u.name} ({u.username})</option>
-          ))}
-        </select>
-        {dup && <div className="mb-2 text-[11px] font-semibold text-amber-600">A report already exists for this month and contract.</div>}
-        {err && <div className="mb-2 text-[11px] font-semibold text-rose-600">{err}</div>}
-        <div className="flex justify-end gap-2">
-          <button onClick={onClose} className="rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-semibold text-slate-600">Cancel</button>
-          <button onClick={submit} disabled={!projectId || !!dup} className="rounded-lg bg-navy px-3 py-1.5 text-xs font-semibold text-white disabled:opacity-40">Create period</button>
-        </div>
-      </div>
-    </div>
-  );
+  return <div className="flex flex-col items-center"><input aria-label={label} value={text} inputMode="decimal" placeholder="0h 0m" disabled={disabled || saving} onChange={event => setText(event.target.value)} onBlur={save} onKeyDown={event => { if (event.key === 'Enter') { event.preventDefault(); event.currentTarget.blur(); } if (event.key === 'Escape') { setText(value ? fmtHm(value) : ''); setError(''); event.currentTarget.blur(); } }} className="w-20 rounded-lg border border-transparent bg-transparent px-1 py-1 text-center tabular outline-none hover:border-slate-300 focus:border-blue-400 focus:bg-white disabled:opacity-60" />{saving && <span className="text-[8px] text-slate-500">Saving…</span>}{error && <span role="alert" className="max-w-28 text-[8px] leading-tight text-rose-600">{error}</span>}</div>;
 }
 
-function ReportDetail({ rid, onBack }: { rid: string; onBack: () => void }) {
-  const [rep, setRep] = useState<any>(null);
-  const [entries, setEntries] = useState<any[]>([]);
-  const [projects, setProjects] = useState<any[]>([]);
-  const [programs, setPrograms] = useState<any[]>([]);
+function TimeEntries({ detail, onChanged, initialWeek }: { detail: any; onChanged: () => void; initialWeek?: string }) {
+  const report = detail.report;
+  const [weekDate, setWeekDate] = useState(initialWeek || report.period_start);
   const [newRow, setNewRow] = useState('');
-  const [weekDate, setWeekDate] = useState<string>('');
-  const [msg, setMsg] = useState('');
-  const [tab, setTab] = useState('Overview');
-  const [history, setHistory] = useState<any[] | null>(null);
-  const load = () => api<any>('/timereport').then(d => setEntries(d.entries || [])).catch(() => {});
-  useEffect(() => {
-    api<any[]>('/timereports').then(rs => {
-      const r = (rs || []).find(x => x.id === rid);
-      if (!r) { setRep({ notFound: true, id: rid, period_start: '', period_end: '', owner: '', project_name: '' }); return; }
-      setRep(r);
-      setWeekDate(prev => prev || r.period_start || '');
-    }).catch(() => {});
-    api<any>('/program').then(d => setProjects(d.projects || [])).catch(() => {});
-    api<any[]>('/programs').then(setPrograms).catch(() => {});
-    load();
-    api<any[]>('/timereports/history?report_id=' + rid).then(setHistory).catch(() => {});
-  }, [rid]);
-  if (!rep) return <div className="text-sm text-slate-400">Loading report…</div>;
-  if ((rep as any).notFound) return (
-    <div>
-      <button onClick={onBack} className="mb-2 text-sm font-semibold text-blue-600 hover:underline">← Back to Time Reports</button>
-      <Card className="p-6 text-sm text-slate-500">Report not found (it may belong to another user).</Card>
+  const locked = report.status !== 'draft';
+  const todayIso = new Date().toISOString().slice(0, 10);
+  const days = useMemo(() => {
+    const start = new Date((weekDate || report.period_start) + 'T12:00:00');
+    start.setDate(start.getDate() - ((start.getDay() + 6) % 7));
+    return Array.from({ length: 7 }, (_, index) => { const day = new Date(start); day.setDate(start.getDate() + index); return day.toISOString().slice(0, 10); });
+  }, [weekDate, report.period_start]);
+  const entries = detail.entries || [];
+  const cell = (projectId: string, day: string) => entries.filter((entry: any) => entry.project_id === projectId && entry.day === day).reduce((sum: number, entry: any) => sum + entry.hours, 0);
+  const rowIds = Array.from(new Set([...entries.map((entry: any) => entry.project_id).filter(Boolean), ...(newRow ? [newRow] : [])]));
+  const saveCell = async (projectId: string, day: string, hours: number) => {
+    if (locked || day < report.period_start || day > report.period_end) throw new Error('This day is outside the draft reporting period');
+    if (!Number.isFinite(hours) || hours < 0 || hours > 24) throw new Error('Hours must be between 0 and 24');
+    await api('/timereport/set-cell', 'POST', { owner: report.owner, hours, project_id: projectId, day, note: '', time_report_id: report.id });
+    onChanged();
+  };
+  const shift = (amount: number) => { const date = new Date(weekDate + 'T12:00:00'); date.setDate(date.getDate() + amount); setWeekDate(date.toISOString().slice(0, 10)); };
+  const dayTotals = days.map(day => entries.filter((entry: any) => entry.day === day).reduce((sum: number, entry: any) => sum + entry.hours, 0));
+  return (
+    <div className="min-w-0">
+      <div className="mb-2 flex flex-wrap items-center gap-2"><select aria-label="Add project row" value={newRow} onChange={event => setNewRow(event.target.value)} disabled={locked} className={cn(inputCls, 'w-auto max-w-full py-1 text-xs')}><option value="">+ Add project row…</option>{(detail.mapped_projects || []).map((project: any) => <option key={project.id} value={project.id}>{project.id} · {project.name}</option>)}</select>{(!detail.mapped_projects || detail.mapped_projects.length === 0) && <span className="text-[11px] text-amber-700">No projects mapped to this program. Use Settings → Mapping.</span>}<span className="flex-1" /><button type="button" onClick={() => setWeekDate(todayIso)} className={secondaryCls}>Current week</button><button type="button" aria-label="Previous week" onClick={() => shift(-7)} className={secondaryCls}>←</button><span className="text-xs font-semibold tabular text-navy">{days[0]} – {days[6]}</span><button type="button" aria-label="Next week" onClick={() => shift(7)} className={secondaryCls}>→</button></div>
+      <p className="mb-2 text-[11px] text-slate-500">Edit a cell and press Enter or leave the field to save. Accepts 1.5, 1h 30m, or 90m. Blank clears the cell after validation.</p>
+      {rowIds.length === 0 ? <EmptyState>No project rows yet. Choose Add project row to begin.</EmptyState> : <Card className="min-w-0 overflow-hidden p-0"><div className="max-w-full overflow-x-auto"><table className="w-full min-w-[900px] border-collapse text-xs"><thead><tr className="border-b border-slate-200 text-left text-[10px] uppercase text-slate-400"><th className="px-4 py-2">Project / Category</th>{days.map(day => <th key={day} className={cn('px-2 py-2 text-center tabular', day === todayIso && 'font-bold text-navy')}>{new Date(day + 'T12:00:00').toLocaleDateString('en-GB', { weekday: 'short' })} {day.slice(8)}</th>)}<th className="px-4 py-2 text-right">Total</th></tr></thead><tbody>{rowIds.map(projectId => <tr key={projectId} className="border-b border-slate-100"><td className="px-4 py-2"><div className="font-bold text-navy">{(detail.mapped_projects || []).find((project: any) => project.id === projectId)?.name || projectId}</div><div className="text-[10px] text-slate-400">Normal Hours</div></td>{days.map(day => { const outside = day < report.period_start || day > report.period_end; return <td key={day} className={cn('px-1 py-1 text-center', day === todayIso && 'bg-emerald-50')}><DurationCell label={`${projectId} hours for ${day}`} value={cell(projectId, day)} disabled={locked || outside} onSave={hours => saveCell(projectId, day, hours)} /></td>; })}<td className="px-4 py-2 text-right font-bold tabular text-navy">{fmtHm(days.reduce((sum, day) => sum + cell(projectId, day), 0))}</td></tr>)}<tr className="bg-slate-50 font-bold text-navy"><td className="px-4 py-2">Summary</td>{dayTotals.map((hours, index) => <td key={days[index]} className="px-1 py-2 text-center tabular">{fmtHm(hours)}</td>)}<td className="px-4 py-2 text-right tabular">{fmtHm(dayTotals.reduce((sum, hours) => sum + hours, 0))}</td></tr></tbody></table></div></Card>}
     </div>
   );
-  const monday = new Date((weekDate || new Date().toISOString().slice(0, 10)) + 'T12:00');
-  const days: string[] = [];
-  for (let d = 0; d < 7; d++) { const x = new Date(monday); x.setDate(monday.getDate() + d); days.push(x.toISOString().slice(0, 10)); }
-  const todayISO = new Date().toISOString().slice(0, 10);
-  const locked = rep.status !== 'draft';
-  const inRep = entries.filter(e => e.owner === rep.owner && e.day && e.day >= rep.period_start && e.day <= rep.period_end);
-  const cell = (rowId: string, day: string) => { const pid = rowId.startsWith('pg:') ? rowId.slice(3) : rowId; return inRep.filter(e => e.project_id === pid && e.day === day).reduce((s, e) => s + e.hours, 0); };
-  const rowIds = Array.from(new Set([...inRep.map(e => e.project_id.startsWith('PRG-') ? 'pg:' + e.project_id : e.project_id), ...(newRow ? [newRow] : [])]));
-  const dayTot = days.map(d => inRep.filter(e => e.day === d).reduce((s, e) => s + e.hours, 0));
-  const grand = dayTot.reduce((s, h) => s + h, 0);
-  const saveCell = async (rowId: string, day: string, raw: string) => {
-    const pid = rowId.startsWith('pg:') ? rowId.slice(3) : rowId;
-    const v = parseFloat(raw.replace(',', '.'));
-    for (const e of inRep.filter(e => (e.project_id === pid || 'pg:' + e.project_id === rowId) && e.day === day)) {
-      await api('/timereport/delete', 'POST', { id: e.id }).catch(() => {});
-    }
-    if (raw.trim() && !Number.isNaN(v) && v > 0) {
-      await api('/timereport/add', 'POST', { deliverable_id: '', owner: rep.owner, hours: v, week: days[0], project_id: pid, day, note: '' })
-        .then(() => setMsg('Logged ' + v + 'h ✓')).catch(e => setMsg('Save failed: ' + e));
-    }
-    load();
-  };
-  const shift = (d: number) => { const x = new Date(weekDate + 'T12:00'); x.setDate(x.getDate() + d); setWeekDate(x.toISOString().slice(0, 10)); };
+}
+
+function HistoryTab({ detail }: { detail: any }) {
+  const history = detail.history || [];
   return (
-    <div>
-      <h2 className="mb-1 text-lg font-bold text-navy">
-        <button onClick={onBack} className="mr-2 text-sm font-semibold text-blue-600 hover:underline">← Back to Time Reports</button>
-      </h2>
-      <div className="mb-2 flex flex-wrap items-center gap-2 text-xs text-slate-500">
-        <span>📅 {rep.period_start} → {rep.period_end}</span>
-        <span className={cn('rounded-full px-2 py-0.5 text-[10px] font-bold', rep.status === 'approved' ? 'bg-emerald-100 text-emerald-700' : rep.status === 'submitted' ? 'bg-amber-100 text-amber-800' : 'bg-slate-100 text-slate-600')}>{rep.status}</span>
-        <span>{rep.id} • {rep.project_name}</span>
-      </div>
-      <div className="mb-3 flex flex-wrap items-center gap-2">
-        {['Overview', 'Time Entries', 'History'].map((t2) => (
-          <button key={t2} onClick={() => setTab(t2)} className={cn('rounded-t-lg border border-b-0 px-3 py-1.5 text-xs font-semibold', tab === t2 ? 'border-slate-300 bg-white text-navy' : 'border-transparent text-slate-400 hover:text-slate-600')}>{t2}</button>
-        ))}
-        <span className="flex-1" />
-        <button onClick={() => setWeekDate(rep.period_start)} className="rounded-md border border-slate-200 px-2.5 py-1 text-xs font-semibold text-slate-600">Today</button>
-        <button onClick={() => shift(-7)} className="rounded-md border border-slate-200 px-2 py-1 text-xs">←</button>
-        <span className="text-xs font-semibold tabular text-navy">{days[0]} - {days[6]}</span>
-        <button onClick={() => shift(7)} className="rounded-md border border-slate-200 px-2 py-1 text-xs">→</button>
-        <select value={newRow} onChange={(e) => {
-          const v = e.target.value;
-          setNewRow(v);  // 'pg:X' adds a single program row; a project id adds that project
-        }} className={cn(inputCls, 'w-auto py-1 text-xs')}>
-          <option value="">+ Add project row…</option>
-          {programs.map((pg: any) => (
-            <optgroup key={pg.id} label={pg.name}>
-              <option value={'pg:' + pg.id}>◆ {pg.name} — all projects</option>
-              {projects.filter((p: any) => !p.program_id || p.program_id === pg.id).map((p: any) => (
-                <option key={p.id} value={p.id}>{p.id} · {p.name}</option>
-              ))}
-            </optgroup>
-          ))}
-        </select>
-        <button className="rounded-md border border-slate-200 px-2.5 py-1 text-xs font-semibold text-slate-600">💬 Comment</button>
-        <span className="text-[11px] font-semibold text-emerald-600">{msg}</span>
-        <button
-          onClick={async () => { await api('/timereports/status', 'POST', { id: rep.id, status: 'draft' }).catch(() => {}); onBack(); }}
-          className="rounded-md bg-amber-400 px-3 py-1.5 text-xs font-bold text-amber-950 hover:bg-amber-300"
-        >Save and go to overview</button>
-      </div>
-      {tab === 'Overview' ? (
-        <PeriodOverview rep={rep} onSubmitted={load} />
-      ) : tab === 'History' ? (
-        <Card className="overflow-x-auto p-0">
-          <div className="border-b border-slate-200 px-4 py-2 text-sm font-bold text-navy">History</div>
-          <table className="w-full min-w-[760px] text-xs">
-            <thead><tr className="border-b border-slate-200 text-left text-[10px] uppercase text-slate-400">
-              {['When', 'Action', 'Item / Field', 'From', 'To', 'By'].map(h => <th key={h} className="px-3 py-2">{h}</th>)}
-            </tr></thead>
-            <tbody>
-              {(history || []).map(h => {
-                const legacy = !h.action;
-                const action = legacy
-                  ? (!h.old_status ? 'Created' : (h.old_status === h.new_status ? 'Saved' : 'Status changed'))
-                  : h.action;
-                const field = h.field || (legacy ? (h.old_status ? 'Status' : 'Report') : '—');
-                const from = h.old_status || (legacy ? 'New report' : '') || '—';
-                const to = h.new_status || '—';
-                const when = h.at ? new Date(h.at.replace(' ', 'T') + 'Z').toLocaleString('sv-SE', { year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' }) : '—';
-                return (
-                  <tr key={h.id} className="border-b border-slate-100">
-                    <td className="whitespace-nowrap px-3 py-2 tabular text-slate-500">{when}</td>
-                    <td className="px-3 py-2"><span className={cn('rounded-full px-2 py-0.5 text-[10px] font-semibold',
-                      action === 'Created' ? 'bg-blue-100 text-blue-700' : action === 'Status changed' ? 'bg-amber-100 text-amber-800' : action === 'Hours updated' ? 'bg-emerald-100 text-emerald-700' : 'bg-slate-100 text-slate-600')}>{action}</span></td>
-                    <td className="px-3 py-2">{field}</td>
-                    <td className="px-3 py-2 text-slate-400">{from}</td>
-                    <td className="px-3 py-2 font-bold text-navy">{to}</td>
-                    <td className="px-3 py-2">{h.changed_by || '—'}</td>
-                  </tr>
-                );
-              })}
-            </tbody>
-          </table>
-          {!history?.length && <div className="px-4 py-6 text-center text-xs text-slate-400">No activity logged yet.</div>}
-        </Card>
-      ) : (
-      <Card className="overflow-x-auto p-0">
-        <table className="w-full min-w-[900px] border-collapse text-xs">
-          <thead>
-            <tr className="border-b border-slate-200 text-left text-[10px] uppercase tracking-wide text-slate-400">
-              <th className="px-4 py-2">Project / Category</th>
-              {days.map(d => (
-                <th key={d} className={cn('px-2 py-2 text-center tabular', d === todayISO && 'font-bold text-navy')}>
-                  {new Date(d + 'T12:00').toLocaleDateString('en-GB', { weekday: 'short' })} {d.slice(8).padStart(2, '0')}
-                </th>
-              ))}
-              <th className="px-4 py-2 text-right">Total</th>
-            </tr>
-          </thead>
-          <tbody>
-            {rowIds.map(pid => {
-              const p = projects.find(x => x.id === pid) || (pid.startsWith('pg:') ? programs.find(g => 'pg:' + g.id === pid) : null);
-              return (
-                <tr key={pid} className="border-b border-slate-100">
-                  <td className="px-4 py-2">
-                    <div className="font-bold text-navy">{p ? `${p.name} · ${p.id.replace('pg:', '')}` : pid}</div>
-                    <div className="text-[10px] text-slate-400">Normal Hours</div>
-                  </td>
-                  {days.map(d => {
-                    const h = cell(pid, d);
-                    return (
-                      <td key={d} className={cn('px-1 py-1 text-center', d === todayISO && 'bg-emerald-50')}>
-                        <input
-                          key={pid + d + h}
-                          defaultValue={h ? fmtHm(h) : ''}
-                          inputMode="decimal" disabled={locked}
-                          placeholder="0h 0m"
-                          onChange={(e) => saveCell(pid, d, e.target.value)}
-                          onKeyDown={(e) => { if (e.key === 'Enter') (e.target as HTMLInputElement).blur(); }}
-                          className="w-14 rounded border border-transparent bg-transparent text-center tabular outline-none hover:border-slate-300 focus:border-amber-400 focus:bg-amber-50"
-                        />
-                      </td>
-                    );
-                  })}
-                  <td className="px-4 py-2 text-right font-bold tabular text-navy">{fmtHm(days.reduce((s, d) => s + cell(pid, d), 0))}</td>
-                </tr>
-              );
-            })}
-            <tr className="bg-slate-50 font-bold text-navy">
-              <td className="px-4 py-2">Summary</td>
-              {dayTot.map((h, i) => <td key={i} className="px-1 py-2 text-center tabular">{h ? fmtHm(h) : '0h 0m'}</td>)}
-              <td className="px-4 py-2 text-right tabular">{fmtHm(grand)}</td>
-            </tr>
-          </tbody>
-        </table>
-      </Card>
-      )}
-    </div>
+    <Card className="min-w-0 overflow-hidden p-0"><div className="border-b border-slate-200 px-4 py-2 text-sm font-bold text-navy">History</div>{history.length === 0 ? <EmptyState>No activity logged yet.</EmptyState> : <div className="max-w-full overflow-x-auto"><table className="w-full min-w-[760px] text-xs"><thead><tr className="border-b border-slate-200 text-left text-[10px] uppercase text-slate-400">{['When', 'Action', 'Item / Field', 'From', 'To', 'By'].map(header => <th key={header} className="px-3 py-2">{header}</th>)}</tr></thead><tbody>{history.map((item: any) => <tr key={item.id} className="border-b border-slate-100"><td className="whitespace-nowrap px-3 py-2 tabular text-slate-500">{item.at ? new Date(item.at.replace(' ', 'T') + 'Z').toLocaleString('sv-SE') : '—'}</td><td className="px-3 py-2"><span className="rounded-full bg-slate-100 px-2 py-0.5 text-[10px] font-semibold text-slate-600">{item.action || item.event_type || 'Updated'}</span></td><td className="px-3 py-2">{item.field || item.summary || '—'}</td><td className="px-3 py-2 text-slate-400">{item.old_status || '—'}</td><td className="px-3 py-2 font-bold text-navy">{item.new_status || '—'}</td><td className="px-3 py-2">{item.changed_by || '—'}</td></tr>)}</tbody></table></div>}</Card>
   );
 }
 
 export default function TimeView() {
   const [reportId, setReportId] = useState<string | null>(null);
-  if (reportId) return <ReportDetail rid={reportId} onBack={() => setReportId(null)} />;
-  return <ReportsOverview onOpen={setReportId} />;
+  const [view, setView] = useState<'gantt' | 'list'>('gantt');
+  const [initial, setInitial] = useState<{ tab?: string; week?: string }>({});
+  const [newPrefill, setNewPrefill] = useState<{ year: number; month: number; week?: string } | null>(null);
+  useEffect(() => { if (!reportId) publishBreadcrumb(null); }, [reportId]);
+  if (reportId) return <ReportDetail reportId={reportId} initialTab={initial.tab} initialWeek={initial.week} onBack={() => { setReportId(null); setInitial({}); }} />;
+  return (
+    <div className="min-w-0">
+      <div className="mb-3 flex gap-1">{[['gantt', 'Monthly Gantt'], ['list', 'Periods List']].map(([value, label]) => <button type="button" key={value} aria-pressed={view === value} onClick={() => setView(value as 'gantt' | 'list')} className={cn('rounded-full border px-3 py-1.5 text-xs font-semibold', view === value ? 'border-navy bg-navy text-white' : 'border-slate-200 text-slate-600')}>{label}</button>)}</div>
+      {view === 'gantt' && <GanttOverview onOpenPeriod={(id, tab, week) => { setInitial({ tab, week }); setReportId(id); }} onNewPeriod={(year, month, week) => setNewPrefill({ year, month, week })} />}
+      {view === 'list' && <ReportsOverview onOpen={id => setReportId(id)} />}
+      {newPrefill && <NewPeriodModal prefill={newPrefill} onClose={() => setNewPrefill(null)} onCreated={id => { setNewPrefill(null); setInitial({ tab: 'Time Entries', week: newPrefill.week }); setReportId(id); }} />}
+    </div>
+  );
 }

@@ -11,7 +11,6 @@ columns onto the Hub schema:
 """
 import os
 import re
-import sqlite3
 import sys
 from datetime import date, timedelta
 

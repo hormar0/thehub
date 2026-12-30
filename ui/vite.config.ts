@@ -46,7 +46,7 @@ function hubErrorLogPlugin(): Plugin {
 export default defineConfig({
   plugins: [react(), hubErrorLogPlugin()],
   server: {
-    host: true,
+    host: '127.0.0.1',
     port: 4173,
     strictPort: true,
     proxy: { '/api': 'http://127.0.0.1:8080', '/report': 'http://127.0.0.1:8080' },
