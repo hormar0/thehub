@@ -214,7 +214,9 @@ async function crawlApis() {
   token = loginData.token;
 
   const me = await api('/me');
-  check('shell /me shape', fields(me, ['username', 'name', 'role', 'user_type', 'permissions']) && me.username === 'areinhart' && me.role === 'admin');
+  check('shell /me shape', fields(me, ['username', 'name', 'role', 'user_type', 'user_type_label', 'email', 'labels', 'permissions', 'plan', 'version']) && me.username === 'areinhart' && me.role === 'admin' && me.user_type_label === 'Administrator' && !('password' in me) && !JSON.stringify(me).includes('pbkdf2$'));
+  const workspacePlan = await api('/workspace-plan');
+  check('Account Menu workspace plan has live usage and safe identity data', fields(workspacePlan, ['name', 'status', 'billing_cycle', 'seat_limit', 'seats_used', 'renewal_date', 'notes', 'modules_installed', 'agents_installed']) && workspacePlan.seats_used >= 1 && workspacePlan.seat_limit >= 1 && workspacePlan.modules_installed >= 0 && workspacePlan.agents_installed >= 0 && JSON.stringify(workspacePlan) === JSON.stringify(me.plan));
   const preferences = await api('/preferences');
   check('shell preferences + daily Unsplash shape', fields(preferences, ['theme_mode', 'background_preset', 'glass_intensity', 'dashboard_config', 'unsplash_photo']) && preferences.unsplash_photo.url.startsWith('https://images.unsplash.com/'));
   const menu = await api('/menu-config');
@@ -224,6 +226,7 @@ async function crawlApis() {
   check('Settings API supplies catalog metadata for every tile', menu.settings_submenus.length === 11 && menu.settings_submenus.some(tile => tile.id === 'mistral') && menu.settings_submenus.every(tile => fields(tile, ['group_name', 'label', 'subtitle', 'icon_key', 'position'])));
   const users = await api('/users');
   check('UserSelect payload has no password columns', arrayFields(users, ['username', 'name', 'user_type']) && users.every(user => !('password' in user)));
+  check('Workspace plan seat usage equals the live user count', workspacePlan.seats_used === users.length);
 
   const dashboard = await api('/program-dashboard?');
   const requiredKpis = ['total_programs', 'active_projects', 'completed_deliverables', 'total_deliverables', 'delayed_items', 'deliverables_progress_pct', 'open_risks', 'critical_risks'];
@@ -378,6 +381,7 @@ async function crawlApis() {
   const customerSelectSource = fs.readFileSync(path.join(UI, 'src/components/CustomerSelect.tsx'), 'utf8');
   const customerCardSource = fs.readFileSync(path.join(UI, 'src/components/views/CustomerCardView.tsx'), 'utf8');
   const hubContextSource = fs.readFileSync(path.join(UI, 'src/store/HubContext.tsx'), 'utf8');
+  const accountSource = fs.readFileSync(path.join(UI, 'src/components/AccountMenu.tsx'), 'utf8');
   const normalizedCustomerGate = "me?.role === 'admin' || me?.user_type === 'admin' || me?.permissions?.can_manage_customers";
   check('Customer list selector and card all use the same normalized permission gate', [settingsSource, customerSelectSource, customerCardSource].every(source => source.includes(normalizedCustomerGate)));
   check('Read-only Customer UX hides mutation controls and closes protected modals', settingsSource.includes('CUSTOMER_READ_ONLY_MESSAGE') && settingsSource.includes('...(canManageCustomers ? [') && settingsSource.includes('showNew && canManageCustomers') && customerSelectSource.includes('showNew && canManageCustomers') && customerCardSource.includes('canManageCustomers && <ActionMenu') && customerCardSource.includes('personEdit && canManageCustomers') && customerCardSource.includes('archiveConfirm && canManageCustomers'));
@@ -389,6 +393,9 @@ async function crawlApis() {
   check('Sidebar brand links Home without a second Hub or Settings menu entry', sidebarSource.includes('aria-label="Go to Program Overview"') && !sidebarSource.includes('aria-label="Settings"') && !sidebarSource.includes('The Hub</div>') && sidebarSource.includes('new Map(menu.filter'));
   const appSource = fs.readFileSync(path.join(UI, 'src', 'App.tsx'), 'utf8');
   const cssSource = fs.readFileSync(path.join(UI, 'src', 'index.css'), 'utf8');
+  check('Account Menu is an accessible viewport-clamped portal with Escape and outside-click close', accountSource.includes('createPortal(') && accountSource.includes('document.body') && accountSource.includes('aria-label="Account menu"') && accountSource.includes('aria-haspopup="menu"') && accountSource.includes('aria-expanded={open}') && accountSource.includes('window.innerWidth - 16') && accountSource.includes('window.innerHeight - 16') && accountSource.includes("event.key !== 'Escape'") && accountSource.includes("document.addEventListener('mousedown', pointer)"));
+  check('Account Menu renders identity permissions live plan and security controls', accountSource.includes('me.user_type_label') && accountSource.includes('Full Admin Access') && accountSource.includes('Plan &amp; usage') && accountSource.includes('modules_installed') && accountSource.includes('agents_installed') && accountSource.includes("'/workspace-plan', 'POST'") && accountSource.includes("'/me/password', 'POST'") && accountSource.includes("window.dispatchEvent(new Event('hub:me-changed'))"));
+  check('Account Menu Settings shortcuts and logout use live app events', accountSource.includes("navigateSettings('display')") && accountSource.includes("navigateSettings('users')") && accountSource.includes("hub:open-settings") && settingsSource.includes("window.addEventListener('hub:open-settings', openSub)") && accountSource.includes("api('/logout', 'POST', {})") && accountSource.includes("setToken('')") && accountSource.includes("hub:logout") && appSource.includes("window.addEventListener('hub:logout', logout)") && hubContextSource.includes("window.addEventListener('hub:logout', clear)") && hubContextSource.includes('getToken() === token'));
   check('Desktop/mobile containment contracts are present', appSource.includes('overflow-y-auto overflow-x-hidden') && appSource.includes('min-w-0 flex-1') && cssSource.includes('max-width: 100%') && cssSource.includes('@media (max-width: 640px)'));
 }
 
@@ -448,6 +455,8 @@ async function renderSmoke() {
       ['Resources', '/src/components/views/ResourcesView.tsx', {}],
       ['Settings', '/src/components/views/SettingsView.tsx', {}],
       ['Sidebar', '/src/components/Sidebar.tsx', {}],
+      ['Account Menu expanded', '/src/components/AccountMenu.tsx', { collapsed: false, onNavigate() {} }],
+      ['Account Menu collapsed', '/src/components/AccountMenu.tsx', { collapsed: true, onNavigate() {} }],
     ];
     for (const width of [1440, 390]) {
       globalThis.window.innerWidth = width;

@@ -55,6 +55,10 @@ def static_checks():
     dialog = texts[SRC / "components" / "Dialog.tsx"]
     record("Dialog uses createPortal", [] if re.search(r"\bcreatePortal\s*\(", dialog) else ["createPortal call not found"])
 
+    account = texts[SRC / "components" / "AccountMenu.tsx"]
+    account_markers = ("createPortal(", 'aria-label="Account menu"', 'aria-haspopup="menu"', "aria-expanded={open}", "window.innerWidth - 16", "document.addEventListener('keydown'")
+    record("Account menu uses an accessible clamped portal", [marker for marker in account_markers if marker not in account])
+
     user_selects = sum(text.count("<UserSelect") for text in texts.values())
     record("UserSelect is used for user pickers", [] if user_selects > 0 and (SRC / "components" / "UserSelect.tsx").is_file() else ["No UserSelect picker usage found"])
 

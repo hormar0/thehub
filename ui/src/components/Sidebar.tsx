@@ -5,6 +5,7 @@ import { useHub } from '../store/HubContext';
 import type { ViewType } from '../types';
 import { cn } from '../utils';
 import { api } from '../lib/api';
+import AccountMenu from './AccountMenu';
 
 const ICONS: Record<string, React.ElementType> = {
   home: Hexagon,
@@ -112,9 +113,6 @@ export default function Sidebar() {
     }
     setMoreOpen(current => !current);
   };
-  const me = state.me;
-  const initials = (me?.name || me?.username || '?').split(/\s+/).map(word => word[0]).join('').slice(0, 2).toUpperCase();
-
   return (
     <>
       {!collapsed && <button type="button" aria-label="Close navigation" className="fixed inset-0 z-40 bg-slate-950/30 backdrop-blur-sm md:hidden" onClick={() => dispatch({ type: 'toggleSidebar' })} />}
@@ -153,10 +151,7 @@ export default function Sidebar() {
           document.body,
         )}
         <div className={cn('mt-auto flex shrink-0 flex-col gap-2 border-t border-slate-900/10 pb-3 pt-2', collapsed ? 'items-center' : 'px-3')}>
-          <div className={cn('flex items-center gap-2', collapsed ? 'justify-center' : '')} title={me ? `${me.name} (${me.role})` : ''}>
-            <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-navy text-[11px] font-bold text-white">{initials}</span>
-            {!collapsed && me && <div className="min-w-0"><div className="truncate text-[12px] font-bold text-slate-800">{me.name}</div><div className="text-[10px] text-slate-500">{me.role}</div></div>}
-          </div>
+          <AccountMenu collapsed={collapsed} onNavigate={go} />
         </div>
       </aside>
     </>

@@ -1165,6 +1165,42 @@ try:
     expected_1600 = server_module.calculate_contract_budget('2026-01-01', '2026-01-31', 1600, 40)['calculated_budget']
     chk('recalculate from period clears manual cap', s == 200 and reset_budget_contract.get('total_budget') == expected_1600 and reset_budget_contract.get('budget_manual_override') is False)
     budget_db.close()
+    guard_db = _catalog_sqlite.connect(':memory:')
+    guard_db.row_factory = _catalog_sqlite.Row
+    guard_db.execute('CREATE TABLE app_settings (key TEXT PRIMARY KEY, value TEXT NOT NULL DEFAULT \'\')')
+    _hub_server.seed_workspace_plan(guard_db)
+    guarded_plan = _hub_server._workspace_plan(guard_db)
+    guard_db.close()
+    chk('workspace plan guards missing usage tables and seeds defaults', guarded_plan.get('name') == 'Self-Hosted · Pro' and guarded_plan.get('seat_limit') == 25 and guarded_plan.get('seats_used') == 0 and guarded_plan.get('modules_installed') == 0 and guarded_plan.get('agents_installed') == 0)
+    s, account_created = call('/users/add', {'username': 'account_qa', 'name': 'Account QA', 'email': 'account.qa@example.com', 'password': 'oldpass123', 'user_type': 'viewer'}, tok=atok)
+    s, account_login = call('/login', {'username': 'account_qa', 'password': 'oldpass123'})
+    account_tok = account_login.get('token', '')
+    chk('account QA viewer provisioning succeeds', s == 200 and bool(account_tok) and account_created.get('username') == 'account_qa')
+    chk('workspace plan and password routes require authentication', call('/workspace-plan')[0] == 401 and call('/workspace-plan', {})[0] == 401 and call('/me/password', {'current_password': 'oldpass123', 'new_password': 'newpass789'})[0] == 401)
+    s, account_plan = call('/workspace-plan', tok=account_tok)
+    account_db = _catalog_sqlite.connect(os.environ['HUB_DB_PATH'])
+    live_seats = account_db.execute('SELECT COUNT(*) FROM users').fetchone()[0]
+    live_modules = account_db.execute('SELECT COUNT(*) FROM app_modules WHERE enabled=1').fetchone()[0]
+    live_agents = account_db.execute('SELECT COUNT(*) FROM ai_agents WHERE enabled=1').fetchone()[0]
+    account_db.close()
+    chk('workspace plan GET returns seeded defaults and live usage', s == 200 and account_plan.get('name') == 'Self-Hosted · Pro' and account_plan.get('status') == 'active' and account_plan.get('billing_cycle') == 'Annual' and account_plan.get('seat_limit') == 25 and account_plan.get('seats_used') == live_seats and account_plan.get('modules_installed') == live_modules and account_plan.get('agents_installed') == live_agents and account_plan.get('notes') == 'Includes Milestone Hub & Implex AI Fabric')
+    s, account_me = call('/me', tok=account_tok)
+    chk('GET me returns safe identity role label plan and version', s == 200 and account_me.get('username') == 'account_qa' and account_me.get('email') == 'account.qa@example.com' and account_me.get('user_type_label') == 'Executive / Viewer' and account_me.get('plan', {}).get('seats_used') == live_seats and account_me.get('version') == '34.7.0' and not {'password', 'password_hash'} & set(account_me) and 'pbkdf2$' not in json.dumps(account_me))
+    expected_type_labels = {'admin': 'Administrator', 'program_manager': 'Program / Project Manager', 'consultant': 'Consultant / Delivery', 'client_stakeholder': 'Client / Stakeholder', 'viewer': 'Executive / Viewer'}
+    chk('all five user type labels are explicit', _hub_server.USER_TYPE_LABELS == expected_type_labels)
+    plan_update = {'name': 'Self-Hosted · Enterprise', 'status': 'enterprise', 'billing_cycle': 'Monthly', 'seat_limit': 42, 'renewal_date': '2027-12-31', 'notes': 'Account menu contract test'}
+    chk('workspace plan POST is admin only', call('/workspace-plan', plan_update, tok=account_tok)[0] == 403)
+    s, saved_plan = call('/workspace-plan', plan_update, tok=atok)
+    s_me, updated_account_me = call('/me', tok=account_tok)
+    chk('admin plan update persists into workspace plan and every GET me', s == 200 and saved_plan.get('ok') is True and saved_plan.get('plan', {}).get('name') == plan_update['name'] and saved_plan.get('plan', {}).get('seat_limit') == 42 and s_me == 200 and updated_account_me.get('plan', {}).get('status') == 'enterprise' and updated_account_me.get('plan', {}).get('billing_cycle') == 'Monthly' and updated_account_me.get('plan', {}).get('renewal_date') == '2027-12-31' and updated_account_me.get('plan', {}).get('notes') == plan_update['notes'])
+    invalid_plans = [{**plan_update, 'name': ''}, {**plan_update, 'status': 'invalid'}, {**plan_update, 'seat_limit': 0}, {**plan_update, 'seat_limit': '1.5'}, {**plan_update, 'renewal_date': '2027-02-30'}, {**plan_update, 'renewal_date': '12-31-2027'}]
+    chk('workspace plan validates name status seats and renewal date', all(call('/workspace-plan', invalid, tok=atok)[0] == 400 for invalid in invalid_plans))
+    wrong_status, wrong_password = call('/me/password', {'current_password': 'wrongpass', 'new_password': 'newpass789'}, tok=account_tok)
+    chk('password change rejects wrong current password without hash leakage', wrong_status == 403 and wrong_password.get('ok') is None and 'pbkdf2$' not in json.dumps(wrong_password))
+    chk('password change enforces six characters', call('/me/password', {'current_password': 'oldpass123', 'new_password': 'short'}, tok=account_tok)[0] == 400)
+    s, password_changed = call('/me/password', {'current_password': 'oldpass123', 'new_password': 'newpass789'}, tok=account_tok)
+    chk('password change succeeds for a read-only viewer without hash leakage', s == 200 and password_changed == {'ok': True})
+    chk('old password fails and new password signs in', call('/login', {'username': 'account_qa', 'password': 'oldpass123'})[0] == 401 and call('/login', {'username': 'account_qa', 'password': 'newpass789'})[0] == 200)
     migration_db = _catalog_sqlite.connect(os.environ["HUB_DB_PATH"])
     migration_db.execute("UPDATE role_menu_configs SET updated_at=NULL WHERE user_type='admin'")
     legacy_items = [{"id": "home", "visible": True, "pinned": True}, {"id": "home", "visible": True, "pinned": False}, {"id": "dashboard", "visible": True, "pinned": True}, {"id": "list", "visible": True, "pinned": False}, {"id": "time", "visible": True, "pinned": False}]
@@ -1186,6 +1222,9 @@ try:
     restart_db.close()
     chk("catalog and role seeds are idempotent after restart", restart_counts == [16, 11, 5] and legacy_after_restart == 0)
     chk("restart preserves ownership enabled state and purchase history", tuple(persisted_commerce) == (1, 1) and persisted_purchases >= 3)
+    s, restarted_plan = call('/workspace-plan', tok=atok)
+    chk('additive workspace plan seed preserves customized values after restart', s == 200 and restarted_plan.get('name') == 'Self-Hosted · Enterprise' and restarted_plan.get('status') == 'enterprise' and restarted_plan.get('seat_limit') == 42 and restarted_plan.get('renewal_date') == '2027-12-31')
+    chk('changed password survives restart', call('/login', {'username': 'account_qa', 'password': 'newpass789'})[0] == 200)
     chk("bounded query parsing returns 400", call("/timereports?" + "&".join(f"k{i}=v{i}" for i in range(51)), tok=atok)[0] == 400)
 except Exception:
     chk("test harness completed without exception", False)

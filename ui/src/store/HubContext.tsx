@@ -1,5 +1,5 @@
 import React, { createContext, useContext, useEffect, useMemo, useReducer } from 'react';
-import { api } from '../lib/api';
+import { api, getToken } from '../lib/api';
 import type { HubState, Me, ViewType } from '../types';
 
 type Action =
@@ -46,12 +46,17 @@ export function HubProvider({ children }: { children: React.ReactNode }) {
   useEffect(() => {
     let active = true;
     const refresh = () => {
-      api<Me>('/me').then(me => { if (active) dispatch({ type: 'setMe', me }); }).catch(() => {});
+      const token = getToken();
+      if (!token) return;
+      api<Me>('/me').then(me => { if (active && getToken() === token) dispatch({ type: 'setMe', me }); }).catch(() => {});
     };
+    const clear = () => { if (active) dispatch({ type: 'setMe', me: null }); };
     window.addEventListener('hub:me-changed', refresh);
+    window.addEventListener('hub:logout', clear);
     return () => {
       active = false;
       window.removeEventListener('hub:me-changed', refresh);
+      window.removeEventListener('hub:logout', clear);
     };
   }, [dispatch]);
   const value = useMemo(() => ({ state, dispatch }), [state]);

@@ -31,7 +31,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse, parse_qs
 from xml.etree import ElementTree as ET
 
-from schema import SCHEMA, seed, seed_columns, seed_menu_catalogs, migrate_menu_configs, reset_role_menu, seed_starter_entities, MOKAFOR_ADMIN_MIGRATION, migrate_mokafor_admin
+from schema import SCHEMA, seed, seed_columns, seed_menu_catalogs, migrate_menu_configs, reset_role_menu, seed_starter_entities, seed_workspace_plan, WORKSPACE_PLAN_DEFAULTS, MOKAFOR_ADMIN_MIGRATION, migrate_mokafor_admin
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 PROJECT_ROOT = os.path.dirname(BASE_DIR)
@@ -40,6 +40,15 @@ NIGHTLY_SCRIPT = os.path.join(PROJECT_ROOT, "scripts", "nightly_test_agent.py")
 NIGHTLY_RUN_LOCK = threading.Lock()
 MAX_BODY_BYTES = 12 * 1024 * 1024
 LOGO_MAX_BYTES = 200 * 1024
+APP_VERSION = "34.7.0"
+WORKSPACE_PLAN_STATUSES = {"trial", "active", "past_due", "enterprise"}
+USER_TYPE_LABELS = {
+    "admin": "Administrator",
+    "program_manager": "Program / Project Manager",
+    "consultant": "Consultant / Delivery",
+    "client_stakeholder": "Client / Stakeholder",
+    "viewer": "Executive / Viewer",
+}
 PUBLIC_GET_PREFIXES = ("/api/share/",)
 PUBLIC_GET_PATHS = {"/api/version"}
 PUBLIC_POST_PATHS = {"/api/login", "/api/register", "/api/forgot", "/api/reset", "/api/reset/validate", "/api/errors/log"}
@@ -49,8 +58,9 @@ ADMIN_POST_PATHS = {
     "/api/taskapps/save", "/api/agents/update", "/api/agents/add", "/api/mail/test",
     "/api/menu-config", "/api/admin/role-menus", "/api/modules/toggle", "/api/agents/toggle",
     "/api/exports/backup-db", "/api/qa/nightly/run", "/api/app-store/status", "/api/app-store/reset-photo",
+    "/api/workspace-plan",
 }
-SELF_SERVICE_POST_PATHS = {"/api/preferences", "/api/logout", "/api/export/save", "/api/exports/save-file", "/api/chat", "/api/app-store/purchase"}
+SELF_SERVICE_POST_PATHS = {"/api/preferences", "/api/logout", "/api/export/save", "/api/exports/save-file", "/api/chat", "/api/app-store/purchase", "/api/me/password"}
 
 
 def query_params(raw_path):
@@ -428,6 +438,44 @@ def _can_manage_programs(me):
 
 def _can_manage_customer(me):
     return _is_admin(me) or _perms(me)["can_manage_customers"]
+
+
+def _table_columns(db, table):
+    if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (table,)).fetchone():
+        return []
+    return [row[1] for row in db.execute(f"PRAGMA table_info({table})")]
+
+
+def _enabled_row_count(db, table):
+    if "enabled" not in _table_columns(db, table):
+        return 0
+    return int(db.execute(f"SELECT COUNT(*) FROM {table} WHERE enabled=1").fetchone()[0])
+
+
+def _workspace_plan(db):
+    settings = {row["key"]: row["value"] for row in db.execute("SELECT key, value FROM app_settings WHERE key LIKE 'workspace_plan_%'")}
+    value = lambda key: settings.get(key, WORKSPACE_PLAN_DEFAULTS[key])
+    try:
+        seat_limit = int(str(value("workspace_plan_seats")).strip())
+    except (TypeError, ValueError):
+        seat_limit = int(WORKSPACE_PLAN_DEFAULTS["workspace_plan_seats"])
+    seat_limit = max(1, seat_limit)
+    status = str(value("workspace_plan_status") or "active").strip().lower()
+    if status not in WORKSPACE_PLAN_STATUSES:
+        status = "active"
+    user_columns = _table_columns(db, "users")
+    seats_used = int(db.execute("SELECT COUNT(*) FROM users").fetchone()[0]) if user_columns else 0
+    return {
+        "name": str(value("workspace_plan_name") or WORKSPACE_PLAN_DEFAULTS["workspace_plan_name"]),
+        "status": status,
+        "billing_cycle": str(value("workspace_plan_cycle") or WORKSPACE_PLAN_DEFAULTS["workspace_plan_cycle"]),
+        "seat_limit": seat_limit,
+        "seats_used": seats_used,
+        "renewal_date": str(value("workspace_plan_renewal") or ""),
+        "notes": str(value("workspace_plan_notes") or ""),
+        "modules_installed": _enabled_row_count(db, "app_modules"),
+        "agents_installed": _enabled_row_count(db, "ai_agents"),
+    }
 
 
 def _hub_user_active_sql(db):
@@ -843,6 +891,7 @@ def init_db():
         db.execute("UPDATE time_reports SET program_id=COALESCE(program_id,?), contract_id=COALESCE(contract_id,?), legacy_raw_label=COALESCE(legacy_raw_label,?), needs_link=? WHERE id=?",
                    (pid, cid, r["project_id"], 0 if (pid and cid) else 1, r["id"]))
     seed_menu_catalogs(db)
+    seed_workspace_plan(db)
     migrate_menu_configs(db)
     seed_starter_entities(db)
     db.commit()
@@ -961,7 +1010,7 @@ def mrf_compute(db, gate_id, stale_days=7):
 
 
 import urllib.request as _urlreq
-UA = {"User-Agent": "TheHub/34.6 (MilestoneHub; contact@thehub.local)"}
+UA = {"User-Agent": f"TheHub/{APP_VERSION} (MilestoneHub; contact@thehub.local)"}
 def _fetch_json(url, timeout=6):
     try:
         req = _urlreq.Request(url, headers=UA)
@@ -3151,10 +3200,24 @@ async function go(){const m=document.getElementById('m');m.className='';
             return self._send(200, {"files": files[:200]})
         if path == "/api/modules":
             return self._send(200, rows(db.execute("SELECT * FROM app_modules ORDER BY label")))
+        if path == "/api/workspace-plan":
+            return self._send(200, _workspace_plan(db))
         if path == "/api/me":
             u = self._user()
             if not u: return self._send(401, {"error": "Not logged in"})
-            return self._send(200, {"permissions": _perms(u), "username": u["username"], "name": u["name"], "role": u["role"], "user_type": u["user_type"] if "user_type" in u.keys() else "consultant", "labels": u["labels"] if "labels" in u.keys() else ""})
+            user_type = str(_perm_value(u, "user_type", "") or ("admin" if _is_admin(u) else "consultant")).strip().lower()
+            return self._send(200, {
+                "username": u["username"],
+                "name": u["name"],
+                "role": u["role"],
+                "user_type": user_type,
+                "user_type_label": USER_TYPE_LABELS.get(user_type, "Team Member"),
+                "email": str(_perm_value(u, "email", "") or ""),
+                "labels": str(_perm_value(u, "labels", "") or ""),
+                "permissions": _perms(u),
+                "plan": _workspace_plan(db),
+                "version": APP_VERSION,
+            })
         customer_match = re.fullmatch(r"/api/customers/([^/]+)", path)
         if customer_match:
             me = self._user()
@@ -3718,6 +3781,62 @@ async function go(){const m=document.getElementById('m');m.className='';
             db.close()
 
     def _do_post(self, path, body, db):
+        if path == "/api/workspace-plan":
+            current = _workspace_plan(db)
+            value = lambda key, current_value: str(body.get(key) if body.get(key) is not None else current_value).strip()
+            name = value("name", current["name"])
+            status = value("status", current["status"]).lower()
+            billing_cycle = value("billing_cycle", current["billing_cycle"])
+            renewal_date = value("renewal_date", current["renewal_date"])
+            notes = value("notes", current["notes"])
+            if not name:
+                raise ValueError("name must not be empty")
+            if status not in WORKSPACE_PLAN_STATUSES:
+                raise ValueError("status must be one of trial, active, past_due, enterprise")
+            if not billing_cycle:
+                raise ValueError("billing_cycle must not be empty")
+            try:
+                seat_limit = int(str(body.get("seat_limit") if body.get("seat_limit") is not None else current["seat_limit"]).strip())
+            except (TypeError, ValueError):
+                raise ValueError("seat_limit must be an integer of at least 1")
+            if seat_limit < 1:
+                raise ValueError("seat_limit must be an integer of at least 1")
+            if renewal_date:
+                if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", renewal_date):
+                    raise ValueError("renewal_date must use YYYY-MM-DD")
+                try:
+                    date.fromisoformat(renewal_date)
+                except ValueError:
+                    raise ValueError("renewal_date must be a valid YYYY-MM-DD date")
+            updates = {
+                "workspace_plan_name": name,
+                "workspace_plan_status": status,
+                "workspace_plan_cycle": billing_cycle,
+                "workspace_plan_seats": str(seat_limit),
+                "workspace_plan_renewal": renewal_date,
+                "workspace_plan_notes": notes,
+            }
+            db.executemany(
+                "INSERT INTO app_settings (key, value) VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                list(updates.items()),
+            )
+            db.commit()
+            return self._send(200, {"ok": True, "plan": _workspace_plan(db)})
+        if path == "/api/me/password":
+            me = self._user()
+            current_password = body.get("current_password")
+            new_password = body.get("new_password")
+            if not isinstance(current_password, str) or not isinstance(new_password, str):
+                raise ValueError("current_password and new_password are required")
+            if len(new_password) < 6:
+                raise ValueError("new_password must contain at least 6 characters")
+            row = db.execute("SELECT password FROM users WHERE username=?", (me["username"],)).fetchone()
+            stored = row["password"] if row and "password" in row.keys() else ""
+            if not verify_pw(current_password, stored):
+                return self._send(403, {"error": "Current password is incorrect"})
+            db.execute("UPDATE users SET password=? WHERE username=?", (hash_pw(new_password), me["username"]))
+            db.commit()
+            return self._send(200, {"ok": True})
         if path == "/api/app-store/status":
             me = self._user()
             kind = body.get("kind")

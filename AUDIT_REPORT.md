@@ -6,6 +6,29 @@
 - **Result:** **ALL IDENTIFIED CRITICAL, HIGH, MEDIUM, AND LOW FINDINGS ARE FIXED**
 - **Runtime stack:** Python 3 stdlib + SQLite; React 18 + TypeScript + Vite + Tailwind + `lucide-react`; no new runtime dependency
 
+## Portal Account Menu, workspace plan, and account security — v34.7 (2026-12-30T02:30:22Z)
+
+- **Workspace plan:** `app/schema.py` adds six `app_settings` defaults through additive `INSERT OR IGNORE` seeding only. Existing customized values survive restart. The live summary reports seats used from `users` and enabled module/agent counts, with missing-table/column guards. `GET /api/workspace-plan` requires authentication; `POST /api/workspace-plan` is admin-only and validates name, status, integer seats, billing cycle, and optional exact `YYYY-MM-DD` renewal dates.
+- **Identity and password:** `GET /api/me` now returns only safe identity columns, all six normalized permissions, the five explicit user-type labels, live plan, and version. `POST /api/me/password` is self-service even for read-only roles, verifies the current PBKDF2 hash, requires six characters, and returns only `{ ok: true }`. No password or hash is returned by the new identity, plan, or password responses.
+- **Account Menu:** the collapsed and expanded Sidebar avatar opens an accessible Portal popover with viewport-clamped positioning, outside-click/Escape/action close, identity and role badge, permission pills, live seat usage, plan status/cycle/renewal, and app version. Plan & Usage opens a Portal modal with live user/module/agent counts and an admin-only editor. Account & Security provides read-only profile details and a validated change-password form.
+- **Navigation and session:** Display & Theme and admin-only Users & Roles use the existing `hub:open-settings` navigation. Log off calls `/api/logout`, clears the saved token, clears identity, and returns to `Login`. `hub:me-changed` refreshes identity without logout; a token-match guard prevents a pending refresh from restoring identity after logout. Sidebar remains `overflow-visible` with no vertical overflow classes.
+- **Dependencies and data:** no package or runtime dependency was added, no native browser dialog is used, and no live `app/milestonehub.db` was read or modified. All mutation tests used isolated temporary databases.
+- **Remote integration:** the release was rebased onto `612f106` and `d860223`, preserving the guarded `mokafor` migration and malformed-enrichment hardening. The only conflict was the schema import; both import sets were retained. The combined post-rebase backend suite passes **406/406**.
+
+### v34.7 verification evidence
+
+| Check | Result |
+|---|---:|
+| Isolated backend API suite | **406/406 PASS** |
+| Static UI policy checks | **9/9 PASS; 0 native alert/confirm/prompt; 0 Sidebar vertical overflow classes** |
+| Static governance + typecheck + build gate | **11/11 PASS** |
+| TypeScript / Vite | **0 errors / 0 warnings; 1621 modules** |
+| Node bundle + React SSR + live HTTP API crawler | **187/187 PASS** |
+| React SSR at 1440×900 and 390×844 | **42/42 PASS; 0 exceptions/warnings** |
+| Live crawler network | **0 failed 4xx/5xx requests; loopback only** |
+| Python AST, Node syntax, and `git diff --check` | **PASS** |
+| Real browser interaction and visual overflow metrics | **MANUAL_SPOTCHECK — not measured or inferred from SSR** |
+
 ## Customer RBAC and read-only UX — v34.6 (2026-12-30T01:48:56Z)
 
 - **Observed origin:** `SettingsView.tsx` submitted `Enrich & Next` through `create(true)` to `POST /api/customers` with `auto_enrich=true`; it did not call `/api/customers/enrich`. The pre-fix denial came from `app/server.py:4537`. The normalized `POST /api/customers` guard is now at `app/server.py:4570`.

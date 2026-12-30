@@ -778,6 +778,23 @@ def _default_role_config(db, user_type):
     return sidebar, settings
 
 
+WORKSPACE_PLAN_DEFAULTS = {
+    "workspace_plan_name": "Self-Hosted · Pro",
+    "workspace_plan_status": "active",
+    "workspace_plan_cycle": "Annual",
+    "workspace_plan_seats": "25",
+    "workspace_plan_renewal": "",
+    "workspace_plan_notes": "Includes Milestone Hub & Implex AI Fabric",
+}
+
+
+def seed_workspace_plan(db):
+    db.executemany(
+        "INSERT OR IGNORE INTO app_settings (key, value) VALUES (?,?)",
+        list(WORKSPACE_PLAN_DEFAULTS.items()),
+    )
+
+
 def seed_menu_catalogs(db):
     db.executemany("INSERT OR IGNORE INTO nav_catalog (id, label, icon_key, default_pinned, position, requires_module, requires_perm, admin_only) VALUES (?,?,?,?,?,?,?,?)", NAV_CATALOG_SEED)
     db.execute("UPDATE nav_catalog SET position=15 WHERE id='settings' AND position=14 AND EXISTS (SELECT 1 FROM nav_catalog WHERE id='files')")

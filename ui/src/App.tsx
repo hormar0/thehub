@@ -33,8 +33,16 @@ export default function App() {
 
   useEffect(() => {
     const go = (event: Event) => dispatch({ type: 'setView', view: (event as CustomEvent<ViewType>).detail });
+    const logout = () => {
+      dispatch({ type: 'setView', view: 'home' });
+      setAuthed(false);
+    };
     window.addEventListener('hub:goto', go);
-    return () => window.removeEventListener('hub:goto', go);
+    window.addEventListener('hub:logout', logout);
+    return () => {
+      window.removeEventListener('hub:goto', go);
+      window.removeEventListener('hub:logout', logout);
+    };
   }, [dispatch]);
 
   useEffect(() => {
